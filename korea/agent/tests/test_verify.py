@@ -265,7 +265,8 @@ def test_item_text_ordinary_words_not_refused():
 
 
 def test_item_text_negation_and_domain_forms():
-    for t in ("못 드심", "못해요", "말고 물만", "하지 말고 물만", "안되고", "안돼요", "안하고"):
+    for t in ("못 드심", "못해요", "말고 물만", "하지 말고 물만", "안되고", "안돼요", "안하고",
+              "하지말고 물만", "먹지말고 물만", "먹지안되고", "먹지못해요"):
         assert "negation_unsupported" in item_problems(t, Q), t
     for t in ("NAVER.COM", "x.Me"):
         assert item_problems(t, Q) == ["contact_info"], t
