@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 
@@ -65,15 +66,22 @@ def load_profile(path: Path) -> Profile:
         notify_genetics=bool(raw.get("notify_genetics", False)),
         watch_goals=tuple(raw.get("watch_goals", ())),
         timezone=_checked_zone(str(raw.get("timezone", "Asia/Seoul"))),
-        prep_days=int(raw.get("prep_days", 3)),
+        prep_days=_checked_count("prep_days", raw.get("prep_days", 3)),
         digest_time=_checked_time(str(raw.get("digest_time", "20:00"))),
-        max_interrupts_per_day=int(raw.get("max_interrupts_per_day", 3)),
+        max_interrupts_per_day=_checked_count("max_interrupts_per_day", raw.get("max_interrupts_per_day", 3)),
     )
 
 
+def _checked_count(name: str, value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a whole number >= 0")
+    return value
+
+
 def _checked_time(hhmm: str) -> str:
-    minutes = _minutes(hhmm)  # raises ValueError on a malformed clock time
-    if not (0 <= minutes < 24 * 60 and 0 <= int(hhmm.split(":")[1]) < 60):
+    if not re.fullmatch(r"\d\d:\d\d", hhmm):  # two-digit HH:MM, so string comparisons with "20:00" are safe
+        raise ValueError(f"digest_time {hhmm!r} is not HH:MM")
+    if not (0 <= _minutes(hhmm) < 24 * 60 and int(hhmm[3:]) < 60):
         raise ValueError(f"digest_time {hhmm!r} is not a clock time")
     return hhmm
 

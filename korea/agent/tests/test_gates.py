@@ -242,3 +242,16 @@ def test_profile_reads_new_fields_with_defaults(tmp_path):
     p.write_text('{"name": "합성", "goals": [], "digest_time": "25:99x"}', encoding="utf-8")
     with pytest.raises(ValueError):
         load_profile(p)
+
+
+@pytest.mark.parametrize("field, bad", [("digest_time", "8:5"), ("digest_time", "24:00"), ("digest_time", "12:60"),
+                                        ("prep_days", -1), ("prep_days", True), ("prep_days", 1.5),
+                                        ("max_interrupts_per_day", -1), ("max_interrupts_per_day", False)])
+def test_profile_refuses_out_of_range_new_fields(tmp_path, field, bad):
+    p = tmp_path / "p.json"
+    p.write_text(json.dumps({"name": "합성", "goals": [], field: bad}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_profile(p)
+    p.write_text(json.dumps({"name": "합성", "goals": [], "prep_days": 0, "max_interrupts_per_day": 0,
+                             "digest_time": "00:00"}), encoding="utf-8")
+    assert load_profile(p).prep_days == 0

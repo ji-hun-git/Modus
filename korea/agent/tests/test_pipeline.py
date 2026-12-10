@@ -435,3 +435,9 @@ def test_persona_helpers_replay_events_and_read_trace_and_outbox(tmp_path):
     with pytest.raises(LookupError):
         trace(tmp_path, "e04", "no_such_reason")
     assert all(d.event_id == "c1" for d in run_more(pipe, [clock("c1", "2026-11-11T09:00:00+09:00")]))
+
+
+def test_approval_helper_defaults_to_after_the_last_persona_event():
+    from korea.agent.tests.helpers import approval
+    assert approval("a1", "e06", "approve").at > EVENTS[-1].at
+    assert approval("a1", "e06", "approve", at="2026-12-05T09:00:00+09:00").at == "2026-12-05T09:00:00+09:00"

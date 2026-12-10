@@ -57,11 +57,15 @@ def clock(eid: str, at: str) -> Event:
     return Event(eid, at, "clock", {})
 
 
-def approval(eid: str, ref: str, choice: str, text: str = "") -> Event:
+# After the persona's last event (2026-12-01T10:05), so an approval never lands before the document it approves.
+AFTER_PERSONA = "2026-12-02T09:00:00+09:00"
+
+
+def approval(eid: str, ref: str, choice: str, text: str = "", *, at: str = AFTER_PERSONA) -> Event:
     payload = {"event_ref": ref, "choice": choice}
     if text:
         payload["text"] = text
-    return Event(eid, "2026-12-01T09:00:00+09:00", "approval", payload)
+    return Event(eid, at, "approval", payload)
 
 
 def _lines(path: Path) -> list[dict]:
