@@ -240,3 +240,18 @@ def test_item_text_checks():
     assert item_problems("x" * 121, Q) == ["too_long"]
     assert item_problems("드시지 마세요", Q)[0].startswith("banned_phrase:")
     assert item_problems("안내문의 18시 문장 확인", Q) == []  # 안내 is not a negation
+
+
+def test_item_text_checks_stricter_forms():
+    for t in ("못 드심", "말고 물만", "안되고", "안돼요", "안하고"):
+        assert item_problems(t, Q) == ["negation_unsupported"], t
+    assert item_problems("안내문의 18시 문장 확인", Q) == []
+    assert item_problems("장정결로 인한 18시 물", Q) == ["causal_word"]
+    assert item_problems("장정결으로 인한 18시 물", Q) == ["causal_word"]
+    for t in ("example.com", "naver.me/abc", "a@b.co.kr", "www.x.kr", "https://a.b"):
+        assert item_problems(t, Q) == ["contact_info"], t
+
+
+def test_item_length_boundary():
+    assert "too_long" not in item_problems("x" * 120, Q)
+    assert "too_long" in item_problems("x" * 121, Q)

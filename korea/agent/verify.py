@@ -110,16 +110,10 @@ def _code_quoted(text: str, source_texts: list[str]) -> list[str]:
 
 
 _NUMBER = re.compile(r"\d+(?:[.,:]\d+)*")
-_QUOTED = re.compile(r"""(?<![A-Za-z])'([^'
-]+)'|"([^"
-]+)"|‘([^’
-]+)’|“([^”
-]+)”|「([^」
-]+)」|『([^』
-]+)』""")
-NEGATION = re.compile(r"없|않|아니|(?<![가-힣])안(?=\s)")
-CAUSAL = ("때문에", "로 인해", "으로 인해", "탓에", "because", "due to")
-CONTACT = re.compile(r"https?://|www\.|[\w.+-]+@[\w-]+\.[\w.-]+|\d{2,4}-\d{3,4}-\d{4}|[가-힣]+(?:로|길)\s?\d+")
+_QUOTED = re.compile(r"""(?<![A-Za-z])'([^'\n]+)'|"([^"\n]+)"|‘([^’\n]+)’|“([^”\n]+)”|「([^」\n]+)」|『([^』\n]+)』""")
+NEGATION = re.compile(r"없|않|아니|말고|안(?=[되돼하해])|(?<![가-힣])안(?=\s)|(?<![가-힣])못")
+CAUSAL = ("때문에", "로 인해", "으로 인해", "로 인한", "으로 인한", "탓에", "because", "due to")
+CONTACT = re.compile(r"https?://|www\.|[A-Za-z0-9-]+\.(?:com|net|org|kr|me|io)\b(?:/\S*)?|[\w.+-]+@[\w-]+\.[\w.-]+|\d{2,4}-\d{3,4}-\d{4}|[가-힣]+(?:로|길)\s?\d+")
 
 
 def memo_unverified(text: str, evidence: list[str], values: list[str] = ()) -> list[str]:
