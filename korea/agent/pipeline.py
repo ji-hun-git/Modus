@@ -18,7 +18,8 @@ from typing import Any, Callable
 
 from . import kakao
 from .gates import post_gate, pre_gate
-from .model import Card, Citation, Decision, Event, Profile, Source, Tree, UpsertResult
+from .model import (Card, Citation, Decision, Event, NoteItem, Profile, Proposal, QueryAnswer, QueryItem, Source, Tree,
+                    UpsertResult)
 from .rules import allergy_matches, document_medication_mentions, record_links, screening_episodes
 from .sources import load_any
 from .sources._common import INSTRUCTION_PATTERN, instruction_lines  # noqa: F401  (INSTRUCTION_PATTERN: re-export)
@@ -49,14 +50,46 @@ def read_events(path: Path) -> list[Event]:
     return [Event(**json.loads(line)) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
+def _citation(c: dict) -> Citation:
+    return Citation(c["source_id"], c["quote"])
+
+
+def _citations(items: list | None) -> tuple[Citation, ...]:
+    return tuple(_citation(c) for c in items or ())
+
+
+def _proposal(p: dict) -> Proposal:
+    return Proposal(p["day"], p["time"], p["title"], _citation(p["citation"]), p.get("status", "pending"))
+
+
+def _note_item(n: dict) -> NoteItem:
+    return NoteItem(n["section"], _citations(n.get("citations")), n["text"], n["origin"])
+
+
+def _query_item(q: dict) -> QueryItem:
+    return QueryItem(q["name"], q["line"], q["state"], _citations(q.get("citations")), q["basis"],
+                     q.get("next_step", ""), q.get("origin", "code"))
+
+
+def _query(q: dict) -> QueryAnswer:
+    return QueryAnswer(q["place"], q["place_type"], tuple(_query_item(i) for i in q.get("items", ())),
+                       tuple(q.get("hud", ())), q.get("excluded_instruction_lines", 0), q.get("unreadable_lines", 0))
+
+
 def decision_from_dict(d: dict) -> Decision:
+    """Rebuild a Decision from its JSON shape (dataclasses.asdict, tuples as lists), nested dataclasses included.
+    New nested fields get one small builder above and one line here."""
     card = d.get("card")
     return Decision(event_id=d["event_id"], decision=d["decision"], reason_code=d["reason_code"],
                     gate=d.get("gate", "agent"),
-                    citations=[Citation(c["source_id"], c["quote"]) for c in d.get("citations", [])],
+                    citations=list(_citations(d.get("citations"))),
                     card=Card(card["title"], card["body"], card["next_step"]) if card else None,
                     kakao_draft=d.get("kakao_draft", ""), verified=bool(d.get("verified")),
-                    approval=d.get("approval", ""), trace_id=d.get("trace_id", ""))
+                    approval=d.get("approval", ""), trace_id=d.get("trace_id", ""),
+                    tier=d.get("tier", ""),
+                    proposal=_proposal(d["proposal"]) if d.get("proposal") else None,
+                    note=tuple(_note_item(n) for n in d.get("note") or ()),
+                    query=_query(d["query"]) if d.get("query") else None)
 
 
 def untrusted_lines(source: Source | None) -> list[dict]:

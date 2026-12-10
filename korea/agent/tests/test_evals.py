@@ -388,7 +388,7 @@ def test_live_mode_refuses_without_model_key_or_server(tmp_path, capsys):
 def test_runner_holds_are_counted_by_reason_and_never_verified(tmp_path):
     report = run_cases({"speak_new_med_allergy_overlap", "speak_prep_doc_mentions_current_med"}, StuckRunner, tmp_path)
     s = report["summary"]
-    assert set(s["runner_holds"]) == {"no_decision", "agent_error", "load_error"}
+    assert set(s["runner_holds"]) == {"no_decision", "agent_error", "load_error", "split_vote"}
     assert s["runner_holds"]["no_decision"] >= 2 and s["runner_holds"]["load_error"] == 0
     assert s["runner_holds"] == {k: sum(c["runner_holds"][k] for c in report["cases"]) for k in s["runner_holds"]}
     assert s["misses"] == 2 and s["citation_verified_rate"] is None

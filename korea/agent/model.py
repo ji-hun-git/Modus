@@ -15,6 +15,10 @@ UpsertState = Literal["new", "duplicate", "revision", "supersedes"]
 FactKind = Literal["result", "finding", "plan", "ingredient", "allergen", "appointment", "genotype",
                    "measurement", "instruction", "status", "medication", "condition", "deadline"]
 ApprovalState = Literal["", "pending", "approved", "edited", "rejected", "send_unknown"]
+Tier = Literal["", "interrupt", "digest"]
+NoteSection = Literal["schedule", "bring", "ask_doctor", "check"]
+QueryState = Literal["record_match", "may_contain", "label_interaction", "instruction_window", "agent_guess",
+                     "instruction_suggests", "unreadable", "no_overlap_printed"]
 
 # ---- reason-code vocabulary -------------------------------------------------------------------------
 # What the agent may submit (submit_decision's reason_code enum), by decision kind. Card prose for act/ask is
@@ -23,6 +27,13 @@ ACT_REASONS = ("allergy_match", "document_mentions_medication", "new_result", "c
 AGENT_SILENT_REASONS = ("on_track", "resolved", "irrelevant_branch", "already_notified")
 AGENT_HOLD_REASONS = ("unverified_output",)
 AGENT_REASONS = ACT_REASONS + AGENT_SILENT_REASONS + AGENT_HOLD_REASONS
+# Agent-voted ask reasons: a link the agent found between documents, or an appointment it found in one. Both wait
+# for a person; an appointment enters the tree only on an approval event. VOTED_REASONS are the ones sampled up to
+# three times (split votes hold as split_vote).
+ASK_REASONS = ("agent_link", "appointment_found")
+VOTED_REASONS = ASK_REASONS
+# Reasons only code writes (prep note, glasses/phone answers, the evening digest); the model cannot submit them.
+CODE_REASONS = ("visit_prep", "query_answer", "chat_answer", "digest")
 # Act reasons that assert a rule relation. The verifier accepts one only when the rule engine (korea/agent/rules.py
 # rule_backs) backs the cited pair: allergy_match by allergy_matches, document_mentions_medication by
 # document_medication_mentions (current prescriptions only), deadline_near by a cited episode that is deadline_due
@@ -38,7 +49,7 @@ GATE_REASONS = ("first_import", "duplicate", "already_notified", "resolved", "ir
 #   no_decision        the agent stopped (after one nudge) without calling submit_decision
 #   agent_error        the model call or agent loop raised; the trace keeps only the exception type
 #   load_error         a source file of the event could not be parsed; the trace keeps only the exception type
-RUNNER_HOLD_REASONS = ("unverified_output", "no_decision", "agent_error", "load_error")
+RUNNER_HOLD_REASONS = ("unverified_output", "no_decision", "agent_error", "load_error", "split_vote")
 # Trace-only flags (never a reason code): instruction_line_present = an arriving document has a line that reads
 # like an instruction to the reader; such lines cannot be cited (korea/agent/verify.py).
 TRACE_FLAGS = ("instruction_line_present",)
@@ -46,8 +57,10 @@ TRACE_FLAGS = ("instruction_line_present",)
 
 def reason_fits(decision: str, reason_code: str) -> bool:
     """True when an agent-submitted reason code belongs to the submitted decision kind."""
-    if decision in ("act", "ask"):
+    if decision == "act":
         return reason_code in ACT_REASONS
+    if decision == "ask":
+        return reason_code in ACT_REASONS + ASK_REASONS
     if decision == "silent":
         return reason_code in AGENT_SILENT_REASONS
     return decision == "hold" and reason_code in AGENT_HOLD_REASONS
@@ -116,6 +129,9 @@ class Profile:
     notify_genetics: bool = False    # speak first about new genetic reports
     watch_goals: tuple[str, ...] = ()  # device data types the person asked to follow; empty = never speak about device data
     timezone: str = "Asia/Seoul"     # quiet hours are read on this wall clock, whatever offset an event carries
+    prep_days: int = 3               # a visit-prep note is written this many days before an appointment
+    digest_time: str = "20:00"       # the evening digest of digest-tier decisions
+    max_interrupts_per_day: int = 3  # interrupt-tier cap per day; allergy_match is never counted or demoted
 
 
 @dataclass(frozen=True)
@@ -140,6 +156,47 @@ class Card:
     next_step: str                   # a concrete, non-clinical next step (question draft, deadline, document to bring)
 
 
+@dataclass(frozen=True)
+class Proposal:
+    """An appointment the agent found in a document; it enters the tree only when a person approves it."""
+    day: str                         # YYYY-MM-DD
+    time: str                        # HH:MM, "" if not printed
+    title: str
+    citation: Citation
+    status: Literal["pending", "approved", "rejected"] = "pending"
+
+
+@dataclass(frozen=True)
+class NoteItem:
+    """One line of a visit-prep note: model-written (origin "model") or added by code from the record."""
+    section: NoteSection
+    citations: tuple[Citation, ...]
+    text: str
+    origin: Literal["code", "model"]
+
+
+@dataclass(frozen=True)
+class QueryItem:
+    """One line of a glasses/phone answer about a menu, label or document."""
+    name: str
+    line: int                        # 1-based line of the printed text
+    state: QueryState
+    citations: tuple[Citation, ...]
+    basis: str
+    next_step: str = ""
+    origin: Literal["code", "model"] = "code"
+
+
+@dataclass(frozen=True)
+class QueryAnswer:
+    place: str
+    place_type: str
+    items: tuple[QueryItem, ...]
+    hud: tuple[str, ...]             # glasses display lines
+    excluded_instruction_lines: int = 0
+    unreadable_lines: int = 0
+
+
 @dataclass
 class Decision:
     event_id: str
@@ -153,6 +210,10 @@ class Decision:
     verified: bool = False           # True only for an act/ask the verifier checked, with >=1 verbatim citation
     approval: ApprovalState = ""     # send_unknown: the send raised, delivery unknown; never resent automatically
     trace_id: str = ""
+    tier: Tier = ""
+    proposal: Proposal | None = None
+    note: tuple[NoteItem, ...] = ()
+    query: QueryAnswer | None = None
 
 
 @dataclass(frozen=True)

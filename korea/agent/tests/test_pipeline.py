@@ -11,7 +11,7 @@ import pytest
 from korea.agent.agent import DeepAgentRunner, TemplateRunner
 from korea.agent.gates import load_profile
 from korea.agent.kakao import MEMO_URL, DryRunOutbox, KakaoMemoOutbox, default_outbox
-from korea.agent.model import Event
+from korea.agent.model import (Citation, Decision, Event, NoteItem, Proposal, QueryAnswer, QueryItem, reason_fits)
 from korea.agent.pipeline import Pipeline, decision_from_dict, read_events
 from korea.agent.tests.test_agent import CITES, PREP, ai, scripted, submit
 from korea.agent.tree import open_tree
@@ -400,3 +400,38 @@ def test_genetics_preference_off_stays_silent_in_the_gate(tmp_path, profile):
     pipe.process(BY_ID["e00"])
     [d] = pipe.process(BY_ID["e08"])
     assert (d.decision, d.reason_code, d.gate) == ("silent", "preference_off", "preference")
+
+
+def test_decision_with_nested_fields_round_trips_through_the_tree(tmp_path):
+    cite = Citation("file:x.txt#1", "다음 외래 2026.12.04(금) 10:00")
+    d = Decision("e22", "ask", "appointment_found", tier="digest",
+                 proposal=Proposal("2026-12-04", "10:00", "다음 외래", cite),
+                 note=(NoteItem("schedule", (cite,), "12/4 10:00 외래", "model"),),
+                 query=QueryAnswer("합성 분식", "restaurant",
+                                   (QueryItem("김밥", 2, "agent_guess", (cite,), "추정"),), ("? 김밥 추정",)))
+    assert decision_from_dict(dataclasses.asdict(d)) == d
+    again = decision_from_dict(json.loads(json.dumps(dataclasses.asdict(d), ensure_ascii=False)))
+    assert again == d and isinstance(again.note, tuple) and isinstance(again.query.items[0].citations, tuple)
+
+
+def test_decision_without_new_fields_keeps_defaults():
+    d = decision_from_dict({"event_id": "x", "decision": "silent", "reason_code": "on_track"})
+    assert (d.tier, d.proposal, d.note, d.query) == ("", None, (), None)
+
+
+def test_ask_reasons_fit_only_ask():
+    assert reason_fits("ask", "agent_link") and reason_fits("ask", "appointment_found")
+    assert reason_fits("ask", "new_result") and reason_fits("act", "new_result")
+    assert not reason_fits("act", "agent_link") and not reason_fits("silent", "appointment_found")
+
+
+def test_persona_helpers_replay_events_and_read_trace_and_outbox(tmp_path):
+    from korea.agent.tests.helpers import clock, outbox_lines, persona_pipeline, run_events, run_more, trace
+    pipe = persona_pipeline(tmp_path, max_interrupts_per_day=5)
+    got = run_events(pipe, ["e00", "e04", "e05"])
+    assert got.pipe is pipe and pipe.profile.max_interrupts_per_day == 5
+    assert got["e00"] and all(d.event_id == "e00" for d in got["e00"])
+    assert trace(tmp_path, "e04")["event_id"] == "e04" and outbox_lines(tmp_path) == []
+    with pytest.raises(LookupError):
+        trace(tmp_path, "e04", "no_such_reason")
+    assert all(d.event_id == "c1" for d in run_more(pipe, [clock("c1", "2026-11-11T09:00:00+09:00")]))

@@ -232,3 +232,13 @@ def test_post_gate_silences_already_notified():
     assert out.citations == d.citations and d.decision == "act"
     unverified = Decision("x2", "act", "new_result", citations=[Citation("s", "q")], verified=False)
     assert post_gate(unverified, tree) is unverified
+
+
+def test_profile_reads_new_fields_with_defaults(tmp_path):
+    p = tmp_path / "p.json"
+    p.write_text('{"name": "합성", "goals": []}', encoding="utf-8")
+    prof = load_profile(p)
+    assert (prof.prep_days, prof.digest_time, prof.max_interrupts_per_day) == (3, "20:00", 3)
+    p.write_text('{"name": "합성", "goals": [], "digest_time": "25:99x"}', encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_profile(p)

@@ -65,7 +65,17 @@ def load_profile(path: Path) -> Profile:
         notify_genetics=bool(raw.get("notify_genetics", False)),
         watch_goals=tuple(raw.get("watch_goals", ())),
         timezone=_checked_zone(str(raw.get("timezone", "Asia/Seoul"))),
+        prep_days=int(raw.get("prep_days", 3)),
+        digest_time=_checked_time(str(raw.get("digest_time", "20:00"))),
+        max_interrupts_per_day=int(raw.get("max_interrupts_per_day", 3)),
     )
+
+
+def _checked_time(hhmm: str) -> str:
+    minutes = _minutes(hhmm)  # raises ValueError on a malformed clock time
+    if not (0 <= minutes < 24 * 60 and 0 <= int(hhmm.split(":")[1]) < 60):
+        raise ValueError(f"digest_time {hhmm!r} is not a clock time")
+    return hhmm
 
 
 def _checked_zone(name: str) -> str:
