@@ -102,3 +102,36 @@ test("case cards share the review candidate, and only the chosen case gains the 
   assert.deepEqual(restored.find(c=>c.root.a.id==="extra").members.map(n=>n.a.id),["extra"]);
   assert.ok(restored.every(c=>!c.review.length));
 });
+test("institution names that differ only in spacing or width still link the same case",()=>{
+  const spaced=change(exam,"의뢰기관: 합성 강변","의뢰기관: 합성강변");
+  assert.equal(K.graph(book(fit,spaced,path)).edges.get("exam").parent,"fit");
+  const wide=change(path,"의뢰기관: 합성 물결","의뢰기관: 합성　물결");
+  assert.equal(K.graph(book(fit,exam,wide)).edges.get("path").parent,"exam");
+});
+test("printed dates followed by a time or weekday keep both links",()=>{
+  const timed=change(exam,"검사일: 2026-08-18","검사일: 2026-08-18 10:30");
+  const weekday=change(path,"검체 채취일: 2026-08-18","검체 채취일: 2026.08.18(화)");
+  const g=K.graph(book(fit,timed,weekday));
+  assert.equal(g.edges.get("exam").parent,"fit");
+  assert.equal(g.edges.get("path").parent,"exam");
+});
+test("pathology without a sampling date is not auto-linked to a colonoscopy years earlier",()=>{
+  const old=change(change(exam,"검사일: 2026-08-18","검사일: 2024-03-02"),"관련 검진번호: FIT-91","관련 검진번호: 미기재");
+  const undated=change(change(path,"검체 채취일: 2026-08-18\n",""),"발행일: 2026-08-23","발행일: 2026-09-01");
+  const edge=K.graph(book(old,undated)).edges.get("path");
+  assert.equal(edge.parent,"");
+  assert.ok(edge.candidates.length && edge.candidates.every(c=>c.basis==="review"));
+  const prompt=change(path,"검체 채취일: 2026-08-18\n","");
+  assert.equal(K.graph(book(fit,exam,prompt)).edges.get("path").parent,"exam");
+});
+test("deleting a record that the owner linked by hand keeps the space valid",()=>{
+  const ambiguous=change(change(path,"관련 검사번호: END-17","병리 접수번호: END-17"),"의뢰기관: 합성 물결","의뢰기관: 미기재");
+  for(const removed of ["exam","path"]){
+    const b=book(fit,exam,ambiguous);
+    K.choose(b,"path","exam");
+    C.removeAsset(b,removed);
+    assert.ok(!b.assets.some(a=>a.id===removed));
+    assert.ok(!(b.colonDecisions||[]).some(d=>d.child===removed || d.parent===removed));
+    assert.doesNotThrow(()=>C.validate(JSON.parse(JSON.stringify(b))));
+  }
+});

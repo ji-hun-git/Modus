@@ -30,6 +30,16 @@ class Workspace(SimpleHTTPRequestHandler):
     def list_directory(self, path):
         self.send_error(404)
 
+    def end_headers(self):
+        # A meta CSP cannot forbid framing, so every response refuses it here.
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+        super().end_headers()
+
+    def expected_host(self):
+        return self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
+
     def do_POST(self):
         reader = self.path == "/medical-excerpt"
         comparison = self.path == "/question-comparison"
@@ -85,6 +95,9 @@ class Workspace(SimpleHTTPRequestHandler):
         self.send_json(result)
 
     def do_GET(self):
+        # A DNS-rebinding page arrives with its own Host name; it must not read the web root or spend API quota.
+        if not self.expected_host():
+            return self.send_error(403)
         if self.path == "/record-terms.json":
             from backend.modus.ontology import CATALOG_VERSION, concept_terms
             return self.send_json({"version":CATALOG_VERSION,"terms":{k:concept_terms(k) for k in ("hba1c","egfr","ldl")}})
@@ -110,7 +123,7 @@ class Workspace(SimpleHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--port", type=int, default=8042)
+    parser.add_argument("--port", type=int, default=8046)
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--built", action="store_true", help="Serve the frontend produced by npm run build:korea")
     parser.add_argument("--device-store", type=Path, default=Path(__file__).resolve().parents[1]/"data/generated/korea/device.sqlite3")

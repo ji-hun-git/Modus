@@ -40,7 +40,13 @@ const Colorectal=(()=>{
     return rows.length===1?parse(rows[0])||null:null;
   }
   const id=s=>validId(s)?s:"";
-  const institution=s=>s.replace(/\s+/g," ").trim();
+  const institution=s=>s.normalize("NFKC").replace(/\s+/g," ").trim();
+  // Printed institution names vary only in spacing and character width between documents.
+  const org=s=>s.normalize("NFKC").replace(/\s+/g,"").toLowerCase();
+  const sameOrg=(x,y)=>org(x)===org(y);
+  // A pathology report without its sampling date is only auto-linked when issued soon after the colonoscopy.
+  const pathologyIssueWindow=90;
+  const daysBetween=(from,to)=>(Date.parse(to)-Date.parse(from))/864e5;
   const date=s=>(typeof Intake!=="undefined"?Intake:require("./intake.js")).parseDay(s);
   function segments(parts){
     const text=parts.join(" ").replace(/\s+/g,"");
@@ -64,7 +70,7 @@ const Colorectal=(()=>{
     const p=parent,c=child;
     if([p.issuer,p.own,p.day,c.referrer,c.issuer,c.related,c.day,c.issued].includes(null))return "";
     if(p.own && c.related && p.own!==c.related)return "";
-    if(c.referrer && p.issuer && c.referrer!==p.issuer)return "";
+    if(c.referrer && p.issuer && !sameOrg(c.referrer,p.issuer))return "";
     if(c.t==="path"){
       if(p.noBiopsy || c.specimen.some(s=>otherSite.test(s.replace(/\s+/g,""))))return "";
       if(c.day && p.day && c.day!==p.day)return "";
@@ -72,8 +78,9 @@ const Colorectal=(()=>{
       if(left.length && right.length && right.some(site=>!left.includes(site)))return "";
     }
     if(p.day && ((c.issued && c.issued<p.day) || (c.day && c.day<p.day)))return "";
-    if(c.generic && !(c.related && p.own===c.related || c.day && p.day===c.day || c.referrer && p.issuer===c.referrer))return "";
-    if(!c.generic && p.own && p.own===c.related && p.issuer && (c.referrer || c.issuer)===p.issuer)return "exact";
+    if(c.generic && !(c.related && p.own===c.related || c.day && p.day===c.day || c.referrer && p.issuer && sameOrg(p.issuer,c.referrer)))return "";
+    if(c.t==="path" && !c.day && !(c.issued && p.day && daysBetween(p.day,c.issued)<=pathologyIssueWindow))return "review";
+    if(!c.generic && p.own && p.own===c.related && p.issuer && sameOrg(c.referrer || c.issuer,p.issuer))return "exact";
     return "review";
   }
   function graph(book,subject="self",until=""){

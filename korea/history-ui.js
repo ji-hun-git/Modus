@@ -848,17 +848,7 @@
           note(root,"「" + a.title + "」와 첨부 원본을 열린 공간에서 지웁니다. 모든 고민에서 이 자료의 연결이 풀립니다. 이전에 받은 보관 파일은 별도로 관리하세요.");
           if(affected.length)check(root,"이 자료를 사용한 질문과 설명 이력 "+affected.length+"건, 거기에 연결된 행동 "+affectedActions.length+"건도 함께 지웁니다.");
           check(root,"자료와 첨부 원본을 이 공간에서 지웁니다.");
-        },() => commit(next => {
-          next.assets = next.assets.filter(s => s.id !== a.id);
-          if(next.answers)next.answers=next.answers.filter(q=>!affected.includes(q.id));
-          if(next.actions){next.actions=next.actions.filter(item=>!affected.includes(item.answer));for(const item of next.actions)item.followups=item.followups.filter(id=>id!==a.id);}
-          for (const s of next.assets) if (s.revises === a.id) {if(a.revises)s.revises=a.revises;else delete s.revises;}
-          for (const s of next.assets) if (s.about === a.id) s.about = "";
-          for (const t of next.topics) {
-            t.links = t.links.filter(k => k !== a.id); t.dismissed = t.dismissed.filter(k => k !== a.id);
-            for (const q of t.questions) if (q.answer === a.id) { q.answer = ""; delete q.passage; }
-          }
-        })),"link-button"));
+        },() => commit(next => { core.removeAsset(next, a.id); })),"link-button"));
         controls.append(manage);row.append(controls);results.append(row);
       }
     }

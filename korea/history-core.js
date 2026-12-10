@@ -298,6 +298,28 @@ const HistoryCore = (() => {
     return book;
   }
 
+  // Remove one record and every reference to it, so the space still validates afterwards.
+  function removeAsset(book, removed) {
+    const record = book.assets.find(s => s.id === removed);
+    if (!record) return book;
+    const affected = (book.answers || []).filter(q => q.scope === removed ||
+      q.versions.some(v => v.refs.some(f => f.id === removed || f.root === removed))).map(q => q.id);
+    book.assets = book.assets.filter(s => s.id !== removed);
+    if (book.answers) book.answers = book.answers.filter(q => !affected.includes(q.id));
+    if (book.actions) {
+      book.actions = book.actions.filter(item => !affected.includes(item.answer));
+      for (const item of book.actions) item.followups = item.followups.filter(k => k !== removed);
+    }
+    if (book.colonDecisions) book.colonDecisions = book.colonDecisions.filter(d => d.child !== removed && d.parent !== removed);
+    for (const s of book.assets) if (s.revises === removed) { if (record.revises) s.revises = record.revises; else delete s.revises; }
+    for (const s of book.assets) if (s.about === removed) s.about = "";
+    for (const t of book.topics) {
+      t.links = t.links.filter(k => k !== removed); t.dismissed = t.dismissed.filter(k => k !== removed);
+      for (const q of t.questions) if (q.answer === removed) { q.answer = ""; delete q.passage; }
+    }
+    return book;
+  }
+
   // A restored portable file is untrusted even after successful decryption.
   function validate(book) {
     const fail = () => { throw new Error("지원하지 않거나 손상된 모두스 기록입니다."); };
@@ -322,16 +344,17 @@ const HistoryCore = (() => {
       if(s.healthwayMatch!==undefined && (!s.file || !s.healthway || !["owner","exact"].includes(s.healthwayMatch)))fail();
       if(s.healthway!==undefined){
         if(!arr(s.healthway,30) || !s.healthway.length || (s.subject||"self")!=="self" || !["medical","public","opinion"].includes(s.kind))fail();
-        const api=typeof MyHealthWay!=="undefined"?MyHealthWay:require("./myhealthway.js");
+        // Structure only. The match was decided when the owner imported it; re-running
+        // matching heuristics here would lock owners out whenever those rules change.
         for(const resource of s.healthway){
-          const row=api.read(resource);
-          const accession=JSON.stringify([resource.resourceType,resource.identifier[0].system,row.num]);
-          if(received.has(row.key) || accessions.has(accession) || (!s.file && (s.quote!==row.quote || s.issuer!==row.issuer)))fail();
-          if(s.file){
-            const candidate=api.inspect({assets:[{...s,healthway:undefined}]},row).candidates?.[0];
-            if(!candidate || candidate.conflict || (s.healthwayMatch==="exact" && !candidate.exact))fail();
-          }
-          received.add(row.key);accessions.add(accession);
+          const identifier=resource?.identifier?.[0];
+          if(!["Observation","Procedure","DiagnosticReport"].includes(resource?.resourceType) ||
+             !identifier || !str(identifier.system,300,true) || !str(identifier.value,80,true) ||
+             !/^[A-Za-z0-9.-]{1,64}$/.test(resource.id||""))fail();
+          const key=resource.resourceType+"/"+resource.id;
+          const accession=JSON.stringify([resource.resourceType,identifier.system,identifier.value]);
+          if(received.has(key) || accessions.has(accession))fail();
+          received.add(key);accessions.add(accession);
         }
       }
       if (s.subject!==undefined && !["self","family","other"].includes(s.subject)) fail();
@@ -421,6 +444,6 @@ const HistoryCore = (() => {
       f.root===a.planRef.root&&f.line===a.planRef.line&&f.role==="plan"&&f.authority==="확인한 문서"&&f.value===a.text))) fail();
     return book;
   }
-  return {wording, factDate, id, now, kinds, tags, empty, topic, sources, revised, disputed, passages, correspondingPassage, answerState, liveAnswer, addQuestion, suggestion, analysis, brief, sourceDateText, knownSources, example, validate};
+  return {wording, factDate, id, now, kinds, tags, empty, topic, sources, revised, disputed, passages, correspondingPassage, answerState, liveAnswer, addQuestion, suggestion, analysis, brief, sourceDateText, knownSources, example, removeAsset, validate};
 })();
 if (typeof module !== "undefined") module.exports = HistoryCore;

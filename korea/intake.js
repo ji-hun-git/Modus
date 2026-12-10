@@ -2,7 +2,8 @@
 const Intake = (() => {
   const tasks = {dna:"result",opinion:"consult"};
   function parseDay(value) {
-    const m = /^(\d{4})(?:[-./]\s*|년\s*)(\d{1,2})(?:[-./]\s*|월\s*)(\d{1,2})(?:일|\.)?$/.exec(value);
+    // Printed dates often carry a weekday or a local clock time after the day; the day is what we keep.
+    const m = /^(\d{4})(?:[-./]\s*|년\s*)(\d{1,2})(?:[-./]\s*|월\s*)(\d{1,2})(?:일|\.)?(?:\s*\(\s*[월화수목금토일]\s*\)|\s*[월화수목금토일]요일)?(?:\s+(?:오전|오후)?\s*\d{1,2}(?::\d{2}){1,2}|\s+(?:오전|오후)?\s*\d{1,2}\s*시(?:\s*\d{1,2}\s*분)?)?$/.exec(value);
     if (!m) return "";
     const day = m[1]+"-"+m[2].padStart(2,"0")+"-"+m[3].padStart(2,"0");
     return Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0,10) === day ? day : "";

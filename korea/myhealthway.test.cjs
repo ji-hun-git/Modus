@@ -56,3 +56,21 @@ test("invalid, partial, cancelled or wrong-subject responses never enter persona
   const p=packet("DiagnosticReport");p.entry[0].resource.contained[0].subject.reference="Patient/other";
   assert.throws(()=>API.parse(p,"DiagnosticReport"));
 });
+test("a saved space still opens after the matching rules change in a later release",()=>{
+  const r=fit(),a=pdf(r),b={...C.empty(),assets:[a]};
+  API.save(b,r.raw,a.id);
+  const scope=API.parse(packet("Procedure"),"Procedure")[0];
+  API.save(b,scope.raw,"new");
+  const saved=JSON.parse(JSON.stringify(b));
+  const inspect=API.inspect,read=API.read;
+  API.inspect=()=>({state:"review",candidates:[{asset:a,exact:false,conflict:true}]});
+  API.read=()=>{throw Error("quote format changed");};
+  try{assert.doesNotThrow(()=>C.validate(structuredClone(saved)));}
+  finally{API.inspect=inspect;API.read=read;}
+});
+test("a stored resource attached twice is still rejected as a damaged space",()=>{
+  const r=fit(),a=pdf(r),b={...C.empty(),assets:[a]};
+  API.save(b,r.raw,a.id);
+  const twin={...structuredClone(a),id:"pdf-two"};
+  assert.throws(()=>C.validate({...structuredClone(b),assets:[structuredClone(a),twin]}));
+});
