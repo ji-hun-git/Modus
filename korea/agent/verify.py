@@ -94,18 +94,57 @@ def _on_instruction_line(text: str, quote: str) -> bool:
     return any(start < e and s < end for start, end in _spans(text, quote) for _, s, e in lines)
 
 
-_QUOTED = re.compile(r"'([^']+)'")
+_CODE_QUOTE = re.compile(r"'([^']+)'")
 
 
 def _code_quoted(text: str, source_texts: list[str]) -> list[str]:
     """Spans inside the card's quote marks that are verbatim in a cited source (not on an instruction line): code
     quotes whole record lines there, so they are quotes even when the model cited only part of the line."""
     out = []
-    for m in _QUOTED.finditer(text):
+    for m in _CODE_QUOTE.finditer(text):
         inner = m.group(1)
         flat = _flat(inner)
         if _quote_usable(flat) and any(inner in t and not _on_instruction_line(t, inner) for t in source_texts):
             out.append(flat)
+    return out
+
+
+_NUMBER = re.compile(r"\d+(?:[.,:]\d+)*")
+_QUOTED = re.compile(r"""(?<![A-Za-z])'([^'
+]+)'|"([^"
+]+)"|‘([^’
+]+)’|“([^”
+]+)”|「([^」
+]+)」|『([^』
+]+)』""")
+NEGATION = re.compile(r"없|않|아니|(?<![가-힣])안(?=\s)")
+CAUSAL = ("때문에", "로 인해", "으로 인해", "탓에", "because", "due to")
+CONTACT = re.compile(r"https?://|www\.|[\w.+-]+@[\w-]+\.[\w.-]+|\d{2,4}-\d{3,4}-\d{4}|[가-힣]+(?:로|길)\s?\d+")
+
+
+def memo_unverified(text: str, evidence: list[str], values: list[str] = ()) -> list[str]:
+    """Numbers and quoted spans in a memo that no verified citation (or code-derived value) of the decision contains."""
+    numbers = {n for q in [*evidence, *values] for n in _NUMBER.findall(q)}
+    bad = [f"number:{n}" for n in _NUMBER.findall(text) if n not in numbers]
+    for m in _QUOTED.finditer(text):
+        span = next(g for g in m.groups() if g is not None).strip()
+        if span and not any(span in q for q in evidence):
+            bad.append(f"quote_chars:{len(span)}")
+    return bad
+
+
+def item_problems(text: str, quotes: list[str], *, max_chars: int = 120) -> list[str]:
+    """Problems in one sentence the model wrote (prep-note or chat-answer item), given the quotes it cites."""
+    out = ["too_long"] if len(text) > max_chars else []
+    out += [f"banned_phrase:{name}" for name in _own_words_hits(text, quotes)]
+    contact = bool(CONTACT.search(text))
+    out += memo_unverified(CONTACT.sub(" ", text), quotes)
+    if NEGATION.search(text) and not any(NEGATION.search(q) for q in quotes):
+        out.append("negation_unsupported")
+    if any(w in text.lower() for w in CAUSAL):
+        out.append("causal_word")
+    if contact:
+        out.append("contact_info")
     return out
 
 

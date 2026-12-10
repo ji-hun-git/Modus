@@ -28,6 +28,7 @@ from . import kakao
 from .cards import CardRenderer, TemplateRunner  # noqa: F401  (TemplateRunner: public import path)
 from .kakao import NoPendingDraft
 from .model import Citation, Decision, Event, Profile, Source, Tree, reason_fits
+from .verify import memo_unverified  # noqa: F401  (also the public import path)
 from .tools import (ReadOnlyTree, citation_dicts, make_tools, match_dict, episode_dict, redact_args, untrusted_block,
                     untrusted_json)
 
@@ -46,8 +47,6 @@ OLLAMA_NUM_PREDICT = 1024
 MAX_KEY_LINES = 20  # code-extracted facts listed in the first message
 NUDGE = ("submit_decision를 호출하세요. Call submit_decision now (decision, reason_code, verbatim citations); "
          "if nothing needs saying, submit silent.")
-_NUMBER = re.compile(r"\d+(?:[.,:]\d+)*")
-_QUOTED = re.compile(r"""(?<![A-Za-z])'([^'\n]+)'|"([^"\n]+)"|‘([^’\n]+)’|“([^”\n]+)”|「([^」\n]+)」|『([^』\n]+)』""")
 
 SYSTEM_PROMPT = """당신은 Modus 개인 건강 기록 에이전트입니다. You are the Modus personal health-record agent.
 새 기록이 도착하면 첫 메시지에 그 원문, 코드 규칙이 찾은 연결, 대장검진 상태가 함께 옵니다. 필요하면 읽기 도구로 더 확인한 뒤
@@ -142,17 +141,6 @@ def verbatim_citations(tree: Tree, items: Any) -> list[dict]:
         if src is not None and c["quote"] and c["quote"] in src.text:
             out.append(c)
     return out
-
-
-def memo_unverified(text: str, evidence: list[str], values: list[str] = ()) -> list[str]:
-    """Numbers and quoted spans in a memo that no verified citation (or code-derived value) of the decision contains."""
-    numbers = {n for q in [*evidence, *values] for n in _NUMBER.findall(q)}
-    bad = [f"number:{n}" for n in _NUMBER.findall(text) if n not in numbers]
-    for m in _QUOTED.finditer(text):
-        span = next(g for g in m.groups() if g is not None).strip()
-        if span and not any(span in q for q in evidence):
-            bad.append(f"quote_chars:{len(span)}")
-    return bad
 
 
 def _model_name(model: BaseChatModel) -> str:
