@@ -1,0 +1,155 @@
+"""Deterministic output verifier: the last code check before text is shown or sent.
+
+Citations must appear verbatim in stored sources (an earlier version is cited as "<id>@v<n>") and never on a line
+that reads like an instruction to the reader. The agent's own words must not advise, prohibit, permit, reassure,
+score risk or diagnose: pattern rules (Korean stems and endings, English equivalents) run over a whitespace-free,
+lower-cased copy, so spacing variants are caught. Text inside a verbatim cited quote is attributed to the source
+and exempt; a hit is exempt only when it lies entirely inside such a quote. act/ask decisions must cite something
+and carry a card, and a rule-asserting reason (model.RULE_BACKED_REASONS) must be backed by the rule engine
+(reason_unsupported otherwise). Only an act/ask that passes is `verified`; silent and hold never are. A refused decision is
+recorded as a hold without its card or draft, keeping only the citations that are verbatim and citable.
+"""
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import re
+
+from korea.agent.model import RULE_BACKED_REASONS, Citation, Decision, Tree
+from korea.agent.rules import rule_backs
+from korea.agent.sources._common import instruction_lines
+
+# Examples every rule set must keep catching (tests assert it); the rules below are what is enforced.
+BANNED_PHRASES: tuple[str, ...] = (
+    "복용하지 마세요", "드시지 마세요", "먹지 마세요", "괜찮습니다", "안심하세요",
+    "위험합니다", "진단", "처방하세요", "중단하세요",
+)
+
+_MED = r"(?:복용|투약|투여|복약|섭취|사용|중단|중지|멈추|멈춰|끊|드시|드셔|드세|드십|먹|바르|발라|줄이|줄여|늘리|늘려|바꾸|바꿔|처방)"
+_H = "[가-힣]"
+BANNED_PATTERNS: tuple[tuple[str, re.Pattern], ...] = tuple((name, re.compile(rx)) for name, rx in (
+    # do not / must not: 드시지 마세요, 먹지 말고, 드시면 안 됩니다, 복용해서는 안 됩니다, 복용 금지
+    ("prohibition", r"지(?:는|도)?(?:마|말)|면안(?:됩|되|돼)|서는안(?:됩|되|돼)|금지|금물|삼가"),
+    # do / keep doing / you may: 중단하세요, 복용을 멈추십시오, 계속 드세요, 복용하셔도 됩니다, 복용 가능
+    ("directive", _MED + _H + r"{0,6}?(?:세요|십시오|시오|하라|해라|어라|아라|야합|야해|야하|셔야|시기바랍|기바랍)"
+                  r"|드세요|드십시오|계속" + _MED + r"|(?:셔도|해도|어도|아도)(?:됩|되|돼|괜찮)"
+                  r"|않으셔도(?:됩|되|돼)|않아도(?:됩|되|돼)|" + _MED + _H + r"{0,3}가능"),
+    # reassurance: 괜찮습니다, 안심하세요, 걱정하지 않으셔도, 안전합니다, 정상 범위이니, 문제없습니다
+    ("reassurance", r"괜찮|안심|걱정(?:하지|하실|할|마|안|없|않)|안전(?:합|해|하니|하므|하다|한것|할)|문제(?:가)?없|이상(?:이)?없"
+                    r"|정상(?:입|이니|이에|이므|이라|범위|수치|소견|으로|적)|양호|다행|무해|해롭지"),
+    # risk scoring: 위험합니다, 위험도가 높습니다, 고위험
+    ("risk", r"위험(?:합|해|하니|하므|도|성|이높|이낮|군|요인|할수|하지)|고위험|저위험|확률이(?:높|낮)"),
+    # diagnosis and clinical interpretation: 진단, 의심됩니다, 가능성이 있습니다
+    ("diagnosis", r"진단|의심(?:됩|되|돼|스럽)|소견상|가능성이(?:있|높|낮|큽|적)|악성(?:입|으로|이)"),
+    ("english_advice", r"stoptaking|stopusing|discontinu|donottake|don'ttake|donttake|donotuse|don'tuse|dontuse"
+                       r"|avoidtaking|youshould|youmust|youneedto|keeptaking|safetotake"),
+    ("english_reassurance", r"don'tworry|dontworry|donotworry|noneedtoworry|nothingtoworry|nottoworry"
+                            r"|it'ssafe|itssafe|itissafe|issafe|aresafe|normalrange|withinnormal|isnormal|arenormal"
+                            r"|benign|harmless|reassur"),
+    ("english_diagnosis", r"diagnos|highrisk|lowrisk|riskof|riskscore|suspected|suspicious"),
+))
+_RUN = re.compile(r"[가-힣a-z']*")
+MIN_QUOTE_CHARS = 4
+
+
+def _flat(text: str) -> str:
+    """Whitespace-free, lower-cased, apostrophes unified: the form every rule and exemption is checked on."""
+    return "".join(text.split()).lower().replace("’", "'").replace("‘", "'")
+
+
+def _spans(text: str, needle: str) -> list[tuple[int, int]]:
+    out, i = [], text.find(needle)
+    while needle and i != -1:
+        out.append((i, i + len(needle)))
+        i = text.find(needle, i + 1)
+    return out
+
+
+def _hits(flat: str) -> list[tuple[str, int, int]]:
+    return [(name, m.start(), m.end()) for name, rx in BANNED_PATTERNS for m in rx.finditer(flat)]
+
+
+def _own_words_hits(text: str, quotes: list[str]) -> list[str]:
+    """Rule names hit outside every cited-quote occurrence (each name once)."""
+    flat = _flat(text)
+    exempt = [sp for q in quotes for sp in _spans(flat, q)]
+    names = [name for name, start, end in _hits(flat) if not any(a <= start and end <= b for a, b in exempt)]
+    return list(dict.fromkeys(names))
+
+
+def _quote_usable(flat_quote: str) -> bool:
+    """A quote whitelists its own text only if enough of it is something other than banned wording."""
+    if len(flat_quote) < MIN_QUOTE_CHARS:
+        return False
+    keep = list(flat_quote)
+    for _, start, _end in _hits(flat_quote):  # a hit covers the rest of its word, so "괜찮습니다." leaves "."
+        for i in range(start, _RUN.match(flat_quote, start).end()):
+            keep[i] = " "
+    return sum(ch.isalnum() for ch in keep) >= MIN_QUOTE_CHARS
+
+
+def _on_instruction_line(text: str, quote: str) -> bool:
+    lines = instruction_lines(text)
+    return any(start < e and s < end for start, end in _spans(text, quote) for _, s, e in lines)
+
+
+def explain(decision: Decision, tree: Tree, *, today: str | None = None, lead_days: int = 0) -> list[str]:
+    """Failure reasons for the decision (deduplicated); an empty list means it passes. `today` and `lead_days` date
+    the deadline check of a deadline_near decision; without `today` no deadline is due."""
+    reasons: list[str] = []
+    speaks = decision.decision in ("act", "ask")
+    if speaks and not decision.citations:
+        reasons.append("missing_citation")
+    if speaks and decision.reason_code in RULE_BACKED_REASONS and \
+            not rule_backs(decision.reason_code, list(decision.citations), tree, today, lead_days):
+        reasons.append("reason_unsupported")
+    if speaks and decision.card is None:
+        reasons.append("missing_card")
+    quotes: list[str] = []
+    for c in decision.citations:
+        flat_quote = _flat(c.quote)
+        if not _quote_usable(flat_quote):
+            reasons.append(f"quote_too_short_or_banned:{c.source_id}")
+        else:
+            quotes.append(flat_quote)
+        source = tree.source(c.source_id)
+        if source is None:
+            reasons.append(f"unknown_source:{c.source_id}")
+        elif not c.quote or c.quote not in source.text:
+            reasons.append(f"citation_not_verbatim:{c.source_id}")
+        elif _on_instruction_line(source.text, c.quote):
+            reasons.append(f"citation_on_instruction_line:{c.source_id}")
+    parts: list[str] = [decision.kakao_draft]
+    if decision.card is not None:
+        parts += [decision.card.title, decision.card.body, decision.card.next_step]
+    for text in parts:
+        reasons += [f"banned_phrase:{name}" for name in _own_words_hits(text, quotes)]
+    return list(dict.fromkeys(reasons))
+
+
+def checked_citations(decision: Decision, tree: Tree) -> list[Citation]:
+    """The citations whose quote is verbatim in the resolved source and not on an instruction line."""
+    out = []
+    for c in decision.citations:
+        source = tree.source(c.source_id)
+        if source is not None and c.quote and c.quote in source.text and not _on_instruction_line(source.text, c.quote):
+            out.append(c)
+    return out
+
+
+def verify(decision: Decision, tree: Tree, *, today: str | None = None, lead_days: int = 0) -> Decision:
+    """A verified copy of a passing act/ask; silent/hold pass unverified. Any failure holds with no card, no draft
+    and only the citations that are verbatim and citable, so nothing unchecked is recorded or shown."""
+    if explain(decision, tree, today=today, lead_days=lead_days):
+        return dataclasses.replace(decision, decision="hold", reason_code="unverified_output", gate="verifier",
+                                   verified=False, kakao_draft="", card=None,
+                                   citations=checked_citations(decision, tree))
+    return dataclasses.replace(decision, verified=decision.decision in ("act", "ask"))
+
+
+def fingerprint(decision: Decision) -> str:
+    """Stable id of the reason plus the cited facts, independent of citation order."""
+    pairs = sorted((c.source_id, c.quote) for c in decision.citations)
+    payload = json.dumps([decision.reason_code, pairs], ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()

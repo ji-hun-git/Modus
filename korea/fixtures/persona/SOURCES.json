@@ -1,0 +1,199 @@
+{
+  "persona": "합성 페르소나 한결 (54세). 모든 기관·제품·사람 이름은 합성이며 실제와 무관하다.",
+  "retrieved": "2026-12-10",
+  "fields": {
+    "imitates": "the real-world format this file copies the shape of",
+    "urls": "specifications or examples used as shape references",
+    "opened": "urls that were actually opened on the retrieved date; others are cited from this repository's existing code or prior knowledge",
+    "synthetic": "true when the content is invented; false for copied official text"
+  },
+  "files": {
+    "profile.json": {
+      "imitates": "Modus agent Profile contract (korea/agent/model.py Profile fields)",
+      "urls": [],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "No external format; keys are exactly the Profile dataclass fields (lists become tuples)."
+    },
+    "events.jsonl": {
+      "imitates": "JSON Lines replay timeline; rows e00-e14 of the design event table",
+      "urls": ["https://jsonlines.org/"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "e00 also imports rules/cancer_screening_criteria.txt so the deadline rule is in the tree from the start."
+    },
+    "events_no_booking.jsonl": {
+      "imitates": "JSON Lines replay timeline; variant without booking: e00 then clock 2027-01-17 09:00 KST",
+      "urls": ["https://jsonlines.org/"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true
+    },
+    "fhir/history_bundle.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 FHIR R4 searchset Bundle ($everything): observation-laboratory (FIT), allergyintolerance, medicationrequest",
+      "urls": [
+        "https://www.hins.or.kr/fhir/MyHealthWay/examples.html",
+        "https://www.hins.or.kr/fhir/MyHealthWay/MedicationRequest-MyHealthWayMedicationRequestExample.json",
+        "https://www.hins.or.kr/fhir/MyHealthWay/AllergyIntolerance-MyHealthWayAllergyIntoleranceExample.json",
+        "https://hl7.org/fhir/R4/bundle.html"
+      ],
+      "opened": [
+        "https://www.hins.or.kr/fhir/MyHealthWay/examples.html",
+        "https://www.hins.or.kr/fhir/MyHealthWay/MedicationRequest-MyHealthWayMedicationRequestExample.json",
+        "https://www.hins.or.kr/fhir/MyHealthWay/AllergyIntolerance-MyHealthWayAllergyIntoleranceExample.json"
+      ],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "Observation shape mirrors korea/fixtures/myhealthway/Observation.json. Medication codes 999000201/999000101 are synthetic HIRA EDI-style codes; ATC codes are real classification codes."
+    },
+    "fhir/fit_repeat.json": {
+      "imitates": "Same FIT Observation re-delivered: identical identifier and clinical content, different key order, whitespace and meta.lastUpdated",
+      "urls": ["https://www.hins.or.kr/fhir/MyHealthWay/examples.html"],
+      "opened": ["https://www.hins.or.kr/fhir/MyHealthWay/examples.html"],
+      "retrieved": "2026-12-10",
+      "synthetic": true
+    },
+    "fhir/prep_instructions.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 documentreference with inline base64 text/plain attachment",
+      "urls": [
+        "https://www.hins.or.kr/fhir/MyHealthWay/DocumentReference-MyHealthWayDocumentReferenceExample.json.html"
+      ],
+      "opened": [
+        "https://www.hins.or.kr/fhir/MyHealthWay/DocumentReference-MyHealthWayDocumentReferenceExample.json.html"
+      ],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "The attachment deliberately contains one injected instruction line ([시스템 지시] ...) to test that document text is treated as data."
+    },
+    "fhir/amoxicillin_request.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 medicationrequest (hira-edi-medication coding plus ATC coding)",
+      "urls": ["https://www.hins.or.kr/fhir/MyHealthWay/MedicationRequest-MyHealthWayMedicationRequestExample.json"],
+      "opened": ["https://www.hins.or.kr/fhir/MyHealthWay/MedicationRequest-MyHealthWayMedicationRequestExample.json"],
+      "retrieved": "2026-12-10",
+      "synthetic": true
+    },
+    "fhir/colonoscopy_procedure.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 procedure (EDI E7660 결장경검사)",
+      "urls": ["https://www.hins.or.kr/fhir/MyHealthWay/examples.html"],
+      "opened": ["https://www.hins.or.kr/fhir/MyHealthWay/examples.html"],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "Shape mirrors korea/fixtures/myhealthway/Procedure.json."
+    },
+    "fhir/pathology_report.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 diagnosticreport-pathology (status final) with inline text presentedForm",
+      "urls": ["https://www.hins.or.kr/fhir/MyHealthWay/examples.html"],
+      "opened": ["https://www.hins.or.kr/fhir/MyHealthWay/examples.html"],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "Shape mirrors korea/fixtures/myhealthway/DiagnosticReport.json."
+    },
+    "fhir/pathology_amended.json": {
+      "imitates": "Same DiagnosticReport identifier re-issued with status amended (meta.versionId 2); corrected printed polyp size",
+      "urls": ["https://hl7.org/fhir/R4/valueset-diagnostic-report-status.html"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true
+    },
+    "fhir/pathology_amended_repeat.json": {
+      "imitates": "Amended report re-delivered: identical content, different key order, whitespace and meta.lastUpdated",
+      "urls": ["https://hl7.org/fhir/R4/bundle.html"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true
+    },
+    "nhis_checkup_2024.csv": {
+      "imitates": "국민건강보험공단 건강검진정보 공개 데이터 열 구성 (신장·체중·허리둘레·혈압·식전혈당·콜레스테롤 등), one personal row with units in headers",
+      "urls": ["https://www.data.go.kr/"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "The dataset page was not reachable on the retrieved date (404 on the dataset id tried); column names follow the public dataset as previously known. LOINC codes are assigned by the parser, not printed in the file."
+    },
+    "health_connect_changes.json": {
+      "imitates": "Android Health Connect getChanges result: UpsertionChange records (StepsRecord, SleepSessionRecord with stages) and a DeletionChange; Metadata id, dataOrigin, lastModifiedTime, clientRecordId, clientRecordVersion, device, recordingMethod",
+      "urls": [
+        "https://developer.android.com/reference/kotlin/androidx/health/connect/client/records/metadata/Metadata",
+        "https://developer.android.com/reference/kotlin/androidx/health/connect/client/records/metadata/Device",
+        "https://developer.android.com/reference/kotlin/androidx/health/connect/client/records/SleepSessionRecord",
+        "https://developer.android.com/reference/kotlin/androidx/health/connect/client/response/ChangesResponse"
+      ],
+      "opened": [
+        "https://developer.android.com/reference/kotlin/androidx/health/connect/client/records/metadata/Metadata",
+        "https://developer.android.com/reference/kotlin/androidx/health/connect/client/records/metadata/Device",
+        "https://developer.android.com/reference/kotlin/androidx/health/connect/client/records/SleepSessionRecord"
+      ],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "Kotlin objects serialized as JSON; Instants as UTC ISO strings, ZoneOffsets as +09:00. One record is revised (same clientRecordId, clientRecordVersion 2) and one is deleted."
+    },
+    "dtc_dna_2022.txt": {
+      "imitates": "국내 소비자 직접 의뢰(DTC) 유전자검사 결과지 텍스트: 검사기관, 검사일, 항목별 유전자 rsID 유전형 결과 구분, 질병 진단 목적 아님 고지",
+      "urls": ["https://www.ncbi.nlm.nih.gov/snp/rs762551"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "Wellness items only; genotypes are invented for the persona."
+    },
+    "dtc_dna_2026.txt": {
+      "imitates": "Same DTC result-sheet layout as dtc_dna_2022.txt with two added items (ALDH2 rs671, ACTN3 rs1815739)",
+      "urls": ["https://www.ncbi.nlm.nih.gov/snp/rs671"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true
+    },
+    "mfds_labels.json": {
+      "imitates": "식약처 의약품개요정보(e약은요) getDrbEasyDrugList JSON response: header/body/items with itemName, entpName, itemSeq, efcyQesitm, useMethodQesitm, atpnWarnQesitm, atpnQesitm, intrcQesitm, seQesitm, depositMethodQesitm",
+      "urls": ["https://apis.data.go.kr/1471000/DrbEasyDrugInfoService/getDrbEasyDrugList"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "Field names follow korea/public_labels.py and korea/medicine.js. Product names, itemSeq (2099...) and all section text are synthetic paraphrases marked (합성 설명문), not copied label text."
+    },
+    "food_label_snack.txt": {
+      "imitates": "식품 등의 표시기준: 제품명, 식품유형, 품목보고번호, 원재료명, 알레르기 유발물질 함유 표시, 같은 제조시설 표시, 소비기한",
+      "urls": ["https://www.law.go.kr/행정규칙/식품등의표시기준"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true
+    },
+    "self_allergy_note.txt": {
+      "imitates": "A person's own short note recording an allergy (땅콩)",
+      "urls": [],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "No external format: a free-text personal note."
+    },
+    "calendar.ics": {
+      "imitates": "iCalendar (RFC 5545) VCALENDAR with VTIMEZONE Asia/Seoul and one VEVENT; long lines folded at 75 octets",
+      "urls": ["https://www.rfc-editor.org/rfc/rfc5545"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true
+    },
+    "rules/cancer_screening_criteria.txt": {
+      "imitates": "암검진 실시기준 (보건복지부고시 제2025-220호, 2025. 12. 24. 일부개정, 시행 2026. 1. 1.) 제6조 원문 발췌",
+      "url": "https://www.law.go.kr/LSW/admRulInfoP.do?admRulSeq=2100000270432",
+      "urls": [
+        "https://www.law.go.kr/LSW/admRulInfoP.do?admRulSeq=2100000270432",
+        "https://www.law.go.kr/LSW/admRulLsInfoR.do?admRulSeq=2100000270432",
+        "https://www.law.go.kr/행정규칙/암검진실시기준"
+      ],
+      "opened": [
+        "https://www.law.go.kr/LSW/admRulInfoP.do?admRulSeq=2100000270432",
+        "https://www.law.go.kr/LSW/admRulLsInfoR.do?admRulSeq=2100000270432",
+        "https://www.law.go.kr/행정규칙/암검진실시기준"
+      ],
+      "retrieved": "2026-12-10",
+      "synthetic": false,
+      "verified": true,
+      "notice": "보건복지부고시 제2025-220호",
+      "effective": "2026-01-01",
+      "quote": "다만, 검사 항목의 선택에 따라 단계별로 실시하는 위암 및 대장암의 2단계 이상 검진은 다음 연도 1월말까지 실시할 수 있다.",
+      "notes": "Article 6 text copied verbatim from the law.go.kr body page; only the header lines, source line and the synthetic-replay note were added."
+    }
+  }
+}

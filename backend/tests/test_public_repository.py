@@ -18,7 +18,7 @@ def test_private_paths_are_not_publishable(name):
 
 @pytest.mark.parametrize('name',['entry/prompts/history.md','prompts/extract.md','entry/docs/API_CONTRACT.md',
     'data/licenses/dependencies/python/any/LICENSE.md','.env.example','README.md',
-    'korea/README.md','korea/MYHEALTHWAY.md','korea/MYHEALTHWAY_UX.md'])
+    'korea/README.md','korea/MYHEALTHWAY.md','korea/MYHEALTHWAY_UX.md','korea/AGENT.md'])
 def test_runtime_prompts_product_contracts_and_licenses_remain_publishable(name):
     assert path_problem(name) is None
 

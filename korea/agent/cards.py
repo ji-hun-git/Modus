@@ -1,0 +1,228 @@
+"""Card prose rendered by code, shared by both runners, plus the model-free template baseline.
+
+A card is built from a reason code, citations that are verbatim in the tree, and code-computed context (rule matches,
+screening episodes). No model writes card text: the Deep Agent submits only decision, reason_code and citations
+(korea/agent/tools.py), and TemplateRunner picks the same three fields by rule. Quotes appear attributed to their
+document ("…에 '…'라고 적혀 있습니다"); next steps are question drafts or a deadline, never advice.
+"""
+from __future__ import annotations
+
+import dataclasses
+import re
+
+from . import kakao
+from .model import Card, Citation, Decision, Episode, Event, Match, Profile, Source, Tree
+from .rules import deadline_due, due_episode
+
+VERSIONED = re.compile(r"^(.+)@v(\d+)$")
+EPISODE_LINK = " 이 문서는 분변잠혈검사에서 이어진 대장검진 기록 묶음에 연결되었습니다."
+NO_SCOPE_YET = " 기록에는 아직 대장내시경 예약이나 결과가 없습니다."
+TITLE = {"document_mentions_medication": "문서가 복용 중인 약을 언급합니다",
+         "medication_allergy": "새 처방이 알레르기 기록과 연결됩니다",
+         "food_allergy": "식품 표시가 알레르기 기록과 연결됩니다"}
+QUESTION = {
+    "document_mentions_medication": "의료진에게 물을 질문 초안: 이 문서의 항목{left}과 제 처방 기록{right}을 함께 보시고, "
+                                    "제가 무엇을 상의해야 하는지 알려 주실 수 있을까요?",
+    "medication_allergy": "약사·의사에게 물을 질문 초안: 새 처방 기록{left}과 제 알레르기 기록{right}을 함께 보시고 "
+                          "이 처방을 확인해 주실 수 있을까요?",
+    "food_allergy": "약사·의사에게 물을 질문 초안: 식품 표시{left}와 제 알레르기 기록{right}을 함께 보시고 "
+                    "확인할 점을 알려 주실 수 있을까요?",
+    "correction": "담당 의사에게 물을 질문 초안: 정정본에서 바뀐 부분이 이전에 받은 안내와 어떻게 달라지는지 설명해 주실 수 있을까요?",
+    "new_result_plan": "담당 의사에게 물을 질문 초안: 보고서에 적힌 결과와 '향후 계획'을 언제 어떻게 상의하면 될까요?",
+    "new_result": "담당 의사에게 물을 질문 초안: 이 보고서의 결과를 언제 설명 들을 수 있을까요?",
+}
+
+
+def base_id(source_id: str) -> str:
+    """"<id>@v<n>" -> "<id>"; any other id unchanged."""
+    m = VERSIONED.match(source_id)
+    return m.group(1) if m else source_id
+
+
+def is_versioned(source_id: str) -> bool:
+    return VERSIONED.match(source_id) is not None
+
+
+def memo_text(title: str, quotes: list[str]) -> str:
+    """Template memo within Kakao's limit; quotes are included whole or not at all."""
+    head, tail = f"[Modus] {title}.", " 원문과 다음 단계는 앱 기록에 있습니다."
+    shown: list[str] = []
+    for q in quotes[:2]:
+        trial = shown + ["'" + q + "'"]
+        if len(f"{head} 근거: {' / '.join(trial)}.{tail}") <= kakao.MAX_TEXT:
+            shown = trial
+    return kakao.clamp_text(head + (f" 근거: {' / '.join(shown)}." if shown else "") + tail)
+
+
+def _due(cites: list[Citation], ctx: dict) -> Episode | None:
+    """The cited episode whose deadline is due on the context's day (the rule engine's deadline_due)."""
+    lead = int((ctx.get("profile") or {}).get("lead_days", 0) or 0)
+    return due_episode(ctx.get("episodes", []), cites, str(ctx.get("today") or ""), lead)
+
+
+class CardRenderer:
+    """Card title, body and next step from (reason code, verified citations, code-computed context)."""
+
+    def __init__(self, tree: Tree) -> None:
+        self.tree = tree
+
+    def where(self, source_id: str) -> str:
+        s = self.tree.source(source_id)
+        if s is None:
+            return source_id
+        return s.title if not s.issuer or s.issuer in s.title or s.issuer == "본인" else f"{s.issuer}의 {s.title}"
+
+    def said(self, c: Citation, lead: str = "") -> str:
+        if not lead and is_versioned(c.source_id):  # a retired version, named: "<문서> 이전 판본에는 '…'"
+            return f"{self.where(c.source_id)} 이전 판본에는 '{c.quote}'라고 적혀 있었습니다."
+        return f"{lead or self.where(c.source_id)}에 '{c.quote}'라고 적혀 있습니다."
+
+    def _subject(self, cites: list[Citation], ctx: dict) -> Source | None:
+        src: Source | None = ctx.get("source")
+        if src is not None and any(c.source_id == src.source_id for c in cites):
+            return src
+        own = next((c for c in cites if not is_versioned(c.source_id)), cites[0] if cites else None)
+        return self.tree.source(own.source_id) if own is not None else None
+
+    def render(self, reason: str, cites: list[Citation], ctx: dict) -> tuple[Card, list[str]] | None:
+        """The card and the quotes a template memo may show, or None when nothing can be rendered. A reason that
+        asserts a rule relation renders only when the rule engine backs it (a match, a due deadline)."""
+        if not cites:
+            return None
+        if reason in ("allergy_match", "document_mentions_medication"):
+            return self._matches(reason, cites, ctx)
+        if reason == "correction":
+            return self._correction(cites, ctx)
+        if reason == "new_result":
+            return self._new_result(cites, ctx)
+        if reason == "deadline_near":
+            return self._deadline(cites, ctx)
+        return None
+
+    def _matches(self, reason: str, cites: list[Citation], ctx: dict) -> tuple[Card, list[str]] | None:
+        pool: list[Match] = ctx.get("allergy_matches" if reason == "allergy_match" else "medication_mentions") or []
+        matches = [m for m in pool if m.left in cites and m.right in cites]
+        if not matches:  # no rule match covers the cited pair: the relation is not asserted, no card
+            return None
+        covered = {c for m in matches for c in (m.left, m.right)}
+        parts = [f"{self.said(m.left)} {self.said(m.right)} 연결 근거(코드 규칙): {m.basis}." for m in matches]
+        parts += [self.said(c) for c in cites if c not in covered]
+        kind, left, right = matches[0].kind, matches[0].left.quote, matches[0].right.quote
+        step = QUESTION[kind].format(left=f"('{left}')", right=f"('{right}')")
+        return Card(TITLE[kind], " ".join(parts), step), [left, right]
+
+    def _correction(self, cites: list[Citation], ctx: dict) -> tuple[Card, list[str]] | None:
+        subject = self._subject(cites, ctx)
+        if subject is None:
+            return None
+        lead = f"{self.where(subject.source_id)} 정정본"
+        body = " ".join(self.said(c, lead if c.source_id == subject.source_id else "") for c in cites)
+        first = next((c.quote for c in cites if c.source_id == subject.source_id), cites[0].quote)
+        title = f"{subject.title} 정정본이 도착했습니다"
+        return Card(title, body, QUESTION["correction"]), [first]
+
+    def _new_result(self, cites: list[Citation], ctx: dict) -> tuple[Card, list[str]] | None:
+        subject = self._subject(cites, ctx)
+        if subject is None:
+            return None
+        own = [c for c in cites if c.source_id == subject.source_id]
+        rest = [c for c in cites if c.source_id != subject.source_id]
+        body = " ".join([self.said(c, "같은 문서" if i else "") for i, c in enumerate(own)] + [self.said(c) for c in rest])
+        if any(subject.source_id in ep.source_ids for ep in ctx.get("episodes", [])):
+            body += EPISODE_LINK
+        plans = {f.quote.text for f in subject.facts if f.key == "path.plan"}
+        step = QUESTION["new_result_plan"] if any(c.quote in plans for c in own) else QUESTION["new_result"]
+        return Card(f"새 결과 문서: {subject.title}", body, step), []
+
+    def _deadline(self, cites: list[Citation], ctx: dict) -> tuple[Card, list[str]] | None:
+        ep = _due(cites, ctx)
+        if ep is None:  # no cited episode is due: the deadline is not asserted, no card
+            return None
+        body = " ".join(self.said(c) for c in cites) + NO_SCOPE_YET  # due implies stage fit_positive
+        return Card(f"대장검진 2단계 기한이 다가옵니다 ({ep.deadline})", body, f"기한: {ep.deadline}"), []
+
+    def deadline_values(self, cites: list[Citation], ctx: dict) -> list[str]:
+        """Dates a deadline memo may state besides its quotes: the due episode's deadline and the FIT day."""
+        ep = _due(cites, ctx)
+        if ep is None:
+            return []
+        fit = self.tree.source(ep.source_ids[0]) if ep.source_ids else None
+        days = [f.day for f in (fit.facts if fit is not None else ()) if f.key == "fit.result" and f.day]
+        return [v for v in [ep.deadline, *days, fit.recorded_day if fit is not None else ""] if v]
+
+
+# ---- Template baseline -------------------------------------------------------------------------
+def _facts(source: Source | None, key: str) -> list:
+    return [f for f in source.facts if f.key == key] if source is not None else []
+
+
+def _unique(cites: list[Citation]) -> list[Citation]:
+    return list(dict.fromkeys(c for c in cites if c is not None))
+
+
+class TemplateRunner:
+    """Deterministic, model-free baseline: picks a reason and citations by rule; CardRenderer writes the card."""
+
+    label = "template"
+
+    def __init__(self, tree: Tree, profile: Profile) -> None:
+        self.tree, self.profile = tree, profile
+        self.cards = CardRenderer(tree)
+
+    def _told(self, source_id: str) -> bool:
+        """An earlier act/ask decision cited this document (any version of it)."""
+        base = base_id(source_id)
+        return any(row["decision"].get("decision") in ("act", "ask")
+                   and any(base_id(str(c.get("source_id", ""))) == base for c in row["decision"].get("citations", []))
+                   for row in self.tree.decisions())
+
+    def _pick(self, event: Event, ctx: dict) -> tuple[str, list[Citation]] | None:
+        src, up = ctx.get("source"), ctx.get("upsert")
+        if ctx.get("allergy_matches"):
+            return "allergy_match", [c for m in ctx["allergy_matches"] for c in (m.left, m.right)]
+        if ctx.get("medication_mentions"):
+            return "document_mentions_medication", [c for m in ctx["medication_mentions"] for c in (m.left, m.right)]
+        if src is not None and up is not None:
+            if up.state == "supersedes" or (up.state == "revision" and self._told(up.prior_source_id)):
+                return "correction", self._correction(src, ctx.get("prior"))
+            if up.state in ("new", "revision") and _facts(src, "path.conclusion"):
+                return "new_result", [Citation(src.source_id, f.quote.text)
+                                      for f in _facts(src, "path.conclusion") + _facts(src, "path.plan")]
+        if event.type == "clock":
+            due = [ep for ep in ctx.get("episodes", []) if ep.stage != "closed" and ep.rule_citation
+                   and deadline_due(ep, ctx.get("today", ""), self.profile.lead_days)]
+            if due:
+                fit = self.tree.source(due[0].source_ids[0])
+                positive = [f for f in _facts(fit, "fit.result") if "양성" in f.value]
+                cites = [Citation(fit.source_id, positive[0].quote.text)] if fit is not None and positive else []
+                return "deadline_near", cites + [due[0].rule_citation]
+        return None
+
+    @staticmethod
+    def _correction(src: Source, prior: Source | None) -> list[Citation]:
+        """Each changed fact of the new version, followed by the old wording cited under the prior's (versioned) id."""
+        prior_text = prior.text if prior is not None else ""
+        old = {f.key: f.quote.text for f in (prior.facts if prior is not None else ())}
+        cites: list[Citation] = []
+        for f in (f for f in src.facts if f.quote.text not in prior_text):
+            cites.append(Citation(src.source_id, f.quote.text))
+            was = old.get(f.key, "")
+            if prior is not None and was and was != f.quote.text:
+                cites.append(Citation(prior.source_id, was))
+        if not cites:  # no fact changed its wording: the first new line long enough to cite
+            prior_lines = set(prior_text.splitlines())
+            lines = [x.strip() for x in src.text.splitlines() if len(x.strip()) >= 4 and x not in prior_lines]
+            cites = [Citation(src.source_id, x) for x in lines[:1]]
+        return cites
+
+    def __call__(self, event: Event, ctx: dict) -> Decision:
+        picked = self._pick(event, ctx)
+        rendered = self.cards.render(picked[0], _unique(picked[1]), ctx) if picked else None
+        if picked is None or rendered is None:
+            return Decision(event.event_id, "silent", "irrelevant_branch", gate="agent")
+        reason, cites = picked[0], _unique(picked[1])
+        card, quotes = rendered
+        decision = Decision(event.event_id, "act", reason, gate="agent", citations=cites, card=card)
+        if self.profile.channel == "kakao":
+            decision = dataclasses.replace(decision, kakao_draft=memo_text(card.title, quotes), approval="pending")
+        return decision

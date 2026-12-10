@@ -1,0 +1,12 @@
+{
+  "name": "한결 (합성)",
+  "goals": [
+    "분변잠혈 양성 후 대장검진을 국가검진 기한 안에 마친다",
+    "새 약·식품이 내 알레르기 기록과 겹치면 약사·의사에게 물을 준비를 한다"
+  ],
+  "channel": "kakao",
+  "quiet_hours": ["22:00", "07:00"],
+  "lead_days": 14,
+  "notify_genetics": false,
+  "watch_goals": []
+}

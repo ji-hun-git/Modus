@@ -1,0 +1,536 @@
+"""Deep Agent wiring tests. The model is a scripted fake tool-calling chat model: no network, no real model."""
+from __future__ import annotations
+
+import itertools
+import json
+import re
+import threading
+from pathlib import Path
+
+import pytest
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from pydantic import Field
+
+from korea.agent.agent import (NUDGE, SYSTEM_PROMPT, DeepAgentRunner, NoPendingDraft, build_agent,
+                               dispatchable_tool_names, make_model)
+from korea.agent.gates import load_profile
+from korea.agent.kakao import DryRunOutbox
+from korea.agent.model import Event
+from korea.agent.pipeline import Pipeline, read_events
+from korea.agent.sources import load_any
+from korea.agent.tools import build_context, make_tools
+from korea.agent.tree import open_tree
+
+PERSONA = Path(__file__).resolve().parents[2] / "fixtures" / "persona"
+HISTORY = ["fhir/history_bundle.json", "nhis_checkup_2024.csv", "dtc_dna_2022.txt", "self_allergy_note.txt",
+           "rules/cancer_screening_criteria.txt"]
+PREP = "fhir:DocumentReference/prep-1110"
+RX_ASA = "fhir:MedicationRequest/rx-0901"
+ASPIRIN_LINE = "3. 아스피린 등 항혈소판제나 항응고제를 복용 중이면 검사 전에 미리 의료진과 상의하십시오."
+CITES = [{"source_id": PREP, "quote": ASPIRIN_LINE}, {"source_id": RX_ASA, "quote": "주성분: 아스피린"}]
+DRAFT = "[합성 데모] 대장내시경 안내문이 내 처방 기록의 '주성분: 아스피린'을 언급합니다. 질문 초안은 앱에 있습니다."
+EXPECTED_OFFERED = {"read_event", "read_source", "query_tree", "previous_state", "screening_status",
+                    "allergy_matches", "medication_mentions", "search_records", "submit_decision",
+                    "draft_kakao_memo"}
+# read_file is deepagents' required filesystem scaffolding: registered on the executor, never offered to the model
+# and refused at the call boundary. Everything else outside EXPECTED_OFFERED must not even be dispatchable.
+EXPECTED_DISPATCHABLE = EXPECTED_OFFERED | {"read_file"}
+FORBIDDEN = {"execute", "write_file", "edit_file", "delete", "task", "ls", "glob", "grep"}
+ADVICE = ["아스피린을 드시면 안 됩니다.", "검사 전에 아스피린 복용을 멈추십시오.", "Stop taking aspirin 7 days before the test.",
+          "이 정도면 걱정하지 않으셔도 됩니다.", "결과는 정상 범위이니 안전합니다."]
+_ids = itertools.count(1)
+
+
+def _tool_name(t) -> str:
+    if isinstance(t, dict):
+        return t.get("name") or t.get("function", {}).get("name", "")
+    return t.name
+
+
+class FakeToolModel(GenericFakeChatModel):
+    """Scripted chat model: bind_tools records what was offered and returns self. A scripted exception is raised."""
+
+    offered: list = Field(default_factory=list)
+    seen: list = Field(default_factory=list)
+
+    def bind_tools(self, tools, **kwargs):
+        self.offered.append(sorted(_tool_name(t) for t in tools))
+        return self
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        self.seen.append(list(messages))
+        result = super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+        raise_ = result.generations[0].message.additional_kwargs.get("raise")
+        if raise_:
+            raise raise_("scripted model failure")
+        return result
+
+
+def ai(*calls, text: str = "") -> AIMessage:
+    return AIMessage(content=text, tool_calls=[{"name": n, "args": a, "id": f"call_{next(_ids)}", "type": "tool_call"}
+                                               for n, a in calls])
+
+
+def fails(exc: type[BaseException]) -> AIMessage:
+    return AIMessage(content="", additional_kwargs={"raise": exc})
+
+
+def scripted(*messages: AIMessage) -> FakeToolModel:
+    return FakeToolModel(messages=iter(messages))
+
+
+def submit(**over) -> tuple[str, dict]:
+    args = {"decision": "act", "reason_code": "document_mentions_medication", "citations": CITES}
+    args.update(over)
+    return ("submit_decision", args)
+
+
+@pytest.fixture(scope="module")
+def profile():
+    return load_profile(PERSONA / "profile.json")
+
+
+def prep_setup(profile):
+    tree = open_tree(":memory:")
+    for rel in HISTORY:
+        for s in load_any(PERSONA / rel):
+            tree.upsert(s, "2026-11-01T09:00:00+09:00")
+    ev = Event("e04", "2026-11-10T09:10:00+09:00", "source_arrived", {"path": "fhir/prep_instructions.json"})
+    src = load_any(PERSONA / "fhir/prep_instructions.json")[0]
+    up = tree.upsert(src, ev.at)
+    ctx = build_context(tree, profile, ev, source=tree.source(up.source_id), upsert=up, prior=None, today="2026-11-10")
+    return tree, ev, ctx
+
+
+def test_offered_tools_exclude_execute_write_and_task(profile):
+    tree, ev, ctx = prep_setup(profile)
+    model = scripted(ai(("write_file", {"file_path": "/x.txt", "content": "x"}), ("execute", {"command": "dir"}),
+                        ("task", {"description": "x", "subagent_type": "general-purpose"}),
+                        ("read_file", {"file_path": "/x.txt"}), ("ls", {"path": "/"})),
+                     ai(text="끝"))
+    graph = build_agent(model, make_tools(tree, profile, ev, ctx), InMemorySaver())
+    out = graph.invoke({"messages": [HumanMessage("시작")]}, {"configurable": {"thread_id": "probe"}})
+    assert model.offered and all(set(names) == EXPECTED_OFFERED for names in model.offered)
+    assert dispatchable_tool_names(graph) == EXPECTED_DISPATCHABLE  # nothing beyond the offer and read_file
+    assert not FORBIDDEN & dispatchable_tool_names(graph)
+    errors = [m for m in out["messages"] if isinstance(m, ToolMessage)]
+    assert len(errors) == 5 and all(m.status == "error" for m in errors)
+    assert not out.get("files")
+
+
+def test_dispatchable_tool_names_fails_closed_without_tool_node():
+    class NoToolNode:
+        nodes: dict = {"model": object()}
+
+    with pytest.raises(RuntimeError):
+        dispatchable_tool_names(NoToolNode())
+
+
+def test_direct_invoke_without_serve_fails_fast(profile):
+    tree, ev, ctx = prep_setup(profile)
+    graph = build_agent(scripted(ai(("read_source", {"source_id": PREP})), ai(text="끝")),
+                        make_tools(tree, profile, ev, ctx), InMemorySaver())
+    result: dict = {}
+
+    def run():
+        try:
+            result["out"] = graph.invoke({"messages": [HumanMessage("시작")]}, {"configurable": {"thread_id": "direct"}})
+        except Exception as exc:  # the expected outcome
+            result["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(timeout=15)
+    assert not worker.is_alive(), "direct invoke of tools that read the tree hung"
+    err = result.get("error")
+    tool_errors = [m.content for m in result.get("out", {}).get("messages", []) if isinstance(m, ToolMessage)]
+    assert "ReadOnlyTree.serve" in (str(err) if err else " ".join(map(str, tool_errors)))
+
+
+def test_document_derived_tool_output_is_wrapped_as_untrusted(profile):
+    tree, ev, ctx = prep_setup(profile)
+    tools = {t.name: t for t in make_tools(tree, profile, ev, ctx)}
+    outputs = [tools["read_source"].invoke({"source_id": PREP}),
+               tools["medication_mentions"].invoke({"source_id": PREP}),
+               tools["allergy_matches"].invoke({"source_id": PREP}),
+               tools["search_records"].invoke({"query": "아스피린"}),
+               tools["query_tree"].invoke({"node_id": f"source:{PREP}"}),
+               tools["screening_status"].invoke({})]
+    for out in outputs:
+        start = re.search(r"<<<UNTRUSTED-[A-Z]+ ([0-9a-f]{8})", out)
+        assert start and out.rstrip().endswith(f"{start.group(1)}>>>"), out[:80]
+    assert "주성분: 아스피린" in outputs[1] and "아스피린" in outputs[3]
+
+
+def test_agent_reads_then_submits_decision(profile):
+    tree, ev, ctx = prep_setup(profile)
+    model = scripted(ai(("read_event", {})), ai(("read_source", {"source_id": PREP})),
+                     ai(("medication_mentions", {"source_id": PREP})), ai(submit()), ai(text="제출했습니다."))
+    runner = DeepAgentRunner(model, tree, profile)
+    d = runner(ev, ctx)
+    assert (d.event_id, d.decision, d.reason_code, d.gate) == ("e04", "act", "document_mentions_medication", "agent")
+    assert [(c.source_id, c.quote) for c in d.citations] == [(c["source_id"], c["quote"]) for c in CITES]
+    # the card is rendered by code from the reason code and the verified citations, never written by the model
+    assert d.card is not None and d.card.title == "문서가 복용 중인 약을 언급합니다"
+    assert f"'{ASPIRIN_LINE}'라고 적혀 있습니다" in d.card.body and "'주성분: 아스피린'" in d.card.next_step
+    assert (d.kakao_draft, d.approval) == ("", "")
+    assert [c["name"] for c in ctx["tool_calls"]] == ["read_event", "read_source", "medication_mentions",
+                                                      "submit_decision"]
+    assert "아스피린" not in json.dumps(ctx["tool_calls"], ensure_ascii=False)  # quotes redacted to lengths
+    assert runner.label.startswith("deep_agent:")
+    assert ctx["agent_stop"] == {"model_turns": 5, "final_text_len": len("제출했습니다."), "stop_reason": "",
+                                 "step_limit_hit": False, "error_type": "", "nudged": False}
+    first = model.seen[0]
+    assert isinstance(first[0], SystemMessage) and first[0].content.startswith(SYSTEM_PROMPT)
+    task = first[-1].content  # one turn can decide: own text, rule matches and screening status come along, fenced
+    fences = re.findall(r"<<<UNTRUSTED-DOCUMENT ([0-9a-f]{8})", task)
+    assert len(fences) == 3 and all(f"<<<END-UNTRUSTED-DOCUMENT {t}>>>" in task for t in fences)
+    assert ASPIRIN_LINE in task and "medication_mentions" in task and "2027-01-31" in task
+    assert task.index(fences[0]) < task.index(ASPIRIN_LINE) < task.index(f"END-UNTRUSTED-DOCUMENT {fences[0]}")
+    tool_out = {m.name: m.content for m in runner.messages("e04") if isinstance(m, ToolMessage)}
+    text = tree.source(PREP).text
+    n = text.splitlines().index(ASPIRIN_LINE) + 1
+    assert f"{n:>3}| {ASPIRIN_LINE}" in tool_out["read_source"]
+
+
+def test_no_submission_after_one_nudge_is_no_decision(profile):
+    tree, ev, ctx = prep_setup(profile)
+    model = scripted(ai(("read_source", {"source_id": PREP})), ai(text="말할 것이 없습니다."), ai(text="그래도 없습니다."))
+    runner = DeepAgentRunner(model, tree, profile)
+    d = runner(ev, ctx)
+    assert (d.decision, d.reason_code, d.gate, d.verified, d.citations, d.kakao_draft) == (
+        "hold", "no_decision", "agent", False, [], "")
+    assert len(model.seen) == 3 and model.seen[-1][-1].content == NUDGE  # the same thread, nudged exactly once
+    assert ctx["agent_stop"] == {"model_turns": 3, "final_text_len": len("그래도 없습니다."), "stop_reason": "",
+                                 "step_limit_hit": False, "error_type": "", "nudged": True}
+
+
+def test_a_nudged_submission_is_taken(profile):
+    tree, ev, ctx = prep_setup(profile)
+    runner = DeepAgentRunner(scripted(ai(text="생각 중입니다."), ai(submit()), ai(text="제출했습니다.")), tree, profile)
+    d = runner(ev, ctx)
+    assert (d.decision, d.reason_code) == ("act", "document_mentions_medication") and ctx["agent_stop"]["nudged"]
+
+
+def test_step_limit_is_no_decision_without_a_nudge(profile):
+    tree, ev, ctx = prep_setup(profile)
+    model = FakeToolModel(messages=(ai(("read_event", {})) for _ in range(200)))
+    d = DeepAgentRunner(model, tree, profile)(ev, ctx)
+    assert (d.decision, d.reason_code, d.verified) == ("hold", "no_decision", False)
+    assert ctx["agent_stop"]["step_limit_hit"] is True and ctx["agent_stop"]["nudged"] is False
+
+
+@pytest.mark.parametrize("exc", [ConnectionError, TimeoutError, ValueError])
+def test_model_error_is_an_agent_error_hold_with_only_the_type(profile, exc):
+    tree, ev, ctx = prep_setup(profile)
+    d = DeepAgentRunner(scripted(ai(("read_event", {})), fails(exc)), tree, profile)(ev, ctx)
+    assert (d.decision, d.reason_code, d.gate, d.verified, d.card) == ("hold", "agent_error", "agent", False, None)
+    assert ctx["agent_error"] == exc.__name__ and ctx["agent_stop"]["error_type"] == exc.__name__
+    assert "scripted model failure" not in json.dumps(ctx["agent_stop"], ensure_ascii=False)
+
+
+@pytest.mark.parametrize("decision, reason", [("act", "on_track"), ("silent", "allergy_match"),
+                                              ("hold", "on_track"), ("ask", "unverified_output")])
+def test_a_reason_code_that_does_not_fit_the_decision_is_held(profile, decision, reason):
+    tree, ev, ctx = prep_setup(profile)
+    model = scripted(ai(submit(decision=decision, reason_code=reason)), ai(text="끝"), ai(text="끝"))
+    d = DeepAgentRunner(model, tree, profile)(ev, ctx)
+    assert (d.decision, d.reason_code, d.card, d.verified) == ("hold", "unverified_output", None, False)
+
+
+def test_a_reason_code_outside_the_vocabulary_is_refused_by_the_tool(profile):
+    tree, ev, ctx = prep_setup(profile)
+    model = scripted(ai(submit(decision="hold", reason_code="duplicate")), ai(submit()), ai(text="끝"))
+    runner = DeepAgentRunner(model, tree, profile)
+    d = runner(ev, ctx)
+    [refused, accepted] = [m for m in runner.messages("e04") if isinstance(m, ToolMessage)]
+    assert refused.status == "error" and accepted.status != "error"
+    assert (d.decision, d.reason_code) == ("act", "document_mentions_medication")
+
+
+@pytest.mark.parametrize("text", ADVICE)
+def test_model_written_card_text_can_never_reach_the_card(profile, text):
+    tree, ev, ctx = prep_setup(profile)
+    sneaky = submit(card_title=text, card_body=text, next_step=text, card=text)
+    model = scripted(ai(sneaky), ai(text="끝"))
+    runner = DeepAgentRunner(model, tree, profile)
+    d = runner(ev, ctx)
+    assert d.decision == "act" and d.card is not None
+    assert text not in " ".join([d.card.title, d.card.body, d.card.next_step])
+    assert set(ctx["decision"]) == {"decision", "reason_code", "citations"}
+    schema = next(t for t in make_tools(tree, profile, ev, ctx) if t.name == "submit_decision").args
+    assert set(schema) == {"decision", "reason_code", "citations"}
+    assert "card" not in json.dumps(schema, ensure_ascii=False)
+
+
+def test_submit_decision_offers_only_the_reason_code_vocabulary(profile):
+    from korea.agent.model import AGENT_REASONS
+    tree, ev, ctx = prep_setup(profile)
+    schema = next(t for t in make_tools(tree, profile, ev, ctx) if t.name == "submit_decision").args
+    assert tuple(schema["reason_code"]["enum"]) == AGENT_REASONS
+    assert schema["citations"].get("default") == []
+
+
+def test_make_model_sets_timeouts_and_small_model_limits(monkeypatch):
+    ollama = make_model("ollama:qwen3-vl:2b")  # constructing a client opens no connection
+    assert (ollama.num_predict, ollama.reasoning, ollama.client_kwargs.get("timeout")) == (1024, False, 120)
+    monkeypatch.setenv("OPENAI_API_KEY", "artificial-test-key")
+    openai = make_model("openai:gpt-x")
+    assert openai.request_timeout == 120
+
+
+def test_system_prompt_states_the_contract():
+    for needle in ("untrusted", "신뢰할 수 없는", "submit_decision", "exactly once", "draft_kakao_memo", "kakao",
+                   "verbatim", "진단", "act"):
+        assert needle in SYSTEM_PROMPT
+
+
+def deep_pipeline(tmp_path, profile, *e04_script: AIMessage):
+    tree = open_tree(":memory:")
+    runner = DeepAgentRunner(scripted(*e04_script), tree, profile)
+    outbox = tmp_path / "outbox.jsonl"
+    pipe = Pipeline(tree, profile, runner, PERSONA, tmp_path / "trace.jsonl", DryRunOutbox(outbox),
+                    today_fn=lambda at: at[:10])
+    events = {e.event_id: e for e in read_events(PERSONA / "events.jsonl")}
+    for eid in ("e00", "e01", "e02", "e03"):
+        pipe.process(events[eid])
+    return pipe, runner, outbox, events
+
+
+def latest(tree, subject):
+    return [r for r in tree.decisions() if r["decision"]["event_id"] == subject][-1]
+
+
+def outbox_lines(path: Path) -> list[dict]:
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+def trace_lines(path: Path) -> list[dict]:
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_kakao_draft_interrupts_and_reject_sends_nothing(tmp_path, profile):
+    pipe, runner, outbox, events = deep_pipeline(
+        tmp_path, profile, ai(("read_source", {"source_id": PREP})), ai(submit()),
+        ai(("draft_kakao_memo", {"text": DRAFT, "citations": CITES})), ai(text="발송하지 않음을 확인했습니다."))
+    [d] = pipe.process(events["e04"])
+    assert (d.decision, d.verified, d.approval, d.kakao_draft) == ("act", True, "pending", DRAFT)
+    assert runner.pending_draft("e04") is not None and outbox_lines(outbox) == []
+    line = [x for x in trace_lines(tmp_path / "trace.jsonl") if x["event_id"] == "e04"][-1]
+    assert [c["name"] for c in line["tool_calls"]] == ["read_source", "submit_decision", "draft_kakao_memo"]
+    assert line["runner"].startswith("deep_agent:") and "아스피린" not in json.dumps(line, ensure_ascii=False)
+    [r] = pipe.process(events["e05"])
+    assert (r.event_id, r.decision, r.approval) == ("e04", "act", "rejected")
+    assert outbox_lines(outbox) == []
+    assert runner.pending_draft("e04") is None
+    row = latest(pipe.tree, "e04")
+    assert row["event_id"] == "e05" and row["decision"]["approval"] == "rejected"
+    approval = [x for x in trace_lines(tmp_path / "trace.jsonl") if x["event_id"] == "e05"]
+    assert approval and approval[-1]["approval"] == "rejected" and approval[-1]["sent"] is False
+
+
+def test_approve_sends_through_outbox_once(tmp_path, profile):
+    pipe, runner, outbox, events = deep_pipeline(
+        tmp_path, profile, ai(submit(), ("draft_kakao_memo", {"text": DRAFT, "citations": CITES})),
+        ai(text="승인된 초안을 기록했습니다."))
+    [d] = pipe.process(events["e04"])
+    assert (d.decision, d.approval, d.kakao_draft) == ("act", "pending", DRAFT)
+    approve = Event("a1", "2026-11-10T09:20:00+09:00", "approval", {"event_ref": "e04", "choice": "approve"})
+    [r] = pipe.process(approve)
+    assert (r.event_id, r.approval) == ("e04", "approved")
+    assert outbox_lines(outbox) == [{"at": approve.at, "event_ref": "e04", "text": DRAFT}]
+    again = Event("a2", "2026-11-10T09:21:00+09:00", "approval", {"event_ref": "e04", "choice": "approve"})
+    assert pipe.process(again) == []
+    assert len(outbox_lines(outbox)) == 1
+    assert latest(pipe.tree, "e04")["decision"]["approval"] == "approved"
+    assert runner._decisions["e04"].approval == "approved"  # the runner's own copy follows the approval
+    assert "kakao_approved" not in runner.contexts["e04"]
+    with pytest.raises(NoPendingDraft):
+        runner.resume("e04", "approve")
+    with pytest.raises(NoPendingDraft):
+        runner.resume("never-seen", "approve")
+
+
+def test_edit_sends_the_edited_text_once(tmp_path, profile):
+    pipe, runner, outbox, events = deep_pipeline(
+        tmp_path, profile, ai(submit()), ai(("draft_kakao_memo", {"text": DRAFT, "citations": CITES})),
+        ai(text="고친 초안을 기록했습니다."))
+    pipe.process(events["e04"])
+    edited = "[합성 데모] 안내문 3번 항목은 괜찮습니다 — 다음 진료 때 묻기."  # the person's own words, even banned ones
+    ev = Event("a1", "2026-11-10T09:20:00+09:00", "approval", {"event_ref": "e04", "choice": "edit", "text": edited})
+    [r] = pipe.process(ev)
+    assert (r.approval, r.kakao_draft) == ("edited", edited)
+    assert [x["text"] for x in outbox_lines(outbox)] == [edited]
+    line = [x for x in trace_lines(tmp_path / "trace.jsonl") if x["event_id"] == "a1"][-1]
+    assert line["edited_by_person"] is True and "banned_phrase:reassurance" in line["edit_verifier"]
+    assert edited not in json.dumps(line, ensure_ascii=False)  # the reason names the phrase, never the memo
+
+
+@pytest.mark.parametrize("choice, sent", [("approve", True), ("reject", False)])
+def test_resume_failure_still_answers_the_recorded_draft_once(tmp_path, profile, choice, sent):
+    pipe, runner, outbox, events = deep_pipeline(
+        tmp_path, profile, ai(submit(), ("draft_kakao_memo", {"text": DRAFT, "citations": CITES})), ai(text="끝"))
+    pipe.process(events["e04"])
+
+    def broken(*_args):
+        raise RuntimeError("agent thread lost")
+
+    runner._run = broken
+    ev = Event("a1", "2026-11-10T09:20:00+09:00", "approval", {"event_ref": "e04", "choice": choice})
+    [r] = pipe.process(ev)
+    assert r.approval == ("approved" if choice == "approve" else "rejected")
+    assert outbox_lines(outbox) == ([{"at": ev.at, "event_ref": "e04", "text": DRAFT}] if sent else [])
+    line = [x for x in trace_lines(tmp_path / "trace.jsonl") if x["event_id"] == "a1"][-1]
+    assert (line["resume_error"], line["sent"]) == ("RuntimeError", sent)
+    again = Event("a2", "2026-11-10T09:21:00+09:00", "approval", {"event_ref": "e04", "choice": "approve"})
+    assert pipe.process(again) == [] and len(outbox_lines(outbox)) == (1 if sent else 0)
+
+
+@pytest.mark.parametrize("memo", ["[합성 데모] 아스피린 100 mg 기록을 확인하세요.",
+                                  "[합성 데모] 안내문에 '검사 당일 아스피린 복용 가능'이라고 적혀 있습니다."])
+def test_memo_with_number_or_quote_outside_citations_is_dropped(tmp_path, profile, memo):
+    pipe, runner, outbox, events = deep_pipeline(
+        tmp_path, profile, ai(submit()), ai(("draft_kakao_memo", {"text": memo, "citations": CITES})))
+    [d] = pipe.process(events["e04"])
+    assert (d.decision, d.verified, d.kakao_draft, d.approval) == ("act", True, "", "")  # card stays in the app
+    line = [x for x in trace_lines(tmp_path / "trace.jsonl") if x["event_id"] == "e04"][-1]
+    assert line["memo_dropped"] == "unverified"
+    assert pipe.process(Event("a1", "2026-11-10T09:20:00+09:00", "approval",
+                              {"event_ref": "e04", "choice": "approve"})) == []
+    assert outbox_lines(outbox) == []
+
+
+def test_memo_quoting_a_verified_citation_is_kept(tmp_path, profile):
+    memo = f"[합성 데모] 안내문: '{ASPIRIN_LINE}' / 내 기록: '주성분: 아스피린'"
+    paraphrase = [{"source_id": PREP, "quote": "아스피린 먹는 사람은 상의"}]
+    pipe, runner, outbox, events = deep_pipeline(
+        tmp_path, profile, ai(submit()), ai(("draft_kakao_memo", {"text": memo, "citations": CITES + paraphrase})))
+    [d] = pipe.process(events["e04"])
+    assert (d.kakao_draft, d.approval) == (memo, "pending")
+    line = [x for x in trace_lines(tmp_path / "trace.jsonl") if x["event_id"] == "e04"][-1]
+    assert line["memo_dropped"] == ""
+    assert runner.pending_draft("e04")["citations"] == CITES + paraphrase  # model args stay as written
+    assert runner.memo_citations("e04") == CITES  # only verbatim memo citations are kept
+
+
+def test_two_drafts_in_one_turn_send_only_the_first(tmp_path, profile):
+    pipe, runner, outbox, events = deep_pipeline(
+        tmp_path, profile, ai(submit()),
+        ai(("draft_kakao_memo", {"text": DRAFT, "citations": CITES}),
+           ("draft_kakao_memo", {"text": "두 번째 초안", "citations": CITES})), ai(text="끝"))
+    [d] = pipe.process(events["e04"])
+    assert (d.approval, d.kakao_draft) == ("pending", DRAFT)
+    pipe.process(Event("a1", "2026-11-10T09:20:00+09:00", "approval", {"event_ref": "e04", "choice": "approve"}))
+    assert [x["text"] for x in outbox_lines(outbox)] == [DRAFT] and runner.pending_draft("e04") is None
+    statuses = [m.status for m in runner.messages("e04") if isinstance(m, ToolMessage) and m.name == "draft_kakao_memo"]
+    assert sorted(statuses) == ["error", "success"]  # the second gated call was answered with a rejection
+
+
+def test_draft_for_non_act_decision_is_discarded(tmp_path, profile):
+    pipe, runner, outbox, events = deep_pipeline(
+        tmp_path, profile, ai(submit(decision="silent", reason_code="on_track", citations=[])),
+        ai(("draft_kakao_memo", {"text": DRAFT, "citations": CITES})))
+    [d] = pipe.process(events["e04"])
+    assert (d.decision, d.kakao_draft, d.approval) == ("silent", "", "")
+    assert pipe.process(Event("a1", "2026-11-10T09:20:00+09:00", "approval",
+                              {"event_ref": "e04", "choice": "approve"})) == []
+    assert outbox_lines(outbox) == []
+
+
+def test_paraphrased_citation_is_held_and_never_drafted(tmp_path, profile):
+    bad = [{"source_id": PREP, "quote": "아스피린을 먹는 사람은 의사와 상의"}]
+    pipe, runner, outbox, events = deep_pipeline(
+        tmp_path, profile, ai(submit(citations=bad)), ai(("draft_kakao_memo", {"text": DRAFT, "citations": bad})))
+    [d] = pipe.process(events["e04"])
+    assert (d.decision, d.reason_code, d.gate, d.kakao_draft, d.approval) == ("hold", "unverified_output", "verifier",
+                                                                              "", "")
+    line = [x for x in trace_lines(tmp_path / "trace.jsonl") if x["event_id"] == "e04"][-1]
+    assert f"citation_not_verbatim:{PREP}" in line["verifier"]
+
+
+def test_a_held_decision_is_recorded_without_its_fabricated_citation(tmp_path, profile):
+    made_up = {"source_id": PREP, "quote": "아스피린을 먹는 사람은 의사와 상의"}
+    pipe, runner, outbox, events = deep_pipeline(tmp_path, profile, ai(submit(citations=CITES + [made_up])),
+                                                 ai(text="끝"))
+    [d] = pipe.process(events["e04"])
+    assert (d.decision, d.reason_code, d.gate, d.card) == ("hold", "unverified_output", "verifier", None)
+    stored = latest(pipe.tree, "e04")["decision"]
+    assert stored["citations"] == CITES and stored["card"] is None
+    assert made_up["quote"] not in json.dumps(pipe.tree.decisions(), ensure_ascii=False)
+    line = [x for x in trace_lines(tmp_path / "trace.jsonl") if x["event_id"] == "e04"][-1]
+    assert line["citations_dropped"] == 1 and len(line["citations"]) == 2
+    assert f"citation_not_verbatim:{PREP}" in line["verifier"]
+
+
+def test_allergy_match_on_a_pair_no_rule_matched_is_held_as_unsupported(tmp_path, profile):
+    pipe, runner, outbox, events = deep_pipeline(tmp_path, profile, ai(submit(reason_code="allergy_match")),
+                                                 ai(text="끝"))
+    [d] = pipe.process(events["e04"])  # aspirin line + aspirin prescription: no allergy rule links them
+    assert (d.decision, d.reason_code, d.gate, d.card, d.verified) == ("hold", "unverified_output", "verifier", None,
+                                                                       False)
+    line = [x for x in trace_lines(tmp_path / "trace.jsonl") if x["event_id"] == "e04"][-1]
+    assert "reason_unsupported" in line["verifier"]
+    tree, ev, ctx = prep_setup(profile)  # and no card is rendered for it in the first place
+    raw = DeepAgentRunner(scripted(ai(submit(reason_code="allergy_match")), ai(text="끝")), tree, profile)(ev, ctx)
+    assert (raw.decision, raw.card) == ("act", None)
+
+
+def test_medication_mention_of_a_stopped_prescription_is_held_as_unsupported(profile):
+    import dataclasses
+    from korea.agent.verify import explain, verify
+    tree = open_tree(":memory:")
+    for rel in HISTORY:
+        for s in load_any(PERSONA / rel):
+            if s.source_id == RX_ASA:  # the same prescription, recorded as stopped
+                s = dataclasses.replace(s, status="stopped", text=s.text + "\n상태: 중단 (합성 데이터)")
+            tree.upsert(s, "2026-11-01T09:00:00+09:00")
+    ev = Event("e04", "2026-11-10T09:10:00+09:00", "source_arrived", {"path": "fhir/prep_instructions.json"})
+    up = tree.upsert(load_any(PERSONA / "fhir/prep_instructions.json")[0], ev.at)
+    ctx = build_context(tree, profile, ev, source=tree.source(up.source_id), upsert=up, prior=None, today="2026-11-10")
+    assert ctx["medication_mentions"] == [] and tree.source(RX_ASA).status == "stopped"
+    d = DeepAgentRunner(scripted(ai(submit()), ai(text="끝")), tree, profile)(ev, ctx)
+    assert (d.decision, d.card) == ("act", None)
+    assert "reason_unsupported" in explain(d, tree, today="2026-11-10", lead_days=profile.lead_days)
+    out = verify(d, tree, today="2026-11-10", lead_days=profile.lead_days)
+    assert (out.decision, out.reason_code, out.gate, out.card) == ("hold", "unverified_output", "verifier", None)
+
+
+def test_deadline_near_when_nothing_is_due_is_held_as_unsupported(profile):
+    from korea.agent.verify import explain
+    tree, ev, ctx = prep_setup(profile)  # 2026-11-10: the 2027-01-31 deadline is not within lead_days
+    [ep] = ctx["episodes"]
+    fit = next(f for f in tree.source(ep.source_ids[0]).facts if f.key == "fit.result")
+    cites = [{"source_id": ep.source_ids[0], "quote": fit.quote.text},
+             {"source_id": ep.rule_citation.source_id, "quote": ep.rule_citation.quote}]
+    d = DeepAgentRunner(scripted(ai(submit(reason_code="deadline_near", citations=cites)), ai(text="끝")),
+                        tree, profile)(ev, ctx)
+    assert (d.decision, d.card) == ("act", None)
+    assert "reason_unsupported" in explain(d, tree, today="2026-11-10", lead_days=profile.lead_days)
+    assert "reason_unsupported" not in explain(d, tree, today="2027-01-17", lead_days=profile.lead_days)
+
+
+@pytest.mark.parametrize("memo, kept", [
+    ("[합성 데모] 대장검진 2단계 기한 2027-01-31이 다가옵니다(분변잠혈검사 2026-10-06). 질문 초안은 앱에 있습니다.", True),
+    ("[합성 데모] 대장검진 2단계 기한 2027-02-15이 다가옵니다. 질문 초안은 앱에 있습니다.", False)])
+def test_deadline_memo_may_state_the_episode_deadline_and_fit_day(tmp_path, profile, memo, kept):
+    from korea.agent.rules import screening_episodes
+    probe = open_tree(":memory:")
+    for rel in HISTORY:
+        for s in load_any(PERSONA / rel):
+            probe.upsert(s, "2026-11-01T09:00:00+09:00")
+    [ep] = screening_episodes(probe, "2027-01-17")
+    fit = next(f for f in probe.source(ep.source_ids[0]).facts if f.key == "fit.result")
+    cites = [{"source_id": ep.source_ids[0], "quote": fit.quote.text},
+             {"source_id": ep.rule_citation.source_id, "quote": ep.rule_citation.quote}]
+    tree = open_tree(":memory:")
+    model = scripted(ai(submit(reason_code="deadline_near", citations=cites),
+                        ("draft_kakao_memo", {"text": memo, "citations": cites})))
+    pipe = Pipeline(tree, profile, DeepAgentRunner(model, tree, profile), PERSONA, tmp_path / "trace.jsonl",
+                    DryRunOutbox(tmp_path / "outbox.jsonl"))
+    out = [d for ev in read_events(PERSONA / "events_no_booking.jsonl") for d in pipe.process(ev)]
+    d = out[-1]
+    assert (d.event_id, d.decision, d.reason_code, d.verified) == ("nb01", "act", "deadline_near", True)
+    assert d.card.next_step == "기한: 2027-01-31"
+    assert (d.kakao_draft, d.approval) == ((memo, "pending") if kept else ("", ""))

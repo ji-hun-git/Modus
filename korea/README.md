@@ -23,3 +23,14 @@ node --test korea/colorectal-case.test.cjs korea/myhealthway.test.cjs
 ```
 
 브라우저 검증은 Edge와 Playwright를 사용할 수 있는 환경에서 8046 서버를 실행한 뒤 `node korea/check_screening_card.cjs`로 재현한다. 테스트는 독립된 합성 공간을 생성한다. 선택 기능인 로컬 모델·스캔 OCR에는 별도 모델 서버 또는 언어 데이터가 필요하다. PDF 표시 라이브러리의 출처와 라이선스는 [PDF.js 배포 기록](vendor/pdfjs/SOURCE.txt)에 있다.
+
+## 개인 건강 에이전트
+
+병원 기록과 본인 자료를 건강 트리로 묶고, 중요한 변화가 있을 때만 근거 원문을 인용해 말을 거는 Deep Agents 에이전트가 `korea/agent/`에 있다. 진단·치료 권고·위험 점수는 없다. 구성, 데이터 양식, 평가, 한계는 [에이전트 문서](AGENT.md)에 있다.
+
+```sh
+.venv-agent/Scripts/python.exe -m pytest korea/agent/tests -q
+.venv-agent/Scripts/python.exe -m korea.agent replay --persona korea/fixtures/persona --runner template --fresh
+```
+
+`.venv-agent`는 `python -m venv .venv-agent` 후 `pip install -r korea/requirements-agent.txt`로 만든다(POSIX는 `bin/python`).

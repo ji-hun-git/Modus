@@ -1,0 +1,162 @@
+{
+  "changes": [
+    {
+      "type": "UpsertionChange",
+      "record": {
+        "recordType": "StepsRecord",
+        "startTime": "2026-10-30T23:00:00Z",
+        "startZoneOffset": "+09:00",
+        "endTime": "2026-10-31T03:00:00Z",
+        "endZoneOffset": "+09:00",
+        "count": 3120,
+        "metadata": {
+          "id": "5f0c2a10-0000-4000-8000-000000000001",
+          "dataOrigin": {"packageName": "com.example.synthetic.watch"},
+          "lastModifiedTime": "2026-10-31T03:05:12Z",
+          "clientRecordId": "steps-20261031-0800",
+          "clientRecordVersion": 1,
+          "device": {"manufacturer": "합성전자", "model": "합성워치 7", "type": 1},
+          "recordingMethod": 2
+        }
+      }
+    },
+    {
+      "type": "UpsertionChange",
+      "record": {
+        "recordType": "StepsRecord",
+        "startTime": "2026-10-31T04:00:00Z",
+        "startZoneOffset": "+09:00",
+        "endTime": "2026-10-31T12:00:00Z",
+        "endZoneOffset": "+09:00",
+        "count": 5480,
+        "metadata": {
+          "id": "5f0c2a10-0000-4000-8000-000000000002",
+          "dataOrigin": {"packageName": "com.example.synthetic.watch"},
+          "lastModifiedTime": "2026-10-31T12:04:40Z",
+          "clientRecordId": "steps-20261031-1300",
+          "clientRecordVersion": 1,
+          "device": {"manufacturer": "합성전자", "model": "합성워치 7", "type": 1},
+          "recordingMethod": 2
+        }
+      }
+    },
+    {
+      "type": "UpsertionChange",
+      "record": {
+        "recordType": "SleepSessionRecord",
+        "startTime": "2026-10-31T14:40:00Z",
+        "startZoneOffset": "+09:00",
+        "endTime": "2026-10-31T21:50:00Z",
+        "endZoneOffset": "+09:00",
+        "title": "합성 수면 기록",
+        "notes": null,
+        "stages": [
+          {"startTime": "2026-10-31T14:40:00Z", "endTime": "2026-10-31T15:00:00Z", "stage": 4},
+          {"startTime": "2026-10-31T15:00:00Z", "endTime": "2026-10-31T16:30:00Z", "stage": 5},
+          {"startTime": "2026-10-31T16:30:00Z", "endTime": "2026-10-31T18:00:00Z", "stage": 4},
+          {"startTime": "2026-10-31T18:00:00Z", "endTime": "2026-10-31T18:45:00Z", "stage": 6},
+          {"startTime": "2026-10-31T18:45:00Z", "endTime": "2026-10-31T20:30:00Z", "stage": 4},
+          {"startTime": "2026-10-31T20:30:00Z", "endTime": "2026-10-31T21:10:00Z", "stage": 6},
+          {"startTime": "2026-10-31T21:10:00Z", "endTime": "2026-10-31T21:40:00Z", "stage": 4},
+          {"startTime": "2026-10-31T21:40:00Z", "endTime": "2026-10-31T21:50:00Z", "stage": 1}
+        ],
+        "metadata": {
+          "id": "5f0c2a10-0000-4000-8000-000000000101",
+          "dataOrigin": {"packageName": "com.example.synthetic.watch"},
+          "lastModifiedTime": "2026-10-31T22:01:05Z",
+          "clientRecordId": "sleep-20261031-2340",
+          "clientRecordVersion": 1,
+          "device": {"manufacturer": "합성전자", "model": "합성워치 7", "type": 1},
+          "recordingMethod": 2
+        }
+      }
+    },
+    {
+      "type": "UpsertionChange",
+      "record": {
+        "recordType": "StepsRecord",
+        "startTime": "2026-10-31T16:00:00Z",
+        "startZoneOffset": "+09:00",
+        "endTime": "2026-10-31T17:00:00Z",
+        "endZoneOffset": "+09:00",
+        "count": 150,
+        "metadata": {
+          "id": "5f0c2a10-0000-4000-8000-000000000003",
+          "dataOrigin": {"packageName": "com.example.synthetic.watch"},
+          "lastModifiedTime": "2026-10-31T17:02:19Z",
+          "clientRecordId": "steps-20261101-0100",
+          "clientRecordVersion": 1,
+          "device": {"manufacturer": "합성전자", "model": "합성워치 7", "type": 1},
+          "recordingMethod": 2
+        }
+      }
+    },
+    {
+      "type": "UpsertionChange",
+      "record": {
+        "recordType": "StepsRecord",
+        "startTime": "2026-11-01T00:00:00Z",
+        "startZoneOffset": "+09:00",
+        "endTime": "2026-11-01T03:00:00Z",
+        "endZoneOffset": "+09:00",
+        "count": 4000,
+        "metadata": {
+          "id": "5f0c2a10-0000-4000-8000-000000000004",
+          "dataOrigin": {"packageName": "com.example.synthetic.watch"},
+          "lastModifiedTime": "2026-11-01T03:02:00Z",
+          "clientRecordId": "steps-20261101-0900",
+          "clientRecordVersion": 1,
+          "device": {"manufacturer": "합성전자", "model": "합성워치 7", "type": 1},
+          "recordingMethod": 2
+        }
+      }
+    },
+    {
+      "type": "UpsertionChange",
+      "record": {
+        "recordType": "StepsRecord",
+        "startTime": "2026-11-01T03:00:00Z",
+        "startZoneOffset": "+09:00",
+        "endTime": "2026-11-01T04:00:00Z",
+        "endZoneOffset": "+09:00",
+        "count": 900,
+        "metadata": {
+          "id": "5f0c2a10-0000-4000-8000-000000000005",
+          "dataOrigin": {"packageName": "com.example.synthetic.watch"},
+          "lastModifiedTime": "2026-11-01T04:01:33Z",
+          "clientRecordId": "steps-20261101-1200",
+          "clientRecordVersion": 1,
+          "device": {"manufacturer": "합성전자", "model": "합성워치 7", "type": 1},
+          "recordingMethod": 2
+        }
+      }
+    },
+    {
+      "type": "UpsertionChange",
+      "record": {
+        "recordType": "StepsRecord",
+        "startTime": "2026-11-01T00:00:00Z",
+        "startZoneOffset": "+09:00",
+        "endTime": "2026-11-01T03:00:00Z",
+        "endZoneOffset": "+09:00",
+        "count": 4350,
+        "metadata": {
+          "id": "5f0c2a10-0000-4000-8000-000000000004",
+          "dataOrigin": {"packageName": "com.example.synthetic.watch"},
+          "lastModifiedTime": "2026-11-01T22:40:00Z",
+          "clientRecordId": "steps-20261101-0900",
+          "clientRecordVersion": 2,
+          "device": {"manufacturer": "합성전자", "model": "합성워치 7", "type": 1},
+          "recordingMethod": 2
+        }
+      }
+    },
+    {
+      "type": "DeletionChange",
+      "recordId": "5f0c2a10-0000-4000-8000-000000000005"
+    }
+  ],
+  "nextChangesToken": "synthetic-changes-token-0002",
+  "hasMore": false,
+  "changesTokenExpired": false
+}

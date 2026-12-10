@@ -1,0 +1,315 @@
+"""Rules tests run on the real persona fixtures loaded into an in-memory tree."""
+from __future__ import annotations
+
+import dataclasses
+from pathlib import Path
+
+import pytest
+
+from korea.agent.model import Episode, Fact, Quote, Source
+from korea.agent.rules import (allergy_matches, deadline_due, document_medication_mentions, record_links,
+                               screening_episodes)
+from korea.agent.sources import load_any
+from korea.agent.tree import open_tree
+
+PERSONA = Path(__file__).resolve().parents[2] / "fixtures" / "persona"
+HISTORY = ["fhir/history_bundle.json", "nhis_checkup_2024.csv", "dtc_dna_2022.txt", "self_allergy_note.txt",
+           "rules/cancer_screening_criteria.txt"]
+FIT_ID = "fhir:Observation/fit-1006"
+RX_AMOX = "fhir:MedicationRequest/rx-1112"
+RX_ASA = "fhir:MedicationRequest/rx-0901"
+ALLERGY_PCN = "fhir:AllergyIntolerance/allergy-0012"
+ALLERGY_SELF = "file:self_allergy_note.txt#1"
+FOOD = "file:food_label_snack.txt#1"
+PREP = "fhir:DocumentReference/prep-1110"
+CAL = "file:calendar.ics#1"
+SCOPE = "fhir:Procedure/scope-1120"
+PATH = "fhir:DiagnosticReport/path-1127"
+RULE = "file:cancer_screening_criteria.txt#1"
+
+
+def load(tree, rels):
+    for rel in rels:
+        for s in load_any(PERSONA / rel):
+            tree.upsert(s, "2026-11-01T09:00:00+09:00")
+
+
+@pytest.fixture
+def tree():
+    t = open_tree(":memory:")
+    yield t
+    t.close()
+
+
+@pytest.fixture
+def full(tree):
+    load(tree, HISTORY + ["fhir/fit_repeat.json", "calendar.ics", "fhir/prep_instructions.json",
+                          "fhir/amoxicillin_request.json", "food_label_snack.txt",
+                          "fhir/colonoscopy_procedure.json", "fhir/pathology_report.json"])
+    return tree
+
+
+def only(episodes):
+    assert len(episodes) == 1
+    return episodes[0]
+
+
+def test_positive_fit_2026_deadline_2027_01_31(tree):
+    load(tree, HISTORY)
+    ep = only(screening_episodes(tree, "2026-12-10"))
+    assert ep.episode_id == f"colorectal:{FIT_ID}"
+    assert ep.kind == "colorectal_screening"
+    assert ep.stage == "fit_positive"
+    assert ep.deadline == "2027-01-31"
+    assert ep.rule_citation.source_id == RULE
+    assert ep.rule_citation.quote in tree.source(RULE).text
+    assert "다음 연도 1월말까지" in ep.rule_citation.quote
+
+
+def test_episode_stages_progress_through_persona_timeline(tree):
+    load(tree, HISTORY)
+    assert only(screening_episodes(tree, "2026-11-01")).stage == "fit_positive"
+    load(tree, ["calendar.ics"])
+    ep = only(screening_episodes(tree, "2026-11-05"))
+    assert ep.stage == "scope_scheduled" and ep.source_ids == (FIT_ID, CAL)
+    load(tree, ["fhir/colonoscopy_procedure.json"])
+    ep = only(screening_episodes(tree, "2026-11-20"))
+    assert ep.stage == "scope_done" and ep.source_ids == (FIT_ID, CAL, SCOPE)
+    load(tree, ["fhir/pathology_report.json"])
+    ep = only(screening_episodes(tree, "2026-11-27"))
+    assert ep.stage == "closed" and ep.source_ids == (FIT_ID, CAL, SCOPE, PATH)
+
+
+def test_episode_closed_after_pathology(full):
+    assert only(screening_episodes(full, "2026-12-10")).stage == "closed"
+
+
+def test_amended_pathology_keeps_episode_closed(full):
+    load(full, ["fhir/pathology_amended.json", "fhir/pathology_amended_repeat.json"])
+    ep = only(screening_episodes(full, "2026-12-10"))
+    assert ep.stage == "closed"
+    assert ep.source_ids.count(PATH) == 1
+
+
+def test_negative_fit_makes_no_episode(tree):
+    s = load_any(PERSONA / "fhir/history_bundle.json")[0]
+    text = s.text.replace("양성", "음성")
+    q = s.facts[0].quote
+    start = text.index("음성")
+    fact = dataclasses.replace(s.facts[0], value="음성", quote=Quote(start, start + 2, "음성"))
+    tree.upsert(dataclasses.replace(s, text=text, facts=(fact,)), "2026-11-01T09:00:00+09:00")
+    assert screening_episodes(tree, "2026-12-10") == []
+
+
+def test_no_deadline_when_rule_missing(tree):
+    load(tree, ["fhir/history_bundle.json"])
+    ep = only(screening_episodes(tree, "2026-12-10"))
+    assert ep.deadline == "" and ep.rule_citation is None
+
+
+def test_no_deadline_when_rule_text_unverified(tree):
+    load(tree, ["fhir/history_bundle.json"])
+    text = "확인 필요: 암검진 실시기준 원문을 아직 확인하지 못함"
+    fact = Fact(key="rule.colorectal_second_stage", kind="deadline", value=text, quote=Quote(0, len(text), text))
+    tree.upsert(Source(source_id="file:rule_unverified#1", branch="note", title="합성 규정 메모", issuer="합성",
+                       text=text, recorded_day="2026-01-01", identity=("rule-unverified",), facts=(fact,)),
+                "2026-11-01T09:00:00+09:00")
+    ep = only(screening_episodes(tree, "2026-12-10"))
+    assert ep.deadline == "" and ep.rule_citation is None
+
+
+def test_amoxicillin_matches_penicillin_allergy_with_both_citations(full):
+    ms = allergy_matches(full, RX_AMOX)
+    assert len(ms) == 1
+    m = ms[0]
+    assert m.kind == "medication_allergy"
+    assert m.left.source_id == RX_AMOX and m.right.source_id == ALLERGY_PCN
+    assert m.left.quote in full.source(RX_AMOX).text and m.right.quote in full.source(ALLERGY_PCN).text
+    assert "아목시실린" in m.left.quote and "페니실린" in m.right.quote
+    assert m.basis == "ATC J01CA04 ⊂ J01C"
+
+
+def test_food_label_peanut_matches_self_allergy(full):
+    ms = allergy_matches(full, FOOD)
+    assert len(ms) == 1
+    m = ms[0]
+    assert m.kind == "food_allergy" and m.basis == "ALLERGEN peanut"
+    assert m.left.source_id == FOOD and m.right.source_id == ALLERGY_SELF
+    assert "땅콩" in m.left.quote and "땅콩" in m.right.quote
+    assert m.left.quote in full.source(FOOD).text and m.right.quote in full.source(ALLERGY_SELF).text
+
+
+def test_no_match_for_unrelated_drug(full):
+    assert allergy_matches(full, RX_ASA) == []
+    assert allergy_matches(full, PREP) == []
+    assert allergy_matches(full, "missing") == []
+
+
+def test_prep_doc_mentions_current_aspirin(full):
+    ms = document_medication_mentions(full, PREP)
+    assert len(ms) == 1
+    m = ms[0]
+    assert m.kind == "document_mentions_medication"
+    assert m.left.source_id == PREP and m.right.source_id == RX_ASA
+    assert m.left.quote in full.source(PREP).text and m.right.quote in full.source(RX_ASA).text
+    assert "아스피린" in m.left.quote and "아스피린" in m.right.quote
+    assert document_medication_mentions(full, RX_AMOX) == []
+
+
+def test_deadline_due_respects_lead_days():
+    ep = Episode("e", "colorectal_screening", "fit_positive", ("a",), deadline="2027-01-31")
+    assert deadline_due(ep, "2027-01-17", 14) is True      # exactly 14 days before
+    assert deadline_due(ep, "2027-01-16", 14) is False     # 15 days before
+    assert deadline_due(ep, "2027-01-31", 14) is True      # due day
+    assert deadline_due(ep, "2027-02-01", 14) is False     # past
+    assert deadline_due(dataclasses.replace(ep, stage="scope_scheduled"), "2027-01-20", 14) is False
+    assert deadline_due(dataclasses.replace(ep, stage="closed"), "2027-01-20", 14) is False
+    assert deadline_due(dataclasses.replace(ep, deadline=""), "2027-01-20", 14) is False
+
+
+def test_record_links_is_idempotent(full):
+    eps = screening_episodes(full, "2026-12-10")
+    ms = allergy_matches(full, RX_AMOX) + allergy_matches(full, FOOD) + document_medication_mentions(full, PREP)
+    record_links(full, eps, ms)
+    n = len(full.graph()["edges"])
+    record_links(full, eps, ms)
+    assert len(full.graph()["edges"]) == n
+    rels = {(e["src"], e["rel"], e["dst"]) for e in full.graph()["edges"]}
+    assert (f"source:{FIT_ID}", "PRECEDES", f"source:{CAL}") in rels
+    assert (f"source:{SCOPE}", "PRECEDES", f"source:{PATH}") in rels
+    assert (f"source:{PATH}", "PART_OF", f"episode:colorectal:{FIT_ID}") in rels
+    assert (f"source:{RX_AMOX}", "MATCHES_ALLERGY", f"source:{ALLERGY_PCN}") in rels
+    assert (f"source:{FOOD}", "MATCHES_ALLERGY", f"source:{ALLERGY_SELF}") in rels
+    assert (f"source:{PREP}", "MENTIONS_MEDICATION", f"source:{RX_ASA}") in rels
+    ev = [x for x in full.neighbors(f"source:{RX_AMOX}") if x["rel"] == "MATCHES_ALLERGY"][0]["evidence"]
+    assert ev["basis"] == "ATC J01CA04 ⊂ J01C" and ev["left"]["source_id"] == RX_AMOX
+
+
+def _with_day(source, key, day):
+    facts = tuple(dataclasses.replace(f, day=day) if f.key == key else f for f in source.facts)
+    return dataclasses.replace(source, facts=facts, recorded_day=day if day != "" else source.recorded_day)
+
+
+@pytest.mark.parametrize("bad", ["미상", "unknown", "2026-9-5", "2026.11.05"])
+def test_malformed_fit_day_gives_episode_without_deadline(tree, bad):
+    load(tree, HISTORY[1:])
+    fit = load_any(PERSONA / "fhir/history_bundle.json")[0]
+    tree.upsert(_with_day(fit, "fit.result", bad), "2026-11-01T09:00:00+09:00")
+    ep = only(screening_episodes(tree, "2026-12-10"))
+    assert ep.stage == "fit_positive" and ep.deadline == "" and ep.rule_citation is None
+
+
+@pytest.mark.parametrize("bad", ["미정", "2026.11.20", "2026-11-5"])
+def test_malformed_appointment_day_does_not_advance_stage(tree, bad):
+    load(tree, HISTORY)
+    cal = load_any(PERSONA / "calendar.ics")[0]
+    tree.upsert(_with_day(cal, "calendar.appointment", bad), "2026-11-05T12:00:00+09:00")
+    ep = only(screening_episodes(tree, "2026-12-10"))
+    assert ep.stage == "fit_positive" and ep.source_ids == (FIT_ID,)
+
+
+def test_deadline_due_false_for_unparseable_input():
+    ep = Episode("e", "colorectal_screening", "fit_positive", ("a",), deadline="2027-01-31")
+    assert deadline_due(ep, "미정", 14) is False
+    assert deadline_due(dataclasses.replace(ep, deadline="2027.01.31"), "2027-01-20", 14) is False
+    assert deadline_due(dataclasses.replace(ep, deadline="2027-01-31"), "2027-01-20T09:00:00+09:00", 14) is True
+
+
+# ---- record status, booking and rule-sentence seams ----------------------------------------------
+import json  # noqa: E402
+
+CALENDAR_ICS = (PERSONA / "calendar.ics").read_text(encoding="utf-8")
+
+
+def bundle_with(tmp_path, resource_id: str, change) -> Path:
+    data = json.loads((PERSONA / "fhir/history_bundle.json").read_text(encoding="utf-8"))
+    for entry in data["entry"]:
+        if entry["resource"].get("id") == resource_id:
+            change(entry["resource"])
+    path = tmp_path / "bundle.json"
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def load_bundle(tree, path):
+    for s in load_any(path):
+        tree.upsert(s, "2026-11-01T09:00:00+09:00")
+    load(tree, HISTORY[1:] + ["fhir/amoxicillin_request.json", "fhir/prep_instructions.json"])
+
+
+@pytest.mark.parametrize("field, code", [("verificationStatus", "refuted"), ("verificationStatus", "entered-in-error"),
+                                         ("clinicalStatus", "inactive"), ("clinicalStatus", "resolved")])
+def test_refuted_or_inactive_allergy_is_not_matched(tree, tmp_path, field, code):
+    def change(r):
+        r[field] = {"coding": [{"system": "http://terminology.hl7.org/CodeSystem/allergyintolerance-"
+                                          + ("verification" if field == "verificationStatus" else "clinical"),
+                                "code": code}]}
+    load_bundle(tree, bundle_with(tmp_path, "allergy-0012", change))
+    assert tree.source(ALLERGY_PCN).status == code
+    assert allergy_matches(tree, RX_AMOX) == []
+
+
+def test_active_confirmed_allergy_still_matches(tree, tmp_path):
+    load_bundle(tree, bundle_with(tmp_path, "allergy-0012", lambda r: None))
+    assert tree.source(ALLERGY_PCN).status == "active"
+    assert [m.right.source_id for m in allergy_matches(tree, RX_AMOX)] == [ALLERGY_PCN]
+
+
+@pytest.mark.parametrize("status, matched", [("active", True), ("on-hold", True), ("completed", False),
+                                             ("stopped", False), ("cancelled", False), ("entered-in-error", False)])
+def test_medication_mentions_only_current_prescriptions(tree, tmp_path, status, matched):
+    load_bundle(tree, bundle_with(tmp_path, "rx-0901", lambda r: r.update(status=status)))
+    assert bool(document_medication_mentions(tree, PREP)) is matched
+
+
+def calendar(tmp_path, *, status="CONFIRMED", start="20261120T140000", folder="first") -> Path:
+    text = CALENDAR_ICS.replace("STATUS:CONFIRMED", f"STATUS:{status}").replace("20261120T140000", start)
+    (tmp_path / folder).mkdir(exist_ok=True)
+    path = tmp_path / folder / "calendar.ics"  # a re-export of the same calendar file
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_cancelled_booking_does_not_count_as_scheduled(tree, tmp_path):
+    load(tree, HISTORY)
+    for s in load_any(calendar(tmp_path)):
+        tree.upsert(s, "2026-11-05T12:00:00+09:00")
+    assert only(screening_episodes(tree, "2026-11-06")).stage == "scope_scheduled"
+    for s in load_any(calendar(tmp_path, status="CANCELLED", folder="later")):
+        tree.upsert(s, "2026-11-07T12:00:00+09:00")
+    ep = only(screening_episodes(tree, "2027-01-17"))
+    assert (ep.stage, ep.source_ids) == ("fit_positive", (FIT_ID,))
+    assert deadline_due(ep, "2027-01-17", 14) is True
+
+
+@pytest.mark.parametrize("start, stage", [("20270310T140000", "fit_positive"), ("20270131T090000", "scope_scheduled")])
+def test_booking_counts_only_on_or_before_the_deadline(tree, tmp_path, start, stage):
+    load(tree, HISTORY)
+    for s in load_any(calendar(tmp_path, start=start)):
+        tree.upsert(s, "2026-11-05T12:00:00+09:00")
+    ep = only(screening_episodes(tree, "2027-01-17"))
+    assert ep.stage == stage and deadline_due(ep, "2027-01-17", 14) is (stage == "fit_positive")
+
+
+def rule_source(sentence: str) -> Source:
+    text = f"합성 규정 발췌 (합성 데이터)\n{sentence}"
+    start = text.index(sentence)
+    fact = Fact(key="rule.colorectal_second_stage", kind="deadline", value=sentence,
+                quote=Quote(start, start + len(sentence), sentence))
+    return Source(source_id="file:rule_variant#1", branch="note", title="합성 규정", issuer="합성", text=text,
+                  recorded_day="2026-01-01", identity=("rule-variant",), facts=(fact,))
+
+
+@pytest.mark.parametrize("sentence, deadline", [
+    ("2단계 이상 검진은 다음 연도 1월말까지 실시할 수 있다.", "2027-01-31"),
+    ("2단계 이상 검진은 다음 연도 2월말까지 실시할 수 있다.", "2027-02-28"),
+    ("2단계 이상 검진은 다음 해 3월 15일까지 실시할 수 있다.", "2027-03-15"),
+    ("2단계 이상 검진은 해당 연도 12월 31일까지 실시할 수 있다.", "2026-12-31"),
+    ("2단계 이상 검진은 별도로 정하는 날까지 실시할 수 있다.", ""),
+])
+def test_deadline_is_parsed_from_the_cited_rule_sentence(tree, sentence, deadline):
+    load(tree, ["fhir/history_bundle.json"])
+    tree.upsert(rule_source(sentence), "2026-11-01T09:00:00+09:00")
+    ep = only(screening_episodes(tree, "2026-12-10"))
+    assert ep.deadline == deadline
+    assert (ep.rule_citation.quote if ep.rule_citation else "") == (sentence if deadline else "")

@@ -20,6 +20,7 @@ training/runs/
 references/
 evaluation/
 .venv-training/
+.venv-agent/
 .venv-ocr/
 .venv-medical-adapter/
 KICKOFF.txt

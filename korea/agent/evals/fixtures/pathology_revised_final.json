@@ -1,0 +1,119 @@
+{
+  "resourceType": "Bundle",
+  "id": "path-20261201-f",
+  "meta": {
+    "lastUpdated": "2026-12-01T09:50:00+09:00"
+  },
+  "type": "searchset",
+  "total": 1,
+  "link": [
+    {
+      "relation": "self",
+      "url": "https://modus-synthetic.example.invalid/fhir/DiagnosticReport?patient=synthetic-owner"
+    }
+  ],
+  "entry": [
+    {
+      "fullUrl": "https://modus-synthetic.example.invalid/fhir/DiagnosticReport/path-1127",
+      "resource": {
+        "resourceType": "DiagnosticReport",
+        "id": "path-1127",
+        "meta": {
+          "profile": [
+            "https://hins.or.kr/fhir/MyHealthWay/StructureDefinition/myhealthway-diagnosticreport-pathology"
+          ],
+          "versionId": "2",
+          "lastUpdated": "2026-12-01T09:50:00+09:00"
+        },
+        "text": {
+          "status": "generated",
+          "div": "<div xmlns=\"http://www.w3.org/1999/xhtml\"><p>합성달빛소화기내과 · 조직병리검사 · 2026-11-20</p><p>S상결장 용종(0.8 cm): 관상선종, 저도 이형성</p></div>"
+        },
+        "extension": [
+          {
+            "url": "http://www.hl7korea.or.kr/fhir/krcore/StructureDefinition/krcore-testRequestDateTime",
+            "valueDateTime": "2026-11-20"
+          }
+        ],
+        "identifier": [
+          {
+            "system": "https://modus-synthetic.example.invalid/fhir/dalbit/pathology",
+            "value": "PX-20261127-0511",
+            "assigner": {
+              "reference": "Organization/dalbit",
+              "display": "합성달빛소화기내과"
+            }
+          }
+        ],
+        "status": "final",
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/v2-0074",
+                "code": "PAT"
+              }
+            ]
+          },
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "371528001"
+              }
+            ]
+          }
+        ],
+        "code": {
+          "coding": [
+            {
+              "system": "http://www.hl7korea.or.kr/CodeSystem/hira-edi-procedure",
+              "code": "C1561"
+            }
+          ],
+          "text": "조직병리검사"
+        },
+        "subject": {
+          "reference": "Patient/synthetic-owner"
+        },
+        "encounter": {
+          "reference": "Encounter/dalbit-2026-11-20"
+        },
+        "effectiveDateTime": "2026-11-20",
+        "issued": "2026-12-01T09:50:00+09:00",
+        "specimen": [
+          {
+            "reference": "#specimen-1"
+          }
+        ],
+        "contained": [
+          {
+            "resourceType": "Specimen",
+            "id": "specimen-1",
+            "subject": {
+              "reference": "Patient/synthetic-owner"
+            },
+            "type": {
+              "text": "대장 용종 절제 조직"
+            },
+            "collection": {
+              "collectedDateTime": "2026-11-20"
+            }
+          }
+        ],
+        "conclusion": "S상결장 용종(0.8 cm): 관상선종, 저도 이형성",
+        "presentedForm": [
+          {
+            "contentType": "text/plain; charset=utf-8",
+            "language": "ko",
+            "title": "합성달빛소화기내과 조직병리 보고서",
+            "data": "W+2VqeyEsV0g7KGw7KeB67OR66asIOuztOqzoOyEnArqsoDssrQ6IOuMgOyepSDsmqnsooUg7KCI7KCcIOyhsOyngSAx6rCcIChT7IOB6rKw7J6lKQrsnKHslYgg7IaM6rKsOiAwLjggeCAwLjUgeCAwLjMgY20g7YGs6riw7J2YIOyaqeyihSDsobDsp4EgMeqwnArrs5Hrpqwg7KeE64uoOiBT7IOB6rKw7J6lIOyaqeyihSwg6rSA7IOB7ISg7KKFLCDsoIDrj4Qg7J207ZiV7ISxCu2Wpe2bhCDqs4Ttmo06IOy2lOyggSDqsoDsgqwg7Iuc6riw64qUIOuLtOuLuSDsnZjsgqzsmYAg7IOB7J2YCu2MkOuPhTog7ZWp7ISx64us67mb7IaM7ZmU6riw64K06rO8IOuzkeumrCDtjJDrj4Ug64u064u5"
+          }
+        ]
+      },
+      "search": {
+        "mode": "match"
+      }
+    }
+  ]
+}

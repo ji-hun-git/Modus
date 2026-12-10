@@ -1,0 +1,217 @@
+"""Deterministic domain rules over the health tree. No clinical interpretation.
+
+Rules connect records: a screening episode (FIT -> colonoscopy -> pathology) with the official
+2nd-stage deadline, medication or food versus recorded allergies, and documents that name a
+medication the person takes. Every result cites a verbatim quote from each side.
+
+Record status matters: refuted, entered-in-error, inactive or resolved allergy records are not matched; only
+current prescriptions (active, on-hold) count as medications the person takes; a cancelled booking, or one after
+the deadline, does not count as the colonoscopy being scheduled. The deadline's month and day come from the cited
+rule sentence ("다음 연도 1월말" -> 01-31 of the year after the FIT); a sentence that does not parse gives no deadline.
+"""
+from __future__ import annotations
+
+import calendar
+import re
+from datetime import date
+
+from .model import Citation, Episode, Fact, Match, Source, Tree
+
+RULE_KEY = "rule.colorectal_second_stage"
+UNVERIFIED = "확인 필요"
+NOT_AN_ALLERGY_NOW = frozenset({"inactive", "resolved", "refuted", "entered-in-error"})
+CURRENT_PRESCRIPTION = frozenset({"active", "on-hold"})
+_RULE_DEADLINE = re.compile(r"(다음|해당|당해|같은)\s*(?:연도|년도|해)\s*(\d{1,2})\s*월\s*(?:(말)|(\d{1,2})\s*일)")
+
+
+def _facts(source: Source, key: str) -> list[Fact]:
+    return [f for f in source.facts if f.key == key]
+
+
+def _cite(source: Source, fact: Fact) -> Citation:
+    return Citation(source.source_id, fact.quote.text)
+
+
+def _iso(value: str) -> str:
+    """Normalized ISO date, or "" when the value is not one (undated)."""
+    try:
+        return date.fromisoformat(value[:10]).isoformat() if len(value) >= 10 else ""
+    except (ValueError, TypeError):
+        return ""
+
+
+def _day(s: Source, fact: Fact | None = None) -> str:
+    return _iso((fact.day if fact is not None and fact.day else s.recorded_day) or "")
+
+
+def _rule(sources: list[Source]) -> tuple[Source, Fact] | None:
+    for s in sources:
+        for f in _facts(s, RULE_KEY):
+            if not f.value.startswith(UNVERIFIED) and not s.text.startswith(UNVERIFIED):
+                return s, f
+    return None
+
+
+def rule_deadline(sentence: str, fit_day: str) -> str:
+    """The deadline the rule sentence gives for a FIT on fit_day, or "" when the sentence does not say."""
+    m = _RULE_DEADLINE.search(sentence)
+    if m is None or not _iso(fit_day):
+        return ""
+    year, month = int(fit_day[:4]) + (1 if m.group(1) == "다음" else 0), int(m.group(2))
+    if not 1 <= month <= 12:
+        return ""
+    last = calendar.monthrange(year, month)[1]
+    day = last if m.group(3) else int(m.group(4))
+    return date(year, month, day).isoformat() if 1 <= day <= last else ""
+
+
+def screening_episodes(tree: Tree, today: str) -> list[Episode]:
+    sources = tree.sources()
+    order = {s.source_id: i for i, s in enumerate(sources)}
+    rule = _rule(sources)
+    episodes: list[Episode] = []
+    for fit in sources:
+        positive = [f for f in _facts(fit, "fit.result") if "양성" in f.value]
+        if not positive:
+            continue
+        fit_day = _day(fit, positive[0])
+        ids = [fit.source_id]
+        stage = "fit_positive"
+        deadline, citation = "", None
+        if rule and fit_day:
+            deadline = rule_deadline(rule[1].quote.text, fit_day)
+            citation = _cite(*rule) if deadline else None
+
+        def after_fit(s: Source, f: Fact) -> bool:
+            d = _day(s, f)
+            return bool(d) and bool(fit_day) and d >= fit_day
+
+        def booked(s: Source, f: Fact) -> bool:  # a live booking on or before the deadline
+            return (s.status != "cancelled" and "대장내시경" in f.value and after_fit(s, f)
+                    and (not deadline or _day(s, f) <= deadline))
+
+        cal = next((s for s in sources for f in _facts(s, "calendar.appointment") if booked(s, f)), None)
+        if cal:
+            ids.append(cal.source_id)
+            stage = "scope_scheduled"
+        scope = next((s for s in sources for f in _facts(s, "scope.finding") if after_fit(s, f)), None)
+        if scope:
+            ids.append(scope.source_id)
+            stage = "scope_done"
+            scope_day = next(_day(scope, f) for f in _facts(scope, "scope.finding") if after_fit(scope, f))
+            for s in sources:
+                for f in _facts(s, "path.conclusion"):
+                    d = _day(s, f)
+                    ok = d >= scope_day if d else order[s.source_id] > order[scope.source_id]
+                    if ok and s.source_id not in ids:
+                        ids.append(s.source_id)
+                        stage = "closed"
+                if stage == "closed":
+                    break
+        episodes.append(Episode(f"colorectal:{fit.source_id}", "colorectal_screening", stage, tuple(ids),
+                                deadline, citation))
+    return episodes
+
+
+def deadline_due(episode: Episode, today: str, lead_days: int) -> bool:
+    if episode.stage != "fit_positive" or not episode.deadline:
+        return False
+    due, now = _iso(episode.deadline), _iso(today)
+    if not due or not now:
+        return False
+    days = (date.fromisoformat(due) - date.fromisoformat(now)).days
+    return 0 <= days <= lead_days
+
+
+def episode_cited(episode: Episode, cites: list[Citation]) -> bool:
+    """The citations name this episode: its rule sentence or its first (FIT) record."""
+    ids = {c.source_id for c in cites}
+    return (episode.rule_citation is not None and episode.rule_citation in cites) or         bool(episode.source_ids and episode.source_ids[0] in ids)
+
+
+def due_episode(episodes: list[Episode], cites: list[Citation], today: str, lead_days: int) -> Episode | None:
+    """The first cited, open episode whose documented deadline is due today (deadline_due)."""
+    return next((ep for ep in episodes if ep.stage != "closed" and episode_cited(ep, cites)
+                 and deadline_due(ep, today, lead_days)), None)
+
+
+def rule_backs(reason_code: str, cites: list[Citation], tree: Tree, today: str | None, lead_days: int) -> bool:
+    """Whether the rule engine backs a rule-asserting reason code (model.RULE_BACKED_REASONS) for these citations.
+
+    allergy_match / document_mentions_medication: some rule match of a cited source has both of its sides cited.
+    deadline_near: a cited episode is due on `today`; without a date nothing is due. Other reasons assert no rule.
+    """
+    if reason_code in ("allergy_match", "document_mentions_medication"):
+        find = allergy_matches if reason_code == "allergy_match" else document_medication_mentions
+        cited = set(cites)
+        return any(m.left in cited and m.right in cited
+                   for sid in dict.fromkeys(c.source_id for c in cites) for m in find(tree, sid))
+    if reason_code == "deadline_near":
+        return bool(today) and due_episode(screening_episodes(tree, today), cites, today, lead_days) is not None
+    return True
+
+
+def allergy_matches(tree: Tree, source_id: str) -> list[Match]:
+    src = tree.source(source_id)
+    if src is None:
+        return []
+    allergies = [(a, f) for a in tree.sources("allergy") if a.source_id != source_id
+                 and a.status not in NOT_AN_ALLERGY_NOW for f in _facts(a, "allergy.substance")]
+    out: list[Match] = []
+    for f in _facts(src, "med.ingredient"):
+        if not f.code.startswith("ATC:"):
+            continue
+        code = f.code[4:]
+        for a, af in allergies:
+            if af.code.startswith("ATC:") and af.code[4:] and code.startswith(af.code[4:]):
+                out.append(Match("medication_allergy", _cite(src, f), _cite(a, af),
+                                 f"ATC {code} ⊂ {af.code[4:]}"))
+    for f in _facts(src, "food.allergen"):
+        if not f.code.startswith("ALLERGEN:"):
+            continue
+        for a, af in allergies:
+            if af.code == f.code:
+                out.append(Match("food_allergy", _cite(src, f), _cite(a, af), f"ALLERGEN {f.code[9:]}"))
+    return out
+
+
+def document_medication_mentions(tree: Tree, source_id: str) -> list[Match]:
+    src = tree.source(source_id)
+    if src is None:
+        return []
+    out: list[Match] = []
+    for f in _facts(src, "doc.mentions_medication"):
+        if not f.code:
+            continue
+        for other in tree.sources("medication"):
+            if other.source_id == source_id or other.status not in CURRENT_PRESCRIPTION:
+                continue
+            for mf in _facts(other, "med.ingredient"):
+                if mf.code == f.code:
+                    out.append(Match("document_mentions_medication", _cite(src, f), _cite(other, mf),
+                                     f"{f.code} 문서 언급 = 복용 목록"))
+    return out
+
+
+def _link_once(tree: Tree, src: str, rel: str, dst: str, evidence: dict) -> None:
+    for n in tree.neighbors(src):
+        if n["direction"] == "out" and n["rel"] == rel and n["node"] == dst \
+                and n["evidence"].get("basis") == evidence.get("basis"):
+            return
+    tree.link(src, rel, dst, evidence)
+
+
+def record_links(tree: Tree, episodes: list[Episode], matches: list[Match]) -> None:
+    for ep in episodes:
+        nodes = [f"source:{sid}" for sid in ep.source_ids]
+        for a, b in zip(nodes, nodes[1:]):
+            _link_once(tree, a, "PRECEDES", b, {"episode": ep.episode_id})
+        for n in nodes:
+            _link_once(tree, n, "PART_OF", f"episode:{ep.episode_id}", {"stage": ep.stage})
+    rels = {"medication_allergy": "MATCHES_ALLERGY", "food_allergy": "MATCHES_ALLERGY",
+            "document_mentions_medication": "MENTIONS_MEDICATION"}
+    for m in matches:
+        ev = {"kind": m.kind, "basis": m.basis,
+              "left": {"source_id": m.left.source_id, "quote": m.left.quote},
+              "right": {"source_id": m.right.source_id, "quote": m.right.quote}}
+        _link_once(tree, f"source:{m.left.source_id}", rels[m.kind], f"source:{m.right.source_id}", ev)

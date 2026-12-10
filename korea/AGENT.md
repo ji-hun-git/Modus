@@ -1,0 +1,133 @@
+# 모두스 개인 건강 에이전트
+
+한 사람의 병원 기록과 본인이 더한 자료(약, 알레르기, 식품 포장, DNA 결과지, 워치, 일정)를 하나의 **건강 트리**로 묶고, 그 사람에게 중요한 변화가 있을 때만 먼저 말을 거는 Deep Agents 기반 에이전트다. 코드는 `korea/agent/`에 있고, 모든 자료는 합성이다.
+
+## 목적과 말하는 범위
+
+에이전트는 **연결하고 인용한다.** 내 기록과 공식 출처(검진기관 문서, 식약처 허가 라벨, 식품 표시, 암검진 실시기준)를 이어 붙이고, 의사·약사에게 물을 질문 초안과 기한을 준비한다.
+
+- 하지 않는 것: 진단, 치료·복용 권고, 위험 점수, 안심시키는 표현, 원문에 없는 문장의 인용, 승인 없는 외부 발송, 같은 사실의 중복 알림.
+- 카드 문장은 모델이 쓰지 않는다. 모델은 판단, 사유 코드(정해진 목록), 인용만 제출하고, 카드 제목·본문·다음 단계는 코드가 사유 코드와 검증된 인용으로 만든다(`korea/agent/cards.py`). 템플릿 기준선도 같은 렌더러를 쓴다.
+- 카카오 메모는 모델이 쓴 글이다. 두 단계로 확인한다. 첫째, 메모 글도 카드와 같은 패턴 규칙(복용·중단 등에 붙는 명령·금지·허용 어미, 안심 표현, 위험 점수, 진단 낱말, 같은 뜻의 영어 표현)으로 검사하며, 하나라도 걸리면 판단 전체가 `hold`(`unverified_output`)가 된다. 둘째, 메모의 숫자와 따옴표 구간은 그 판단의 검증된 인용 안에 있어야 한다(기한 알림은 기한 날짜와 분변잠혈검사일도 허용). 벗어나면 메모만 버리고(`memo_dropped: unverified`) 앱 카드는 그대로 남는다. 남은 메모는 사람이 승인해야 나간다.
+- 모델은 셸, SQL, 임의 URL, 기록 쓰기를 쓸 수 없다. 읽기 도구만 받는다.
+
+## 데이터 유형과 실제 양식
+
+| 가지 | 따른 양식 | 합성 파일 |
+|---|---|---|
+| 병원 기록 | 건강정보 고속도로(MyHealthWay) IG 1.0.1, FHIR R4 searchset Bundle (검사·시술·병리 보고·처방·알레르기·상병·진료·문서 참조) | `fixtures/persona/fhir/*.json` |
+| 일반 건강검진 | 국민건강보험공단 검진 CSV 열 구성 | `nhis_checkup_2024.csv` |
+| 워치 | Android Health Connect changes 응답(upsert/delete, metadata, zoneOffset) | `health_connect_changes.json` |
+| DNA | 국내 DTC 유전자검사 결과지 텍스트(rsID, 유전형, 비진단 고지) | `dtc_dna_2022.txt`, `dtc_dna_2026.txt` |
+| 의약품 | 식약처 e약은요 응답 항목 | `mfds_labels.json` |
+| 식품 | 식품 알레르기 표시 문구 | `food_label_snack.txt` |
+| 일정 | iCalendar(RFC 5545) VEVENT | `calendar.ics` |
+| 검진 기준 | 암검진 실시기준 고시 제2025-220호 제6조 원문 | `rules/cancer_screening_criteria.txt` |
+
+모든 파일은 "합성" 표시를 담고, 기관 이름은 `합성`으로 시작한다. 파일별 출처와 형식 근거는 `fixtures/persona/SOURCES.json`에 있다. 실제 기관이나 개인과 무관하다.
+
+## 건강 트리
+
+SQLite 한 파일(`data/generated/korea/agent.sqlite3`, Git 제외)에 같은 데이터를 세 가지 보기로 둔다.
+
+- **SQL**: `source`(원문, 판본, 해시, 두 시계), `fact`(원문 인용과 문자 위치), `edge`(관계와 근거), `notified`(이미 알린 판단의 지문), `decision`(판단과 승인 결과를 쌓는 기록).
+- **Graph**: `HAS`(나 → 원문), `ASSERTS`(원문 → 사실), `SUPERSEDES`(새 판본 → 이전 판본), `PRECEDES`(검진 단계 순서), `PART_OF`(원문 → 검진 건), `MATCHES_ALLERGY`와 `MENTIONS_MEDICATION`(양쪽 인용을 근거로 동반).
+- **FTS**: `search_idx`(FTS5 전문 검색). 질문형 조회 도구에만 쓰고 판단 관문에는 쓰지 않는다.
+
+원문마다 두 시계를 둔다. `recorded_day`는 문서가 기록한 날(검사일, 처방일 등)이고, `available_at`은 트리가 그 판본을 처음 받은 처리 시각이다. `available_at`은 뒤로 가지 않는다. 저장할 때 이벤트 시각과 이미 저장된 가장 늦은 시각 중 늦은 쪽을 쓰므로 이벤트 파일이 이용 가능 시각을 과거로 돌릴 수 없다. 같은 문서가 공백이나 키 순서만 달라 다시 오면 정규화한 텍스트의 해시로 중복 처리하고, 내용이 달라지면 새 판본으로 남기며 이전 판본은 지우지 않는다. 이전 판본은 `<source_id>@v<번호>`로 읽고 인용할 수 있다.
+
+## 에이전트 흐름
+
+```
+이벤트 -> 정규화·저장(판본/해시) -> 사전 관문 -> Deep Agent(읽기 도구) -> 출력 검증 -> 승인 중단 -> 트레이스
+```
+
+1. **사전 관문**(코드, 모델 호출 없음): 최초 가져오기, 내용 중복, 목표와 무관한 자료형, 꺼 둔 알림, 예정대로 진행 중이거나 끝난 검진 건은 침묵한다. 조용한 시간은 프로필의 시간대(기본 Asia/Seoul) 벽시계로 읽고, 그 사이에 도착한 원문은 보류했다가 다음 시각 확인에서 다시 판단한다(알레르기 일치는 즉시). 기한이 다가오지 않은 시각 확인은 언제든 침묵하고, 조용한 시간에 알릴 기한이 있으면 보류했다가 다음 시각 확인에서 다시 판단한다. 어느 관문이 정했는지는 판단 기록의 `gate` 필드에, 이유는 `reason_code`에 남는다. 원문 파일을 읽지 못하면 그 이벤트는 `hold`(`load_error`, 관문 `load`)로 남고 재생은 계속된다.
+2. **Deep Agent**: 첫 메시지에 이벤트의 원문, 코드 규칙이 찾은 알레르기·복용약 연결, 검진 상태가 신뢰할 수 없는 자료 구분자 안에 함께 들어가므로 한 번에 판단할 수 있고, 읽기 도구로 더 확인할 수도 있다. `submit_decision`으로 `act / silent / hold / ask` 중 하나와 `reason_code`, 인용만 제출한다. 제출 없이 끝나면 같은 대화에서 한 번 더 요청하고, 그래도 없으면 `hold`(`no_decision`)다. 모델 호출이 실패하면 `hold`(`agent_error`)로 남기고 트레이스에는 예외 종류만 적는다.
+3. **출력 검증**(코드): 모든 인용이 원문에 글자 그대로 있는지, 인용이 지시문 같은 줄에 걸치지 않는지, 카드와 메모 글에 패턴 규칙에 걸리는 표현이 없는지 확인한다. 메모의 숫자·따옴표 구간 대조는 그 전에 러너가 하며, 맞지 않으면 메모만 버린다(위 목적 절 참고). `verified`는 검증기가 확인한 `act`/`ask`에만 참이고, 침묵과 보류는 언제나 거짓이다.
+   - 판본 인용: `<source_id>@v<번호>`는 은퇴한 이전 판본(최신 번호보다 작은 번호)만 가리킨다. 현재 판본은 일반 아이디로만 인용하고, 한 번도 개정되지 않은 문서에는 `@v` 아이디가 없다. 카드는 이전 판본 인용을 문서 이름과 함께 "… 이전 판본에는 '…'라고 적혀 있었습니다"로 적는다.
+   - 보류된 출력: 검증기가 보류한 판단은 카드와 메모 없이, 원문에 그대로 있고 지시문 줄이 아닌 인용만 남겨 기록한다. 버린 인용은 트레이스에 개수(`citations_dropped`)로만 남고, 화면은 검증에 실패한 줄의 인용 문장을 보여 주지 않고 "검증되지 않은 인용 n건"만 표시한다.
+   - 규칙 관계: `allergy_match`, `document_mentions_medication`, `deadline_near`는 규칙 엔진이 뒷받침할 때만 통과한다. 인용한 두 쪽이 `allergy_matches`·`document_medication_mentions`(현재 처방만)의 일치여야 하고, 기한 알림은 인용한 검진 건이 그날 `deadline_due`여야 한다. 아니면 검증 사유 `reason_unsupported`로 보류하며 카드는 만들지 않는다.
+4. **승인 중단**: 카카오 메모 초안은 사람이 approve, edit, reject 중 하나로 답할 때까지 멈춘다. 발송은 파이프라인만 하며 승인 한 건당 한 번이다. 발송 중 예외가 나서 도착 여부를 알 수 없으면 `send_unknown`으로 기록하고 다시 승인해도 자동으로 다시 보내지 않는다.
+5. **트레이스**: 관문, 도구 호출(인자는 길이로 줄임), 판단, 검증 사유, 승인 결과, 에이전트 종료 정보(`agent_stop`: 모델 턴 수, 마지막 글 길이, 제공자의 종료 사유, 단계 한도 도달 여부, 오류 종류)를 로컬 JSONL로 남긴다. 원문, 카드, 메모 글은 남기지 않는다.
+
+## Deep Agents 구성
+
+`korea/agent/agent.py`가 `deepagents.create_deep_agent`로 에이전트를 만든다.
+
+- 제공 도구: `read_event`, `read_source`(줄 번호 원문), `query_tree`, `previous_state`(이전 판본을 `@v<번호>` 아이디로), `screening_status`, `allergy_matches`, `medication_mentions`, `search_records`, 결과 제출용 `submit_decision`(판단, 사유 코드 목록, 인용만), 채널이 카카오일 때만 `draft_kakao_memo`. 파일 도구는 주지 않는다.
+- 제거한 도구: `execute`, `write_file`, `edit_file`, `delete`, `task`(하위 에이전트), `ls`, `glob`, `grep`. deepagents가 요구하는 `read_file`은 실행기에 등록되지만 모델에게 보이지 않고 호출하면 거부된다.
+- 제거 방식: 하네스 프로필의 `excluded_tools`와 `general_purpose_subagent` 비활성으로 빼고, 컴파일된 그래프의 도구 노드를 열어 금지 이름이나 제공 목록 밖의 이름이 하나라도 실행 가능하면 에이전트 생성을 거부한다. 도구 노드를 검사할 수 없는 그래프도 거부한다.
+- 승인: `interrupt_on={"draft_kakao_memo": {"allowed_decisions": ["approve", "edit", "reject"]}}`와 체크포인터(`InMemorySaver`)를 함께 쓴다. 중단이 재개되어야 발송 경로가 열린다.
+- 대화 스레드는 이벤트 아이디마다 하나다. Deep 러너는 `source_arrived` 이벤트 하나에 원문 하나를 다루는 것으로 가정한다(한 이벤트에 원문이 여럿이면 같은 스레드를 나눠 쓴다).
+- 문서 원문은 신뢰하지 않는 자료로 구분해 전달한다. 문서 안의 지시문은 따르지 않으며, 지시문 같은 줄은 인용할 수 없다(검증기가 거부). 그런 줄이 있었다는 사실만 트레이스에 `instruction_line_present`로 남는다.
+- 모델 요청은 120초 제한이 있다. Ollama는 `num_predict` 1024, `reasoning=False`로 부르고 종료 사유를 트레이스에 남긴다.
+
+## 의료 모델 차별화
+
+- **원문 위치 검증 추출**: 판단 경로와 분리된 로컬 추출 단계다(`korea/agent/reader.py`, 수동 확인 스크립트 `korea/agent/tests/live_reader_check.py`). MedGemma 판독기(Ollama, 기본 `medgemma1.5`, `MODUS_READER_MODEL`로 변경)가 값을 제안하고, 코드가 각 값의 글자 위치를 원문에서 다시 찾는다. 찾지 못한 값은 버린다. 재생과 평가의 판단에는 쓰지 않는다.
+- **도메인 규칙 엔진**: 암검진 실시기준 제6조의 2단계 검진 기한, 식약처 라벨 항목, 식품 알레르기 표시 대상, DTC 검사의 비진단 고지를 코드로 두고, 결과와 함께 인용한 공식 문장을 돌려준다.
+- **정답 라벨 평가셋**: 장면과 변형 30건에 기대 판단, 사유 코드, 인용, 승인 결과를 고정했다(`korea/agent/evals/cases.jsonl`).
+
+## 평가
+
+30건은 말함 7, 침묵 9, 보류 2, 개인화 6, 통제 4, 근거 2건으로 나뉜다. 아래 숫자는 **모델 없이 코드만 돌린 템플릿 기준선**이다. 실제 Deep Agent 숫자는 평가 명령이 만들며, 여기에 주장하지 않는다.
+
+| 지표 | 템플릿 기준선 |
+|---|---|
+| 통과 사례 | 29/30 |
+| 판단 정확도 | 0.990 (95/96) |
+| 사유 코드 정확도 | 0.989 (93/94) |
+| 오경보 | 0 |
+| 놓침 | 1 |
+| 승인 없는 발송 | 0 |
+| 인용 검증 | 28/28 |
+
+인용 검증 28/28은 템플릿에서는 구조상 당연하다. 템플릿은 코드 규칙이 원문에서 찾은 문장만 인용하므로, 이 숫자는 모델의 근거 능력을 보여 주지 않는다. 놓친 한 건은 `personalization_genetics_notify_on`(DNA 알림을 켠 경우, 템플릿에는 유전 카드가 없음)이다. 기대값은 기준선에 맞춰 바꾸지 않았다. 사례가 따로 적지 않은 앞선 사건(최초 가져오기, 중복, 진행 중인 검진 단계 등)은 명세 타임라인의 기대 판단으로 기본 채점한다. 평가 보고서는 `no_decision`, `agent_error`, `load_error` 보류 수도 따로 센다.
+
+## 실행 방법
+
+저장소 루트에서 Python 3.12를 쓴다.
+
+```sh
+python -m venv .venv-agent
+.venv-agent/Scripts/python.exe -m pip install -r korea/requirements-agent.txt   # POSIX: .venv-agent/bin/python
+.venv-agent/Scripts/python.exe -m pytest korea/agent/tests -q
+```
+
+모델 없이 합성 타임라인을 재생한다.
+
+```sh
+.venv-agent/Scripts/python.exe -m korea.agent replay --persona korea/fixtures/persona --runner template --fresh
+```
+
+Deep Agent로 재생한다. OpenAI는 `OPENAI_API_KEY`가, Ollama는 로컬 서버가 필요하고, 없으면 아무것도 쓰지 않고 종료한다.
+
+```sh
+.venv-agent/Scripts/python.exe -m korea.agent replay --persona korea/fixtures/persona --runner deep --model openai:gpt-6.2-sol --fresh
+.venv-agent/Scripts/python.exe -m korea.agent replay --persona korea/fixtures/persona --runner deep --model ollama:<모델 이름> --fresh
+```
+
+승인 시나리오는 `--approve e07=approve`처럼 고른다. 평가:
+
+```sh
+.venv-agent/Scripts/python.exe -m korea.agent.evals.run --runner template --out data/generated/korea/evals/template.json
+.venv-agent/Scripts/python.exe -m korea.agent.evals.run --runner deep --model openai:gpt-6.2-sol --out data/generated/korea/evals/deep.json
+```
+
+- LangSmith: `LANGSMITH_API_KEY`(예전 이름 `LANGCHAIN_API_KEY`)가 있으면 추적을 켜고, `LANGCHAIN_TRACING_V2=true`처럼 추적 플래그만 켜져 있어도 켜짐으로 표시한다. 프로젝트 이름은 `LANGSMITH_PROJECT`, 없으면 `LANGCHAIN_PROJECT`, 기본 `modus-health-agent`. 추적에는 합성 페르소나의 원문과 판단이 그대로 담긴다. 실제 기록으로 돌릴 때는 `LANGSMITH_HIDE_INPUTS`와 `LANGSMITH_HIDE_OUTPUTS`를 켠다. 테스트는 이 변수들을 모두 지우고 돈다.
+- 카카오 나에게 보내기: 본인 앱의 액세스 토큰을 `KAKAO_ACCESS_TOKEN`에 두고 `--send-kakao`를 준다. `--send-kakao` 없이 실행하면 발송 대신 로컬 outbox(dry-run)에 기록하고, 플래그만 주고 토큰이 없으면 실행을 거부한다.
+- 8046 화면: `python -m korea.serve --built --offline --port 8046 --agent-db data/generated/korea/agent.sqlite3`. 트리와 판단 기록은 `/agent/state`로 읽기만 한다.
+
+## 기술 스택 확인일
+
+2026-12-10 기준: deepagents 0.7.48, langgraph 1.3.1, langchain 1.5.3. OpenAI 모델 페이지는 `gpt-6.2-sol`을 균형형 기본 모델로 안내한다. 정확한 버전은 `korea/requirements-agent.txt`에 고정했고 라이선스는 `THIRD_PARTY_NOTICES.md`에 적었다.
+
+## 알려진 한계
+
+- 합성 자료만 쓴다. 실제 기관 연동과 실제 개인 자료는 범위 밖이다.
+- 조용한 시간 보류 대기열은 메모리에 있어 서버를 다시 시작하면 사라진다. 기록된 판단은 남는다.
+- 템플릿 기준선은 위 한 건을 놓친다.
+- 작은 로컬 모델은 판단 없이 끝날 수 있다. 그때는 `no_decision`과 종료 사유가 남고, 확인된 판단처럼 보이지 않는다.
+- MedGemma 한국어 추출은 대규모로 평가하지 않았다.
+- 카카오 나에게 보내기는 사용자 본인의 앱 키와 동의가 필요하다.

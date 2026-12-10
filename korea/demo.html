@@ -15,7 +15,8 @@
 <script defer src="colorectal.js"></script>
 <script defer src="screening-card.js"></script>
 <script defer src="myhealthway.js"></script>
-<script defer src="question-review.js"></script><script defer src="history-vault.js"></script><script defer src="intake.js"></script><script defer src="medicine.js"></script><script defer src="review.js"></script><script defer src="today.js"></script><script defer src="medicine-ui.js"></script><script defer src="personal-state.js"></script><script defer src="personal-ui.js"></script><script defer src="history-ui.js"></script></head>
+<script defer src="question-review.js"></script><script defer src="history-vault.js"></script><script defer src="intake.js"></script><script defer src="medicine.js"></script><script defer src="review.js"></script><script defer src="today.js"></script><script defer src="medicine-ui.js"></script><script defer src="personal-state.js"></script><script defer src="personal-ui.js"></script><script defer src="history-ui.js"></script>
+<script defer src="agent-core.js"></script><script defer src="agent-ui.js"></script></head>
 <body><div class="shell">
 <a class="skip" href="#main">본문으로 건너뛰기</a>
 <header class="mast"><button class="brand" id="brandHome" aria-label="모두스 오늘"><span class="folio-mark" aria-hidden="true"><i></i><i></i><i></i></span><span translate="no">Modus</span></button>
@@ -39,7 +40,7 @@
 <dl><div><dt>검사</dt><dd>공복혈당·혈색소·간기능·지질 검사표</dd></div><div><dt>사진</dt><dd>약 봉투·식품 표시 사진</dd></div><div><dt>메모</dt><dd>상담 내용·복약 변화·수면 관찰</dd></div></dl>
 <button id="startMedicine" class="link-button">약·음식부터 확인</button></aside></section>
 <section id="desk" hidden><div class="section-top"><div><span id="deskLabel" class="overline"></span><h1 id="deskTitle"></h1></div><button id="mainAdd" class="primary"></button></div>
-<div id="deskContent"></div></section>
+<div id="deskContent"></div><section id="agentBoard" class="agent-board" aria-label="개인 건강 에이전트" hidden></section></section>
 <aside class="storage" hidden><p><strong id="savedState" role="status">이 기기의 작업 공간</strong><span id="storageHint">저장 상태를 확인하고 있습니다.</span></p>
 <div class="actions"><button id="openVault">기록 파일 열기</button><button id="saveVault">암호화 저장</button><button id="retrySave" hidden>기기 저장 재시도</button><button id="recoverSpace">이전 저장본 복구</button><button id="lockSpace">공간 잠그기</button></div></aside>
 </main><p id="notice" role="status" aria-live="polite"></p></div>

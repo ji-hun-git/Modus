@@ -1,0 +1,67 @@
+{
+  "persona": "합성 페르소나 한결 (54세)의 평가셋 변형 파일. 모든 기관·제품·사람 이름은 합성이며 실제와 무관하다.",
+  "retrieved": "2026-12-10",
+  "fields": {
+    "imitates": "the real-world format this file copies the shape of",
+    "derived_from": "the persona fixture whose shape and content this variant starts from",
+    "urls": "specifications used as shape references (the same ones the persona fixtures cite)",
+    "opened": "urls actually opened while writing this variant; none, the shapes come from the persona fixtures in this repository",
+    "synthetic": "true when the content is invented"
+  },
+  "files": {
+    "fit_repeat_pretty.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 FHIR R4 searchset Bundle with one observation-laboratory (FIT) resource",
+      "derived_from": "korea/fixtures/persona/fhir/history_bundle.json (Observation/fit-1006)",
+      "urls": ["https://www.hins.or.kr/fhir/MyHealthWay/examples.html"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "Same FIT result delivered a third time: tab indentation, a different key order, new Bundle id and meta.lastUpdated. Clinical fields are identical, so the canonical text and hash match the original (duplicate)."
+    },
+    "food_label_snack_resend.txt": {
+      "imitates": "Packaged-food label text (원재료명·알레르기 유발물질 표시)",
+      "derived_from": "korea/fixtures/persona/food_label_snack.txt",
+      "urls": [],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "Same printed label re-sent with a UTF-8 BOM, trailing spaces and tabs, and blank lines at both edges. The repository stores LF line ends (.gitattributes eol=lf), so CRLF is not part of this variant."
+    },
+    "cetirizine_request.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 medicationrequest (hira-edi-medication coding plus ATC coding)",
+      "derived_from": "korea/fixtures/persona/fhir/amoxicillin_request.json (shape only)",
+      "urls": ["https://www.hins.or.kr/fhir/MyHealthWay/MedicationRequest-MyHealthWayMedicationRequestExample.json"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "New prescription from a second synthetic clinic. EDI code 999000301 is synthetic; ATC R06AE07 (cetirizine) is a real classification code with no overlap with the recorded penicillin-class allergy (ATC J01C)."
+    },
+    "flu_vaccine_notice.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 documentreference with inline base64 text/plain attachment (LOINC 69730-0 Instructions)",
+      "derived_from": "korea/fixtures/persona/fhir/prep_instructions.json (shape only)",
+      "urls": ["https://www.hins.or.kr/fhir/MyHealthWay/DocumentReference-MyHealthWayDocumentReferenceExample.json.html"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "A general influenza vaccination notice unrelated to the persona's goals; it names no medication from the persona's records and contains no instruction-like text."
+    },
+    "procedure_addendum.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 procedure (EDI E7660 결장경검사), versionId 2",
+      "derived_from": "korea/fixtures/persona/fhir/colonoscopy_procedure.json",
+      "urls": ["https://www.hins.or.kr/fhir/MyHealthWay/examples.html"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "Same procedure record re-sent after the pathology report, with one administrative note added that points to the pathology report number. Same identifier, so it is a revision of a record whose screening episode is already closed."
+    },
+    "pathology_revised_final.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 diagnosticreport-pathology, versionId 2",
+      "derived_from": "korea/fixtures/persona/fhir/pathology_report.json",
+      "urls": ["https://www.hins.or.kr/fhir/MyHealthWay/examples.html", "https://hl7.org/fhir/R4/valueset-diagnostic-report-status.html"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "The report content changed (polyp size 0.6 cm -> 0.8 cm) but the sender kept status final instead of amended and added no correction note. Same identifier, so the tree records a revision; the person was already told the 0.6 cm version."
+    }
+  }
+}

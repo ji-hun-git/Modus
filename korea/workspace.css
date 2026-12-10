@@ -231,3 +231,52 @@ dialog:has(.receive-row) {width:min(41rem,94vw);}
   .shell:has(.screening-folios) #deskTitle {font-family:inherit;font-size:1.1rem;line-height:1.3;font-weight:650;letter-spacing:-.035em;}
   .shell:has(.screening-folios) #deskLabel {display:none;}
 }
+
+/* The agent board on 내 건강: the local record tree and every decision, read-only, in the same paper and ink. */
+.agent-board {margin-top:clamp(1.6rem,4vw,3rem);padding-top:clamp(1.2rem,3vw,2rem);border-top:2px solid var(--graphite);
+  font-size:1.0625rem;line-height:1.6;overflow-wrap:anywhere;}
+.agent-board summary,.agent-board button {font-size:1rem;}
+.agent-status {position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;}
+.agent-head {display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;margin-bottom:1.2rem;}
+.agent-head h2 {font:600 clamp(1.5rem,2.6vw,2.1rem)/1.3 var(--display);letter-spacing:-.05em;}
+.agent-head button {flex:none;}
+.agent-intro,.agent-empty {color:var(--graphite);margin-top:.35rem;max-width:42em;word-break:keep-all;}
+.agent-panels {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.45fr);gap:clamp(1rem,3vw,2.5rem);align-items:start;}
+.agent-tree,.agent-log {min-width:0;}
+.agent-tree {padding:clamp(1rem,2.4vw,1.6rem);background:var(--snow);border-left:5px solid var(--slate);}
+.agent-tree h3,.agent-log h3 {font-size:1.25rem;letter-spacing:-.035em;}
+.agent-total,.agent-tally {color:var(--graphite);font-variant-numeric:tabular-nums;margin:.3rem 0 .8rem;word-break:keep-all;}
+.agent-branches,.agent-links,.agent-entries,.agent-path ol {list-style:none;padding:0;margin:0;}
+.agent-branch {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 .8rem;padding:.6rem 0;border-top:1px solid var(--silver);}
+.agent-branch-name {font-weight:650;}
+.agent-branch-count {font-variant-numeric:tabular-nums;text-align:right;}
+.agent-branch-latest {grid-column:1 / -1;color:var(--graphite);}
+.agent-branch[data-empty=true] .agent-branch-name {font-weight:500;color:var(--graphite);}
+.agent-subhead {font-size:1.06rem;margin:1.1rem 0 .3rem;}
+.agent-link {padding:.5rem 0;border-top:1px dotted var(--slate);}
+.agent-rel {font-weight:650;}.agent-arrow {color:var(--graphite);}
+.agent-entry {padding:1rem 1.1rem;margin-bottom:.7rem;background:#fff;border:1px solid var(--silver);border-left:5px solid var(--slate);}
+.agent-entry[data-tone=act] {border-left-color:var(--ink);}
+.agent-entry[data-tone=hold] {border-left:5px dashed var(--graphite);}
+.agent-entry[data-tone=ask] {border-left:6px double var(--graphite);}
+.agent-entry-meta {color:var(--graphite);font-variant-numeric:tabular-nums;}
+.agent-verdict {display:flex;flex-wrap:wrap;align-items:baseline;gap:.2rem .7rem;margin:.25rem 0 .4rem;}
+.agent-kind {font-size:1.15rem;}.agent-gate {color:var(--graphite);}
+.agent-card {margin:.6rem 0;padding:.8rem 1rem;background:var(--snow);}
+.agent-card h4 {font-size:1.1rem;margin:0 0 .25rem;}
+.agent-card p,.agent-draft-text,.agent-path blockquote {white-space:pre-wrap;}
+.agent-next {margin-top:.45rem;}.agent-next strong {margin-right:.5rem;}
+.agent-draft {margin:.6rem 0;padding:.7rem 1rem;border:1px dashed var(--slate);}
+.agent-draft-head {display:flex;flex-wrap:wrap;gap:.2rem .7rem;color:var(--graphite);}
+.agent-approval {color:var(--ink);}
+.agent-path {margin-top:.6rem;}.agent-path-head,.agent-path figcaption {color:var(--graphite);}
+.agent-step {padding:.35rem 0 .35rem 1.1rem;border-left:2px solid var(--silver);}
+.agent-path figure {margin:0;}
+.agent-path blockquote {margin:.3rem 0 0;padding:.6rem .8rem;background:var(--snow);border-left:3px solid var(--slate);color:var(--ink);}
+.agent-quiet {padding:.45rem 0;border-top:1px solid var(--silver);color:var(--graphite);font-size:1rem;font-variant-numeric:tabular-nums;}
+.agent-quiet strong {color:var(--ink);}
+@media(max-width:900px){.agent-panels {grid-template-columns:minmax(0,1fr);}}
+@media(max-width:650px){
+  .agent-head {flex-direction:column;gap:.5rem;}
+  .agent-tree {padding:1rem;}.agent-entry {padding:.85rem .9rem;}
+}

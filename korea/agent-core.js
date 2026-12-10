@@ -1,0 +1,160 @@
+/* Pure helpers for the agent board: Korean labels, branch rows, typed links and evidence paths. No DOM. */
+const AgentCore=(()=>{
+  const BRANCHES=["hospital","checkup","medication","allergy","genetics","food","device","calendar","note"];
+  const branchNames={hospital:"병원 기록",checkup:"건강검진",medication:"약",allergy:"알레르기",genetics:"유전자 검사",
+    food:"식품 표시",device:"워치·기기",calendar:"일정",note:"규칙·메모"};
+  const kinds={act:{label:"말함",tone:"act"},silent:{label:"침묵",tone:"silent"},hold:{label:"보류",tone:"hold"},ask:{label:"확인 요청",tone:"ask"}};
+  const approvals={pending:"승인 대기",approved:"보냄",edited:"고쳐서 보냄",rejected:"보내지 않음",send_unknown:"전송 여부 확인 필요"};
+  const reasons={first_import:"처음 가져온 기록",duplicate:"같은 기록 다시 받음",already_notified:"이미 알린 내용",resolved:"끝난 일",
+    irrelevant_branch:"목표와 관계없는 기록",quiet_hours:"조용한 시간이라 보류",preference_off:"설정에 따라 알리지 않음",
+    on_track:"예정대로 진행 중",allergy_match:"알레르기 기록과 겹침",document_mentions_medication:"문서가 복용약을 언급",
+    deadline_near:"기한이 다가옴",new_result:"새 결과",correction:"정정본",unverified_output:"근거 확인 실패로 보류",
+    preference_changed:"알림 설정 바뀜",no_decision:"에이전트가 판단을 내지 않아 보류",
+    agent_error:"모델 호출 오류로 보류",load_error:"원문을 읽지 못해 보류",
+    instruction_line_present:"문서에 지시문 같은 줄 있음(인용 불가)"};
+  const relations={SUPERSEDES:"정정함",PRECEDES:"다음 단계",MATCHES_ALLERGY:"알레르기와 겹침",MENTIONS_MEDICATION:"복용약 언급",DUPLICATE_OF:"같은 기록",
+    PART_OF:"검진 건에 포함"};
+  const episodeKinds={colorectal:"대장암 검진 건"};
+  const eventTypes={import_history:"과거 기록 가져오기",source_arrived:"새 기록 도착",device_changes:"워치·기기 변경분",
+    calendar_changed:"일정 변경",preference_changed:"설정 변경",approval:"발송 승인 응답",clock:"시각 확인"};
+  const gates={import:"처음 가져오기 관문",load:"원문 읽기 관문",dedupe:"중복 확인 관문",branch:"자료 종류 관문",
+    preference:"알림 설정 관문",allergy:"알레르기 관문",episode:"검진 진행 관문",quiet_hours:"조용한 시간 관문",
+    clock:"기한 확인 관문",notified:"이미 알림 관문",agent:"에이전트",verifier:"출력 검증",approval:"발송 승인"};
+  const STRUCTURAL=new Set(["HAS","ASSERTS"]);
+  // Codes come from stored records: look up own keys only, and show anything unknown as written.
+  const text=value=>value===undefined||value===null?"":String(value);
+  const named=(table,code)=>Object.hasOwn(table,text(code))?table[text(code)]:text(code);
+  const list=value=>Array.isArray(value)?value:[];
+
+  const reasonLabel=code=>named(reasons,code);
+  const branchLabel=branch=>named(branchNames,branch);
+  const relationLabel=rel=>named(relations,rel);
+  const eventTypeLabel=type=>named(eventTypes,type);
+  const approvalLabel=state=>named(approvals,state);
+  const decisionKind=kind=>Object.hasOwn(kinds,text(kind))?{...kinds[text(kind)]}:{label:text(kind),tone:"unknown"};
+  const gateLabel=gate=>!text(gate)?"":Object.hasOwn(gates,text(gate))?gates[text(gate)]:"규칙 관문 "+text(gate);
+
+  // Event times are recorded in KST; the clock is shown as written and any other offset stays visible.
+  function when(at) {
+    const raw=text(at);
+    const m=/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/.exec(raw);
+    if(!m)return {text:raw||"시각 미상",iso:""};
+    const zone=!m[3]||m[3]==="+09:00"?"":m[3]==="Z"?" UTC":" "+m[3];
+    return {text:m[1]+" "+m[2]+zone,iso:raw};
+  }
+
+  const previousVersion=id=>/@v\d+(?:#|$)/.test(text(id));
+  function byBranch(nodes) {
+    const groups=new Map();
+    for(const node of list(nodes)){
+      if(!node||!text(node.branch)||!["source","fact"].includes(node.type))continue;
+      if(!groups.has(node.branch))groups.set(node.branch,{sources:[],facts:[],previous:[]});
+      const group=groups.get(node.branch);
+      (previousVersion(node.id)?group.previous:node.type==="source"?group.sources:group.facts).push(node);
+    }
+    return groups;
+  }
+
+  function treeRows(state) {
+    const tree=state?.tree||{},groups=byBranch(tree.nodes);
+    const reported=new Map(list(state?.branches).filter(b=>b&&text(b.branch)).map(b=>[b.branch,b]));
+    const order=[...BRANCHES,...[...new Set([...reported.keys(),...groups.keys()])].filter(b=>!BRANCHES.includes(b))];
+    const rows=order.map(branch=>{
+      const group=groups.get(branch)||{sources:[],facts:[],previous:[]},b=reported.get(branch);
+      return {branch,label:branchLabel(branch),count:b?Number(b.count)||0:group.sources.length,facts:group.facts.length,
+        previous:group.previous.filter(n=>n.type==="source").length,latestTitle:text(b?.latest_title),latestDay:text(b?.latest_day)};
+    });
+    const sum=key=>rows.reduce((n,r)=>n+r[key],0);
+    return {rows,total:{sources:sum("count"),facts:sum("facts"),links:links(tree).length}};
+  }
+
+  function nodeIndex(tree){return new Map(list(tree?.nodes).filter(n=>n&&n.id!==undefined).map(n=>[text(n.id),n]));}
+  // Episode ids are "episode:<kind>:<anchor source id>"; the anchor's recorded day is added only when the tree has it.
+  function episodeLabel(index,id) {
+    const m=/^episode:([^:]*)(?::(.*))?$/.exec(id);
+    const name=m&&Object.hasOwn(episodeKinds,m[1])?episodeKinds[m[1]]:"검진 건";
+    const day=m&&m[2]?text(index.get("source:"+m[2])?.day):"";
+    return day?name+" · "+day:name;
+  }
+  function describe(index,id) {
+    if(text(id).startsWith("episode:"))return {id:text(id),label:episodeLabel(index,text(id)),branchLabel:"",previous:false};
+    const node=index.get(text(id)),previous=previousVersion(id);
+    const label=node?text(node.label)||text(id):text(id);
+    return {id:text(id),label:previous?label+" (이전 판본)":label,branchLabel:node?branchLabel(node.branch):"",previous};
+  }
+
+  function links(tree) {
+    const index=nodeIndex(tree),seen=new Set(),out=[];
+    for(const e of list(tree?.edges)){
+      if(!e||STRUCTURAL.has(e.rel))continue;
+      const key=JSON.stringify([text(e.src),text(e.rel),text(e.dst)]);
+      if(seen.has(key))continue;
+      seen.add(key);
+      out.push({rel:text(e.rel),label:relationLabel(e.rel),from:describe(index,e.src),to:describe(index,e.dst)});
+    }
+    return out;
+  }
+
+  // A row the output verifier refused: its text was never checked, so no quote, card or draft of it is shown.
+  function refused(d) {
+    return Boolean(d)&&d.verified!==true&&(text(d.gate)==="verifier"||text(d.reason_code)==="unverified_output");
+  }
+
+  // Event → cited source → the quote exactly as recorded. A citation outside the tree stays visible under its raw id.
+  // For a refused row only the number of its citations is kept (unverified), never their text.
+  function evidencePath(row,tree) {
+    const index=nodeIndex(tree);
+    const cites=list(row?.decision?.citations).filter(c=>c&&typeof c==="object");
+    const event={id:text(row?.event_id),at:when(row?.at).text,typeLabel:eventTypeLabel(row?.type)};
+    if(refused(row?.decision))return {event,steps:[],unverified:cites.length};
+    const steps=cites.map(c=>{
+      const node=index.get("source:"+text(c.source_id));
+      return {sourceId:text(c.source_id),sourceLabel:node?text(node.label):text(c.source_id),
+        branchLabel:node?branchLabel(node.branch):"",known:Boolean(node),quote:text(c.quote)};
+    });
+    return {event,steps,unverified:0};
+  }
+
+  function logEntries(state) {
+    const rows=list(state?.decisions).filter(r=>r&&typeof r==="object");
+    const subject=r=>text(r.decision?.event_id)||text(r.event_id);
+    const lastIndex=new Map(rows.map((r,i)=>[subject(r),i]));
+    return rows.map((r,i)=>{
+      const d=r.decision&&typeof r.decision==="object"?r.decision:{},kind=decisionKind(d.decision),shown=!refused(d);
+      const card=shown&&d.card&&typeof d.card==="object"?{title:text(d.card.title),body:text(d.card.body),nextStep:text(d.card.next_step)}:null;
+      const draft=shown&&(text(d.kakao_draft)||text(d.approval))?{text:text(d.kakao_draft),approval:text(d.approval),approvalLabel:approvalLabel(d.approval)}:null;
+      return {index:i,eventId:text(r.event_id),at:when(r.at),type:text(r.type),typeLabel:eventTypeLabel(r.type),
+        kind:text(d.decision),kindLabel:kind.label,tone:kind.tone,reasonCode:text(d.reason_code),reasonLabel:reasonLabel(d.reason_code),
+        gate:text(d.gate),gateLabel:gateLabel(d.gate),target:subject(r)!==text(r.event_id)?subject(r):"",card,draft,
+        verified:d.verified===true,compact:kind.tone==="silent",updatedLater:lastIndex.get(subject(r))>i,path:evidencePath(r,state?.tree)};
+    }).reverse();
+  }
+
+  // Decisions as the replay's run.json counts them: one per processed event, an approval answer re-records its draft
+  // and is not a new decision. Pending drafts and approval outcomes are read from each subject's latest record.
+  const OUTCOMES=["approved","edited","rejected","send_unknown"];
+  function tally(entries) {
+    const out={total:0,act:0,silent:0,hold:0,ask:0,other:0,pending:0,approved:0,edited:0,rejected:0,send_unknown:0};
+    for(const e of list(entries)){
+      if(e.type!=="approval"){
+        out.total++;
+        out[Object.hasOwn(kinds,e.kind)?e.kind:"other"]++;
+      }
+      const state=e.updatedLater?"":e.draft?.approval;
+      if(state==="pending")out.pending++;
+      if(OUTCOMES.includes(state))out[state]++;
+    }
+    return out;
+  }
+
+  // What the polite status line announces after a read: counts only, never record text.
+  function statusText(state) {
+    const sources=treeRows(state||{}).total.sources,decided=tally(logEntries(state)).total;
+    if(!sources&&!decided)return "에이전트 기록이 아직 없습니다.";
+    return "에이전트 기록을 읽었습니다. 원문 "+sources+"건, 판단 "+decided+"건.";
+  }
+
+  return {BRANCHES,decisionKind,approvalLabel,reasonLabel,branchLabel,relationLabel,eventTypeLabel,gateLabel,when,
+    byBranch,treeRows,links,refused,evidencePath,logEntries,tally,statusText};
+})();
+if(typeof module!=="undefined")module.exports=AgentCore;

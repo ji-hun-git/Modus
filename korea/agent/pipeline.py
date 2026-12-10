@@ -1,0 +1,325 @@
+"""Event pipeline: load -> upsert -> rule links -> pre_gate -> runner -> verify -> post_gate -> record -> trace.
+
+Approval events resume a pending KakaoTalk draft; only approve/edit sends, exactly once, through the outbox.
+An edited memo is the person's own text: it is sent as written, and the verifier's reasons are traced only.
+A send that raises may or may not have been delivered: it is recorded as approval "send_unknown" and never resent.
+Quiet-hours holds (sources, and clocks that would act) wait in memory and are re-evaluated by the next clock event
+at the clock's own time. A source file that cannot be read makes its event a hold (load_error); the run goes on.
+The JSONL trace never stores document text, card text or memo text: quotes are reduced to their lengths, and
+errors to their exception type.
+"""
+from __future__ import annotations
+
+import dataclasses
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+from . import kakao
+from .gates import post_gate, pre_gate
+from .model import Card, Citation, Decision, Event, Profile, Source, Tree, UpsertResult
+from .rules import allergy_matches, document_medication_mentions, record_links, screening_episodes
+from .sources import load_any
+from .sources._common import INSTRUCTION_PATTERN, instruction_lines  # noqa: F401  (INSTRUCTION_PATTERN: re-export)
+from .tools import build_context
+from .verify import explain, fingerprint, verify
+
+SOURCE_EVENTS = ("source_arrived", "device_changes", "calendar_changed")
+APPROVAL = {"approve": "approved", "edit": "edited", "reject": "rejected"}
+INSTRUCTION_FLAG = "instruction_line_present"
+
+
+class _LoadFailed(Exception):
+    """A source file of the event could not be read; carries only the exception type name."""
+
+    def __init__(self, kind: str) -> None:
+        super().__init__(kind)
+        self.kind = kind
+
+
+@dataclass(frozen=True)
+class Staged:
+    source_id: str
+    upsert: UpsertResult
+    prior: Source | None  # the earlier version under its citable "<id>@v<n>" id, only for revision/supersedes
+
+
+def read_events(path: Path) -> list[Event]:
+    return [Event(**json.loads(line)) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def decision_from_dict(d: dict) -> Decision:
+    card = d.get("card")
+    return Decision(event_id=d["event_id"], decision=d["decision"], reason_code=d["reason_code"],
+                    gate=d.get("gate", "agent"),
+                    citations=[Citation(c["source_id"], c["quote"]) for c in d.get("citations", [])],
+                    card=Card(card["title"], card["body"], card["next_step"]) if card else None,
+                    kakao_draft=d.get("kakao_draft", ""), verified=bool(d.get("verified")),
+                    approval=d.get("approval", ""), trace_id=d.get("trace_id", ""))
+
+
+def untrusted_lines(source: Source | None) -> list[dict]:
+    """Line numbers of instruction-like text in an arriving document. Such lines are never citable (verify.py);
+    the trace flags their presence and nothing else changes."""
+    if source is None:
+        return []
+    return [{"source_id": source.source_id, "line": n} for n, _, _ in instruction_lines(source.text)]
+
+
+def _cites(decision: Decision | None) -> list[dict]:
+    return [{"source_id": c.source_id, "quote_chars": len(c.quote)} for c in (decision.citations if decision else [])]
+
+
+def _info(**over: Any) -> dict:
+    return {"runner": "", "tool_calls": [], "verifier": [], "untrusted_instructions": [], "memo_dropped": "",
+            "memo_citations": [], "agent_stop": {}, "agent_error": "", "load_error": "", "citations_dropped": 0,
+            **over}
+
+
+class Pipeline:
+    def __init__(self, tree: Tree, profile: Profile, runner: Callable[[Event, dict], Decision], persona_dir: Path,
+                 trace_path: Path, outbox: kakao.Outbox, today_fn: Callable[[str], str] | None = None) -> None:
+        self.tree, self.profile, self.runner, self.outbox = tree, profile, runner, outbox
+        self.persona_dir = Path(persona_dir).resolve()
+        self.trace_path = Path(trace_path)
+        self.today_fn = today_fn or (lambda at: at[:10])  # evaluation timestamp -> YYYY-MM-DD
+        self._held: list[tuple[Event, list[Staged | None]]] = []  # None: a clock's own deadline check
+
+    @property
+    def held_ids(self) -> list[str]:
+        return [ev.event_id for ev, _ in self._held]
+
+    @property
+    def runner_label(self) -> str:
+        return str(getattr(self.runner, "label", type(self.runner).__name__))
+
+    def process(self, event: Event) -> list[Decision]:
+        if event.type == "import_history":
+            return self._import(event)
+        if event.type in SOURCE_EVENTS:
+            return self._arrive(event)
+        if event.type == "clock":
+            return self._clock(event)
+        if event.type == "approval":
+            return self._approval(event)
+        if event.type == "preference_changed":
+            return self._preference(event)
+        raise ValueError(f"unsupported event type: {event.type!r}")
+
+    # ---- loading -------------------------------------------------------------------------------
+    def _paths(self, event: Event) -> list[Path]:
+        p = event.payload
+        rels = list(p.get("paths", [])) or ([p["path"]] if "path" in p else [])
+        out = []
+        for rel in rels:
+            path = (self.persona_dir / str(rel)).resolve()
+            if not path.is_relative_to(self.persona_dir):
+                raise ValueError(f"event path outside the persona directory: {rel!r}")
+            out.append(path)
+        return out
+
+    def _load(self, event: Event) -> list[Source]:
+        """Every path is checked, then every file parsed, before anything is stored."""
+        paths = self._paths(event)  # a path outside the persona directory is refused, not a load error
+        try:
+            return [src for path in paths for src in load_any(path)]
+        except Exception as exc:  # noqa: BLE001 - any parser failure: the event holds, the run goes on
+            raise _LoadFailed(type(exc).__name__) from None
+
+    def _stage(self, event: Event, loaded: list[Source]) -> list[Staged]:
+        staged = []
+        for src in loaded:
+            up = self.tree.upsert(src, event.at)
+            prior = None
+            if up.state in ("revision", "supersedes") and up.prior_source_id and up.prior_version:
+                # the same document's earlier version is retired and cited as "<id>@v<n>"; a different document it
+                # supersedes is still its own current version, cited by its plain id
+                prior = self.tree.source(f"{up.prior_source_id}@v{up.prior_version}"
+                                         if up.prior_source_id == up.source_id else up.prior_source_id)
+            staged.append(Staged(up.source_id, up, prior))
+        return staged
+
+    def _load_error(self, event: Event, kind: str) -> list[Decision]:
+        d = Decision(event.event_id, "hold", "load_error", gate="load")
+        return [self._commit(event, event, d, at=event.at, staged=[], info=_info(load_error=kind))]
+
+    def _link(self, staged: list[Staged], today: str) -> None:
+        matches = [m for st in staged for m in allergy_matches(self.tree, st.source_id)
+                   + document_medication_mentions(self.tree, st.source_id)]
+        record_links(self.tree, screening_episodes(self.tree, today), matches)  # type: ignore[arg-type]
+
+    # ---- deciding ------------------------------------------------------------------------------
+    def _decide(self, event: Event, st: Staged | None, *, at: str, today: str) -> tuple[Decision, dict]:
+        src = self.tree.source(st.source_id) if st else None
+        up = st.upsert if st else None
+        info = _info(untrusted_instructions=untrusted_lines(src))
+        gate = pre_gate(event, up, src, self.profile, self.tree, today, at=at)
+        if gate is not None:
+            return gate, info
+        ctx = build_context(self.tree, self.profile, event, source=src, upsert=up,
+                            prior=st.prior if st else None, today=today)
+        raw = dataclasses.replace(self.runner(event, ctx), event_id=event.event_id)
+        info.update(runner=self.runner_label, tool_calls=list(ctx.get("tool_calls", [])),
+                    verifier=explain(raw, self.tree, today=today, lead_days=self.profile.lead_days),
+                    memo_dropped=str(ctx.get("memo_dropped") or ""),
+                    memo_citations=[{"source_id": c["source_id"], "quote_chars": len(c["quote"])}
+                                    for c in ctx.get("memo_citations") or []],
+                    agent_stop=dict(ctx.get("agent_stop") or {}), agent_error=str(ctx.get("agent_error") or ""))
+        checked = verify(raw, self.tree, today=today, lead_days=self.profile.lead_days)
+        info["citations_dropped"] = len(raw.citations) - len(checked.citations)  # a count only, never the text
+        decision = self._settle(post_gate(checked, self.tree))
+        if decision.verified and decision.decision in ("act", "ask"):
+            self.tree.mark_notified(fingerprint(decision), event.event_id)
+        return decision, info
+
+    def _settle(self, d: Decision) -> Decision:
+        """A KakaoTalk draft survives only on a verified act for a kakao profile; it then waits for a person."""
+        if d.decision == "act" and d.verified and d.kakao_draft and self.profile.channel == "kakao":
+            return dataclasses.replace(d, kakao_draft=kakao.clamp_text(d.kakao_draft), approval="pending")
+        return dataclasses.replace(d, kakao_draft="", approval="")
+
+    def _commit(self, trigger: Event, subject: Event, decision: Decision, *, at: str, staged: list[Staged],
+                info: dict) -> Decision:
+        decision = dataclasses.replace(decision, event_id=subject.event_id,
+                                       trace_id=f"{trigger.event_id}:{subject.event_id}")
+        self.tree.record_decision(trigger, decision)
+        untrusted = info["untrusted_instructions"]
+        self._trace({"event_id": subject.event_id, "at": at, "type": subject.type, "trigger": trigger.event_id,
+                     "upsert": [{"state": s.upsert.state, "source_id": s.upsert.source_id,
+                                 "prior_source_id": s.upsert.prior_source_id} for s in staged],
+                     "gate": decision.gate, "runner": info["runner"], "tool_calls": info["tool_calls"],
+                     "decision": decision.decision, "reason_code": decision.reason_code,
+                     "verified": decision.verified, "approval": decision.approval, "citations": _cites(decision),
+                     "citations_dropped": info["citations_dropped"],
+                     "verifier": info["verifier"], "memo_dropped": info["memo_dropped"],
+                     "memo_citations": info["memo_citations"], "untrusted_instructions": untrusted,
+                     "flags": [INSTRUCTION_FLAG] if untrusted else [], "agent_stop": info["agent_stop"],
+                     "agent_error": info["agent_error"], "load_error": info["load_error"]})
+        return decision
+
+    def _trace(self, line: dict) -> None:
+        self.trace_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.trace_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+
+    # ---- event kinds ---------------------------------------------------------------------------
+    def _import(self, event: Event) -> list[Decision]:
+        try:
+            loaded = self._load(event)
+        except _LoadFailed as exc:
+            return self._load_error(event, exc.kind)
+        staged = self._stage(event, loaded)
+        today = self.today_fn(event.at)
+        self._link(staged, today)
+        gate = pre_gate(event, None, None, self.profile, self.tree, today)  # silent first_import, no runner
+        if gate is None:
+            raise RuntimeError("import_history must be decided by the import gate")
+        untrusted = [u for st in staged for u in untrusted_lines(self.tree.source(st.source_id))]
+        return [self._commit(event, event, gate, at=event.at, staged=staged,
+                             info=_info(untrusted_instructions=untrusted))]
+
+    def _arrive(self, event: Event) -> list[Decision]:
+        try:
+            loaded = self._load(event)
+        except _LoadFailed as exc:
+            return self._load_error(event, exc.kind)
+        staged = self._stage(event, loaded)
+        today = self.today_fn(event.at)
+        self._link(staged, today)
+        results = [(st, *self._decide(event, st, at=event.at, today=today)) for st in staged] or \
+                  [(None, *self._decide(event, None, at=event.at, today=today))]
+        held = [st for st, d, _ in results if st is not None and (d.decision, d.reason_code) == ("hold", "quiet_hours")]
+        if held:
+            self._held.append((event, held))
+        if len(results) > 1:  # one event, several sources: keep what speaks or holds, else one silent row
+            results = [r for r in results if r[1].decision != "silent"] or results[:1]
+        return [self._commit(event, event, d, at=event.at, staged=[st] if st else [], info=info)
+                for st, d, info in results]
+
+    def _clock(self, event: Event) -> list[Decision]:
+        today = self.today_fn(event.at)
+        out, still = [], []
+        for held_event, items in self._held:  # re-evaluate holds at the clock's time
+            remaining = []
+            for st in items:
+                d, info = self._decide(held_event, st, at=event.at, today=today)
+                if (d.decision, d.reason_code) == ("hold", "quiet_hours"):
+                    remaining.append(st)
+                    continue
+                out.append(self._commit(event, held_event, d, at=event.at, staged=[st] if st else [], info=info))
+            if remaining:
+                still.append((held_event, remaining))
+        self._held = still
+        d, info = self._decide(event, None, at=event.at, today=today)  # then the clock's own deadline check
+        if (d.decision, d.reason_code) == ("hold", "quiet_hours"):
+            self._held.append((event, [None]))  # it would act: wait for the next clock outside quiet hours
+        out.append(self._commit(event, event, d, at=event.at, staged=[], info=info))
+        return out
+
+    def _approval(self, event: Event) -> list[Decision]:
+        ref = str(event.payload.get("event_ref", ""))
+        choice = str(event.payload.get("choice", ""))
+        text = str(event.payload.get("text", "") or "")
+        rows = [r for r in self.tree.decisions() if r["decision"]["event_id"] == ref]
+        base = decision_from_dict(rows[-1]["decision"]) if rows else None
+        line = {"event_id": event.event_id, "at": event.at, "type": event.type, "trigger": event.event_id,
+                "event_ref": ref, "choice": choice, "upsert": [], "gate": "approval", "runner": "",
+                "tool_calls": [], "decision": base.decision if base else "",
+                "reason_code": base.reason_code if base else "", "verified": bool(base and base.verified),
+                "approval": base.approval if base else "", "citations": _cites(base), "verifier": [],
+                "untrusted_instructions": [], "flags": [], "sent": False, "edited_by_person": False,
+                "edit_verifier": []}
+        if base is not None and base.approval == "send_unknown":
+            self._trace({**line, "note": "send_unknown_refused"})  # it may have arrived: never resent automatically
+            return []
+        if base is None or base.approval != "pending":
+            self._trace({**line, "note": "no_pending_draft"})  # already answered, never drafted, or unknown
+            return []
+        if choice not in APPROVAL or (choice == "edit" and not text.strip()):
+            self._trace({**line, "note": "invalid_choice"})
+            return []
+        resume = getattr(self.runner, "resume", None)
+        if callable(resume):
+            try:
+                resume(ref, choice, text)
+                ctx = getattr(self.runner, "contexts", {}).get(ref, {})
+                line.update(runner=self.runner_label, tool_calls=list(ctx.get("tool_calls", [])))
+                if ctx.get("resume_error"):  # the model's follow-up turn failed; the person's answer stands
+                    line["resume_error"] = str(ctx["resume_error"])
+            except kakao.NoPendingDraft:
+                pass  # no live agent thread (e.g. after a restart): the recorded decision is the authority
+            except Exception as exc:  # the approval is recorded and the draft known: answer it once anyway
+                line.update(runner=self.runner_label, resume_error=type(exc).__name__)
+        final_text = kakao.clamp_text(text) if choice == "edit" else base.kakao_draft
+        if choice == "edit":  # the person's own words: never blocked, the verifier's view is trace-only
+            line.update(edited_by_person=True,
+                        edit_verifier=explain(dataclasses.replace(base, kakao_draft=final_text), self.tree,
+                                              today=self.today_fn(event.at), lead_days=self.profile.lead_days))
+        if choice in ("approve", "edit"):
+            try:
+                result = self.outbox.send(final_text, event_ref=ref, at=event.at)
+            except Exception as exc:  # noqa: BLE001 - e.g. a timeout after the request left: delivery unknown
+                unknown = dataclasses.replace(base, approval="send_unknown", kakao_draft=final_text,
+                                              trace_id=f"{event.event_id}:{ref}")
+                self.tree.record_decision(event, unknown)
+                self._trace({**line, "approval": "send_unknown", "note": f"send_unknown:{type(exc).__name__}"})
+                return [unknown]
+            if not result.get("ok"):
+                self._trace({**line, "note": "send_failed"})  # stays pending; a later approval may retry
+                return []
+            line["sent"] = True
+        decision = dataclasses.replace(base, approval=APPROVAL[choice], kakao_draft=final_text,  # type: ignore[arg-type]
+                                       trace_id=f"{event.event_id}:{ref}")
+        self.tree.record_decision(event, decision)
+        self._trace({**line, "approval": decision.approval})
+        return [decision]
+
+    def _preference(self, event: Event) -> list[Decision]:
+        names = {f.name for f in dataclasses.fields(Profile)}
+        changes = {k: tuple(v) if isinstance(v, list) else v for k, v in event.payload.items() if k in names}
+        self.profile = dataclasses.replace(self.profile, **changes)
+        if hasattr(self.runner, "profile"):
+            self.runner.profile = self.profile  # type: ignore[attr-defined]
+        d = Decision(event.event_id, "silent", "preference_changed", gate="preference")
+        return [self._commit(event, event, d, at=event.at, staged=[], info=_info())]

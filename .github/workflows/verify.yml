@@ -28,4 +28,10 @@ jobs:
         with:
           node-version: '22'
       - run: python scripts/setup_entry.py
+      - name: Create the agent environment
+        shell: bash
+        run: |
+          python -m venv .venv-agent
+          if [ -x .venv-agent/Scripts/python.exe ]; then AGENT_PY=.venv-agent/Scripts/python.exe; else AGENT_PY=.venv-agent/bin/python; fi
+          "$AGENT_PY" -m pip install --disable-pip-version-check -r korea/requirements-agent.txt
       - run: python scripts/check_service.py

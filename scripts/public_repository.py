@@ -24,6 +24,7 @@ PUBLIC_DOCS = frozenset({
     'entry/demo/showcase/README.md',
     'entry/prompts/records.md', 'entry/prompts/history.md', 'prompts/extract.md',
     'korea/README.md', 'korea/MYHEALTHWAY.md', 'korea/MYHEALTHWAY_UX.md',
+    'korea/AGENT.md',
 })
 TEXT_SUFFIXES = {'.py','.ts','.tsx','.js','.mjs','.json','.md','.txt','.yaml','.yml','.toml','.html','.css','.svg'}
 PRIVATE_DIRS = {'private','private-notes','notes','handoff','attachments','references'}
