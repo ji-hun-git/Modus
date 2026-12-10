@@ -1,0 +1,38 @@
+{
+  "build": {
+    "name": "workspace-4a2e986cd7310ea0.js",
+    "sha256": "4a2e986cd7310ea07555d8d569a775b70bfadf7323813d4374df42adb360c054"
+  },
+  "css": "./assets/demo-a2OheDec.css",
+  "cssSha256": "bad6efba979e27e152ae9d70cbadd69d84ae400fa2b2e2670810af0787663ee6",
+  "at": "2026-12-06T12:33:26.272Z",
+  "synthetic": true,
+  "firstVisit": {
+    "width": 390,
+    "height": 844
+  },
+  "touch": true,
+  "documents": [
+    "소담-분변.pdf",
+    "온결-내시경.pdf",
+    "은재-내시경.pdf",
+    "참솔-병리.pdf"
+  ],
+  "candidateCount": 2,
+  "heldBeforeChoosing": true,
+  "openedPdfPageOne": [
+    "온결-내시경.pdf",
+    "참솔-병리.pdf",
+    "참솔-병리.pdf"
+  ],
+  "confirmedStages": 3,
+  "separateCaseExcluded": true,
+  "savedPlan": "다음 외래에 내시경 사진과 병리 결과지를 지참하기로 함.",
+  "freshBrowserUnlocked": true,
+  "checkedWidths": [
+    320,
+    390,
+    1140
+  ],
+  "pageErrors": []
+}

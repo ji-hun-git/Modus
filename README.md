@@ -1,5 +1,8 @@
 # Modus
 
+[8046 한국판 실행 방법과 대장검진 의료 카드](korea/README.md)
+
+
 Personal medical records, connected across time and traceable to the original.
 
 [Watch the demo · 2:46](https://ji-hun-git.github.io/Modus/) · [Run locally](#run-locally) · [Architecture](#architecture) · [Documentation](#documentation)

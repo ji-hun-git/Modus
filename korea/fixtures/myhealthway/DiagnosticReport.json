@@ -1,0 +1,106 @@
+{
+  "resourceType": "Bundle",
+  "type": "searchset",
+  "total": 1,
+  "link": [
+    {
+      "relation": "self",
+      "url": "https://modus-synthetic.example.invalid/fhir/DiagnosticReport?patient=synthetic-owner"
+    }
+  ],
+  "entry": [
+    {
+      "fullUrl": "https://modus-synthetic.example.invalid/fhir/DiagnosticReport/biopsy-511",
+      "resource": {
+        "resourceType": "DiagnosticReport",
+        "id": "biopsy-511",
+        "meta": {
+          "profile": [
+            "https://hins.or.kr/fhir/MyHealthWay/StructureDefinition/myhealthway-diagnosticreport-pathology"
+          ],
+          "versionId": "1"
+        },
+        "identifier": [
+          {
+            "system": "https://modus-synthetic.example.invalid/fhir/byul/accession",
+            "value": "PX-511",
+            "assigner": {
+              "reference": "Organization/byul",
+              "display": "합성 별빛병리실"
+            }
+          }
+        ],
+        "status": "final",
+        "code": {
+          "coding": [
+            {
+              "system": "http://www.hl7korea.or.kr/CodeSystem/hira-edi-procedure",
+              "code": "C1561",
+              "display": "조직병리검사 [1장기당] -외부슬라이드 판독(Level A)"
+            }
+          ]
+        },
+        "subject": {
+          "reference": "Patient/synthetic-owner"
+        },
+        "encounter": {
+          "reference": "Encounter/byul-2026-10-12"
+        },
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/v2-0074",
+                "code": "PAT"
+              }
+            ]
+          },
+          {
+            "coding": [
+              {
+                "system": "http://snomed.info/sct",
+                "code": "371528001"
+              }
+            ]
+          }
+        ],
+        "extension": [
+          {
+            "url": "http://www.hl7korea.or.kr/fhir/krcore/StructureDefinition/krcore-testRequestDateTime",
+            "valueDateTime": "2026-10-12"
+          }
+        ],
+        "effectiveDateTime": "2026-10-12",
+        "issued": "2026-10-16T09:30:00+09:00",
+        "conclusion": "제출된 조직에서 만성 염증 소견을 관찰함.",
+        "specimen": [
+          {
+            "reference": "#specimen-1"
+          }
+        ],
+        "contained": [
+          {
+            "resourceType": "Specimen",
+            "id": "specimen-1",
+            "subject": {
+              "reference": "Patient/synthetic-owner"
+            },
+            "type": {
+              "text": "생검 조직"
+            },
+            "collection": {
+              "collectedDateTime": "2026-10-12"
+            }
+          }
+        ],
+        "text": {
+          "status": "generated",
+          "div": "<div xmlns=\"http://www.w3.org/1999/xhtml\"><p>합성 별빛병리실 · 조직병리검사 [1장기당] -외부슬라이드 판독(Level A) · 2026-10-12</p><p>제출된 조직에서 만성 염증 소견을 관찰함.</p></div>"
+        }
+      },
+      "search": {
+        "mode": "match"
+      }
+    }
+  ]
+}

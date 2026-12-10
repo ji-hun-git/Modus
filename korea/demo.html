@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#EEF1F4">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Modus · 내 기록과 고민</title>
+<link rel="stylesheet" href="history.css">
+<link rel="stylesheet" href="workspace.css">
+<script defer src="snow-field.js"></script>
+<script defer src="report-context.js"></script><script defer src="report-layout.js"></script>
+<script defer src="device.js"></script>
+<script defer src="checkup-history.js"></script>
+<script defer src="history-core.js"></script>
+<script defer src="endoscopy.js"></script>
+<script defer src="colorectal.js"></script>
+<script defer src="screening-card.js"></script>
+<script defer src="myhealthway.js"></script>
+<script defer src="question-review.js"></script><script defer src="history-vault.js"></script><script defer src="intake.js"></script><script defer src="medicine.js"></script><script defer src="review.js"></script><script defer src="today.js"></script><script defer src="medicine-ui.js"></script><script defer src="personal-state.js"></script><script defer src="personal-ui.js"></script><script defer src="history-ui.js"></script></head>
+<body><div class="shell">
+<a class="skip" href="#main">본문으로 건너뛰기</a>
+<header class="mast"><button class="brand" id="brandHome" aria-label="모두스 오늘"><span class="folio-mark" aria-hidden="true"><i></i><i></i><i></i></span><span translate="no">Modus</span></button>
+<nav aria-label="작업 공간" id="privateNav"><button id="todayNav">오늘</button><button id="askNav">물어보기</button><button id="healthNav">내 건강</button><button id="topicsNav">내 고민</button><button id="libraryNav">자료함</button><button id="medicineNav">약·음식 확인</button></nav>
+<div class="account"><span id="modeLabel">내 작업 공간</span><button id="saveAttention" hidden>저장 문제 확인</button><button id="switchDemo">합성 예시 보기</button></div></header>
+<main id="main" tabindex="-1"><section id="gate">
+<div class="cover"><div class="cover-copy"><h1>내 검사 기록,<br>다음 상담까지.</h1>
+<p>검사 결과와 그날의 상담 메모를 함께 펼쳐 보세요. 내 기록에 물어보고, 다음에 하기로 한 일까지 남길 수 있어요.</p>
+<div class="actions"><button id="createSpace" class="primary">내 공간 만들기</button><button id="unlockSpace">내 공간 열기</button></div>
+<small class="privacy-line">기록은 이 기기에 암호화해 저장합니다.</small></div>
+<div class="cover-art" aria-hidden="true"><div class="memo-leaf"><span>상담 메모</span></div>
+<div class="report-leaf"><div class="leaf-title">건강검진 결과<span>PDF</span></div><div class="snow-print"><canvas id="snowPrint"></canvas></div></div></div></div>
+<ol class="cover-steps" aria-label="공간 사용 순서">
+<li><span aria-hidden="true">01</span><div><strong>자료 보관</strong><p>PDF·사진을 넣거나 메모를 직접 작성하세요.</p></div></li>
+<li><span aria-hidden="true">02</span><div><strong>기록에 질문</strong><p>답에 쓰인 문서와 원문을 함께 확인하세요.</p></div></li>
+<li><span aria-hidden="true">03</span><div><strong>다음 행동</strong><p>정한 일을 저장하고 다음 방문에 이어 보세요.</p></div></li></ol></section>
+<section id="welcome" class="first-record" hidden>
+<div class="first-copy"><h1>첫 결과지를<br>넣어 주세요.</h1><p>검진 결과지와 상담 메모를 한 장씩 보관하세요. 대장검진은 분변잠혈검사부터 조직검사까지 한 카드에서 이어 볼 수 있어요.</p>
+<div class="actions"><button class="primary" id="startAsset">자료 보관</button><button id="startHealthImport">건강정보 고속도로 · 합성 수신</button><button id="startTopic" class="link-button">내 고민 적기</button></div></div>
+<aside class="formats"><h2>가져올 수 있는 자료</h2>
+<dl><div><dt>검사</dt><dd>공복혈당·혈색소·간기능·지질 검사표</dd></div><div><dt>사진</dt><dd>약 봉투·식품 표시 사진</dd></div><div><dt>메모</dt><dd>상담 내용·복약 변화·수면 관찰</dd></div></dl>
+<button id="startMedicine" class="link-button">약·음식부터 확인</button></aside></section>
+<section id="desk" hidden><div class="section-top"><div><span id="deskLabel" class="overline"></span><h1 id="deskTitle"></h1></div><button id="mainAdd" class="primary"></button></div>
+<div id="deskContent"></div></section>
+<aside class="storage" hidden><p><strong id="savedState" role="status">이 기기의 작업 공간</strong><span id="storageHint">저장 상태를 확인하고 있습니다.</span></p>
+<div class="actions"><button id="openVault">기록 파일 열기</button><button id="saveVault">암호화 저장</button><button id="retrySave" hidden>기기 저장 재시도</button><button id="recoverSpace">이전 저장본 복구</button><button id="lockSpace">공간 잠그기</button></div></aside>
+</main><p id="notice" role="status" aria-live="polite"></p></div>
+<dialog id="editor" aria-labelledby="dialogTitle"><form id="form" autocomplete="off"><div class="dialog-head"><h2 id="dialogTitle"></h2><button type="button" id="closeDialog" aria-label="닫기">닫기</button></div>
+<div id="fields"></div><p id="formError" role="alert"></p><div class="modal-actions"><button type="submit" class="primary" id="submitDialog">확인</button></div></form></dialog>
+</body></html>

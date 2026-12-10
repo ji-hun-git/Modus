@@ -1,0 +1,25 @@
+# 모두스 8046 한국판
+
+검진 결과지를 기기의 암호화된 공간에 보관하고, 문서에 적힌 소견과 다음 계획을 검사 건별로 다시 읽는 로컬 앱이다. 대장검진 카드는 분변잠혈검사, 내시경, 조직검사 순서로 원문을 보여준다. 외부 병리 결과의 선행 검사가 모호하면 두 PDF를 직접 대조해 연결하거나 보류한다.
+
+## 실행
+
+저장소 루트에서 Python 3.12와 Node.js 22를 사용해 아래 명령을 실행한다.
+
+```sh
+npm --prefix frontend ci
+npm --prefix frontend run build:korea
+python -m korea.serve --built --offline --port 8046
+```
+
+[8046 한국판](http://127.0.0.1:8046/demo.html)을 열고 **내 공간 만들기 → 자료 보관**에서 시작한다. 기록된 후속 계획을 **내 행동에 저장**하면 다음에 공간을 열었을 때 **오늘**에서 확인할 수 있다. 기본 흐름은 오프라인으로 작동한다. 건강정보 고속도로 수신은 공개 규격에 맞춘 합성 응답을 사용한다. [연동 범위와 시험 준비](MYHEALTHWAY.md)
+
+## 확인한 흐름
+
+390px Edge 터치 환경에서 새 합성 PDF 네 장을 입력하고, 같은 날 내시경 두 건 중 하나에 외부 결과를 연결했다. 브라우저를 닫고 다시 열어 해당 검진과 다음 행동을 확인했다. [모바일 화면](runs/screening-card/mobile.jpg) · [연결 보류 화면](runs/screening-card/mobile-review.jpg) · [실행 기록](runs/screening-card/receipt.json)
+
+```sh
+node --test korea/colorectal-case.test.cjs korea/myhealthway.test.cjs
+```
+
+브라우저 검증은 Edge와 Playwright를 사용할 수 있는 환경에서 8046 서버를 실행한 뒤 `node korea/check_screening_card.cjs`로 재현한다. 테스트는 독립된 합성 공간을 생성한다. 선택 기능인 로컬 모델·스캔 OCR에는 별도 모델 서버 또는 언어 데이터가 필요하다. PDF 표시 라이브러리의 출처와 라이선스는 [PDF.js 배포 기록](vendor/pdfjs/SOURCE.txt)에 있다.

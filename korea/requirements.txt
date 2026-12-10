@@ -1,0 +1,4 @@
+deepagents==0.7.44
+langchain-ollama==1.2.0
+pillow==13.0.0
+tesserocr==2.13.0

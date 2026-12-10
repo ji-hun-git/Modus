@@ -1,0 +1,66 @@
+{
+  "at": "2026-12-06T04:47:01.160868+00:00",
+  "synthetic": true,
+  "fhir": "4.0.1",
+  "guide": "kr.mohw.myhealthway#1.0.1",
+  "guideSha256": "eacfe689209c572cbde36efbdafb3f703500a79fa0c5e3474599a43bce87088a",
+  "validator": "FHIR Validation tool Version 7.0.9 (Git# 9fbe4d18dbb8). Built 2026-12-03T04:12:55.30Z (3 days old)",
+  "terminology": "https://tx.fhir.org/r4",
+  "files": {
+    "Observation.json": {
+      "sha256": "951b8e7ad3e790716f70950e65971ea9c1ca30a1c5bd127fa79088e3286ee8ed",
+      "schemaErrors": 0,
+      "counts": {
+        "warning": 2
+      },
+      "issues": [
+        {
+          "severity": "warning",
+          "message": "A definition for CodeSystem 'http://www.hl7korea.or.kr/CodeSystem/hira-edi-procedure' could not be found, so the code cannot be validated"
+        },
+        {
+          "severity": "warning",
+          "message": "Resolved system http://www.hl7korea.or.kr/CodeSystem/hira-edi-procedure (v1.0.2), but the definition doesn't include any codes, so the code has not been validated"
+        }
+      ]
+    },
+    "Procedure.json": {
+      "sha256": "c6a9decb6a3b3ef9c1ded5207ff3e7d6818bf93da1783f52e7251a8fdfdad9a0",
+      "schemaErrors": 0,
+      "counts": {
+        "warning": 2
+      },
+      "issues": [
+        {
+          "severity": "warning",
+          "message": "A definition for CodeSystem 'http://www.hl7korea.or.kr/CodeSystem/hira-edi-procedure' could not be found, so the code cannot be validated"
+        },
+        {
+          "severity": "warning",
+          "message": "Resolved system http://www.hl7korea.or.kr/CodeSystem/hira-edi-procedure (v1.0.2), but the definition doesn't include any codes, so the code has not been validated"
+        }
+      ]
+    },
+    "DiagnosticReport.json": {
+      "sha256": "99dea1a74c93a28865e31aa40ec2efcc4b9ee2b4909e81c3fa9987a8849c85f1",
+      "schemaErrors": 0,
+      "counts": {
+        "warning": 3
+      },
+      "issues": [
+        {
+          "severity": "warning",
+          "message": "A definition for CodeSystem 'http://www.hl7korea.or.kr/CodeSystem/hira-edi-procedure' could not be found, so the code cannot be validated"
+        },
+        {
+          "severity": "warning",
+          "message": "None of the codings provided are in the value set 'Diagnostic Service Section Codes' (http://hl7.org/fhir/ValueSet/diagnostic-service-sections|4.0.1), and a coding SHALL come from this value set unless it has no suitable code (note that the validator cannot judge what is suitable) (codes = http://snomed.info/sct#371528001)"
+        },
+        {
+          "severity": "warning",
+          "message": "Resolved system http://www.hl7korea.or.kr/CodeSystem/hira-edi-procedure (v1.0.2), but the definition doesn't include any codes, so the code has not been validated"
+        }
+      ]
+    }
+  }
+}
