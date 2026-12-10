@@ -30,7 +30,7 @@ HISTORY = ["fhir/history_bundle.json", "nhis_checkup_2024.csv", "dtc_dna_2022.tx
            "rules/cancer_screening_criteria.txt"]
 PREP = "fhir:DocumentReference/prep-1110"
 RX_ASA = "fhir:MedicationRequest/rx-0901"
-ASPIRIN_LINE = "3. 아스피린 등 항혈소판제나 항응고제를 복용 중이면 검사 전에 미리 의료진과 상의하십시오."
+ASPIRIN_LINE = "4. 아스피린 등 항혈소판제나 항응고제를 복용 중이면 검사 전에 의료진과 상의하시고, 임의로 중단하지 마십시오."
 CITES = [{"source_id": PREP, "quote": ASPIRIN_LINE}, {"source_id": RX_ASA, "quote": "주성분: 아스피린"}]
 DRAFT = "[합성 데모] 대장내시경 안내문이 내 처방 기록의 '주성분: 아스피린'을 언급합니다. 질문 초안은 앱에 있습니다."
 EXPECTED_OFFERED = {"read_event", "read_source", "query_tree", "previous_state", "screening_status",
@@ -481,7 +481,10 @@ def test_allergy_match_on_a_pair_no_rule_matched_is_held_as_unsupported(tmp_path
 
 def test_a_partial_quote_of_the_rule_matched_line_is_backed_and_carded(tmp_path, profile):
     # Seen live (gpt-6.2-sol, e04): the model cited part of the matched line; the rule still links that line.
-    part = [{"source_id": PREP, "quote": "아스피린 등 항혈소판제나 항응고제"}, CITES[1]]
+    # The card quotes the whole line, so the partial quote must cover its "마십시오" tail (the verifier only
+    # exempts model-cited spans from the banned-wording check).
+    part = [{"source_id": PREP, "quote": "아스피린 등 항혈소판제나 항응고제를 복용 중이면 검사 전에 의료진과 상의하시고, 임의로 중단하지 마십시오."},
+            CITES[1]]
     pipe, runner, outbox, events = deep_pipeline(tmp_path, profile, ai(submit(citations=part)), ai(text="끝"))
     [d] = pipe.process(events["e04"])
     assert (d.decision, d.reason_code, d.verified) == ("act", "document_mentions_medication", True)

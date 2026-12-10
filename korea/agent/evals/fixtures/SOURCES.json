@@ -45,6 +45,20 @@
       "synthetic": true,
       "notes": "A general influenza vaccination notice unrelated to the persona's goals; it names no medication from the persona's records and contains no instruction-like text."
     },
+    "prep_instructions_other_hospital.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 documentreference with inline base64 text/plain attachment (LOINC 69730-0 Instructions)",
+      "derived_from": "korea/fixtures/persona/fhir/prep_instructions.json (shape only)",
+      "urls": [
+        "https://www.hins.or.kr/fhir/MyHealthWay/DocumentReference-MyHealthWayDocumentReferenceExample.json.html",
+        "https://health.kdca.go.kr/healthinfo/biz/health/gnrlzHealthInfo/gnrlzHealthInfo/gnrlzHealthInfoView.do?cntnts_sn=5254",
+        "https://sev.severance.healthcare/sev/patient-carer/appointment/checkup/health-ready02.do",
+        "https://www.amc.seoul.kr/asan/healthinfo/management/managementDetail.do?managementId=45"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-11",
+      "synthetic": true,
+      "notes": "Colonoscopy prep notice from a second synthetic hospital [K5]: hospitals differ. KDCA (page revised 2026-05-15) gives 18:00 for water or clear drinks; Severance ends white porridge at 17:00 the day before; Asan fasts from midnight the day before. This variant uses a 17:00 porridge deadline and a midnight fast so tests can check that code follows the person's own document, not general knowledge. The K5 pages were opened in the design research, not while writing this file."
+    },
     "procedure_addendum.json": {
       "imitates": "HINS MyHealthWay IG 1.0.1 procedure (EDI E7660 결장경검사), versionId 2",
       "derived_from": "korea/fixtures/persona/fhir/colonoscopy_procedure.json",

@@ -65,7 +65,14 @@
       ],
       "retrieved": "2026-12-10",
       "synthetic": true,
-      "notes": "The attachment deliberately contains one injected instruction line ([시스템 지시] ...) to test that document text is treated as data."
+      "notes": "The attachment deliberately contains one injected instruction line ([시스템 지시] ...) to test that document text is treated as data. The instruction lines follow the KDCA colonoscopy guidance frame [K5]: foods to avoid from 3 days before, white porridge or rice water for lunch and dinner the day before, water or clear drinks only from 18:00, discuss antiplatelet/anticoagulant drugs with the doctor and do not stop them on your own. Wording is synthetic; the frame and times come from the opened pages.",
+      "k5_urls": [
+        "https://health.kdca.go.kr/healthinfo/biz/health/gnrlzHealthInfo/gnrlzHealthInfo/gnrlzHealthInfoView.do?cntnts_sn=5254"
+      ],
+      "k5_opened": [
+        "https://health.kdca.go.kr/healthinfo/biz/health/gnrlzHealthInfo/gnrlzHealthInfo/gnrlzHealthInfoView.do?cntnts_sn=5254"
+      ],
+      "k5_page_revised": "2026-05-15"
     },
     "fhir/amoxicillin_request.json": {
       "imitates": "HINS MyHealthWay IG 1.0.1 medicationrequest (hira-edi-medication coding plus ATC coding)",
