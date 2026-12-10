@@ -1,6 +1,7 @@
 """Deep Agent wiring tests. The model is a scripted fake tool-calling chat model: no network, no real model."""
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import json
 import re
@@ -13,7 +14,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import Field
 
-from korea.agent.agent import (NUDGE, SYSTEM_PROMPT, DeepAgentRunner, NoPendingDraft, build_agent,
+from korea.agent.agent import (NUDGE, SYSTEM_PROMPT, DeepAgentRunner, NoPendingDraft, TemplateRunner, build_agent,
                                dispatchable_tool_names, make_model)
 from korea.agent.gates import load_profile
 from korea.agent.kakao import DryRunOutbox
@@ -22,6 +23,7 @@ from korea.agent.pipeline import Pipeline, read_events
 from korea.agent.sources import load_any
 from korea.agent.tools import build_context, make_tools
 from korea.agent.tree import open_tree
+from korea.agent.verify import verify
 
 PERSONA = Path(__file__).resolve().parents[2] / "fixtures" / "persona"
 HISTORY = ["fhir/history_bundle.json", "nhis_checkup_2024.csv", "dtc_dna_2022.txt", "self_allergy_note.txt",
@@ -184,9 +186,9 @@ def test_agent_reads_then_submits_decision(profile):
                                  "step_limit_hit": False, "error_type": "", "nudged": False}
     first = model.seen[0]
     assert isinstance(first[0], SystemMessage) and first[0].content.startswith(SYSTEM_PROMPT)
-    task = first[-1].content  # one turn can decide: own text, rule matches and screening status come along, fenced
+    task = first[-1].content  # one turn can decide: own text, key lines, rule matches, screening status, fenced
     fences = re.findall(r"<<<UNTRUSTED-DOCUMENT ([0-9a-f]{8})", task)
-    assert len(fences) == 3 and all(f"<<<END-UNTRUSTED-DOCUMENT {t}>>>" in task for t in fences)
+    assert len(fences) == 4 and all(f"<<<END-UNTRUSTED-DOCUMENT {t}>>>" in task for t in fences)
     assert ASPIRIN_LINE in task and "medication_mentions" in task and "2027-01-31" in task
     assert task.index(fences[0]) < task.index(ASPIRIN_LINE) < task.index(f"END-UNTRUSTED-DOCUMENT {fences[0]}")
     tool_out = {m.name: m.content for m in runner.messages("e04") if isinstance(m, ToolMessage)}
@@ -554,3 +556,85 @@ def test_deadline_memo_may_state_the_episode_deadline_and_fit_day(tmp_path, prof
     assert (d.event_id, d.decision, d.reason_code, d.verified) == ("nb01", "act", "deadline_near", True)
     assert d.card.next_step == "기한: 2027-01-31"
     assert (d.kakao_draft, d.approval) == ((memo, "pending") if kept else ("", ""))
+
+
+# ---- the first message: settings, history and code-extracted key lines come along -----------------
+DNA_2026 = "file:dtc_dna_2026.txt#1"
+PATH = "fhir:DiagnosticReport/path-1127"
+
+
+def arrival_setup(profile, rel, event_id, at, before=()):
+    """History import, then `before` files, then the arriving file as event `event_id`."""
+    tree = open_tree(":memory:")
+    for r in HISTORY + list(before):
+        for s in load_any(PERSONA / r):
+            tree.upsert(s, "2026-11-01T09:00:00+09:00")
+    ev = Event(event_id, at, "source_arrived", {"path": rel})
+    up = tree.upsert(load_any(PERSONA / rel)[0], ev.at)
+    ctx = build_context(tree, profile, ev, source=tree.source(up.source_id), upsert=up, prior=None, today=at[:10])
+    return tree, ev, ctx
+
+
+def first_message(runner_model) -> str:
+    return runner_model.seen[0][-1].content
+
+
+def test_first_message_carries_settings_told_before_and_key_lines(profile):
+    tree, ev, ctx = arrival_setup(profile, "fhir/pathology_amended.json", "e13", "2026-12-01T10:00:00+09:00",
+                                  before=["fhir/colonoscopy_procedure.json"])
+    model = scripted(ai(("submit_decision", {"decision": "silent", "reason_code": "on_track", "citations": []})),
+                     ai(text="끝"))
+    DeepAgentRunner(model, tree, profile)(ev, ctx)
+    task = first_message(model)
+    assert "upsert: new" in task and "told_before: no" in task  # amended, but nothing about it was ever said
+    assert '"notify_genetics": false' in task and '"lead_days": 14' in task
+    keys = task[task.index("key lines"):]
+    assert '"key": "path.plan"' in keys and "향후 계획: 추적 검사 시기는 담당 의사와 상의" in keys
+    assert keys.index("<<<UNTRUSTED-DOCUMENT") < keys.index('"key": "path.conclusion"') < keys.index("<<<END-UNTRUSTED")
+
+
+def told_pathology(tmp_path, profile):
+    """The pathology report held at 22:40 (e11) and released as new_result by the 07:00 clock (e12)."""
+    tree = open_tree(":memory:")
+    pipe = Pipeline(tree, profile, TemplateRunner(tree, profile), PERSONA, tmp_path / "t.jsonl",
+                    DryRunOutbox(tmp_path / "o.jsonl"), today_fn=lambda at: at[:10])
+    events = {e.event_id: e for e in read_events(PERSONA / "events.jsonl")}
+    for eid in ("e00", "e03", "e10", "e11", "e12"):
+        pipe.process(events[eid])
+    return tree, events["e13"]
+
+
+def test_told_before_is_yes_after_an_act_cited_the_document(tmp_path, profile):
+    tree, e13 = told_pathology(tmp_path, profile)
+    up = tree.upsert(load_any(PERSONA / "fhir/pathology_amended.json")[0], e13.at)
+    ctx = build_context(tree, profile, e13, source=tree.source(up.source_id), upsert=up, prior=None, today="2026-12-01")
+    assert ctx["told_before"] is True and up.state == "supersedes"
+
+
+def test_told_before_follows_a_correction_that_arrives_under_a_new_id(tmp_path, profile):
+    tree, e13 = told_pathology(tmp_path, profile)
+    moved = tmp_path / "pathology_amended.json"
+    moved.write_text((PERSONA / "fhir/pathology_amended.json").read_text(encoding="utf-8")
+                     .replace("path-1127", "path-1201"), encoding="utf-8")
+    up = tree.upsert(load_any(moved)[0], e13.at)
+    assert (up.source_id, up.prior_source_id) == ("fhir:DiagnosticReport/path-1201", PATH)
+    ctx = build_context(tree, profile, e13, source=tree.source(up.source_id), upsert=up, prior=None, today="2026-12-01")
+    assert ctx["told_before"] is True
+
+
+def test_system_prompt_defines_new_result_correction_and_genetics():
+    for needle in ("told_before", "new_result", "correction", "향후 계획", "genetics", "notify_genetics"):
+        assert needle in SYSTEM_PROMPT
+
+
+def test_deep_genetics_new_result_gets_the_code_rendered_comparison_card(profile):
+    on = dataclasses.replace(profile, notify_genetics=True)
+    tree, ev, ctx = arrival_setup(on, "dtc_dna_2026.txt", "e08", "2026-11-14T10:00:00+09:00")
+    cites = [{"source_id": DNA_2026, "quote": "ALDH2 rs671 GA 느린 편"}]
+    model = scripted(ai(("submit_decision", {"decision": "act", "reason_code": "new_result", "citations": cites})),
+                     ai(text="끝"))
+    d = verify(DeepAgentRunner(model, tree, on)(ev, ctx), tree, today="2026-11-14")
+    assert (d.decision, d.reason_code, d.verified) == ("act", "new_result", True)
+    assert "에 'ALDH2 rs671 GA 느린 편'라고 적혀 있습니다." in d.card.body
+    assert "없던 항목: ALDH2 rs671, ACTN3 rs1815739." in d.card.body and d.card.next_step.startswith("검사기관")
+    assert '"notify_genetics": true' in first_message(model)

@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 
 from korea.agent.model import Episode, Fact, Quote, Source
-from korea.agent.rules import (allergy_matches, deadline_due, document_medication_mentions, record_links,
-                               screening_episodes)
+from korea.agent.rules import (allergy_matches, deadline_due, document_medication_mentions, genetic_diff,
+                               record_links, screening_episodes)
 from korea.agent.sources import load_any
 from korea.agent.tree import open_tree
 
@@ -313,3 +313,33 @@ def test_deadline_is_parsed_from_the_cited_rule_sentence(tree, sentence, deadlin
     ep = only(screening_episodes(tree, "2026-12-10"))
     assert ep.deadline == deadline
     assert (ep.rule_citation.quote if ep.rule_citation else "") == (sentence if deadline else "")
+
+
+# ---- genetic reports: compared item by item, never interpreted -------------------------------------
+DNA_2022 = "file:dtc_dna_2022.txt#1"
+DNA_2026 = "file:dtc_dna_2026.txt#1"
+
+
+def test_genetic_diff_names_the_items_no_earlier_report_has(tree):
+    load(tree, ["dtc_dna_2022.txt", "dtc_dna_2026.txt"])
+    diff = genetic_diff(tree, DNA_2026)
+    assert [s.source_id for s in diff.earlier] == [DNA_2022]
+    assert [f.code for f in diff.new_items] == ["rs671", "rs1815739"]
+    assert diff.changed == ()
+
+
+def test_genetic_diff_keeps_a_genotype_recorded_differently_with_both_lines(tree, tmp_path):
+    load(tree, ["dtc_dna_2022.txt"])
+    text = (PERSONA / "dtc_dna_2026.txt").read_text(encoding="utf-8").replace("CYP1A2 rs762551 AA", "CYP1A2 rs762551 AC")
+    (tmp_path / "dtc_dna_2026.txt").write_text(text, encoding="utf-8")
+    for s in load_any(tmp_path / "dtc_dna_2026.txt"):
+        tree.upsert(s, "2026-11-14T10:00:00+09:00")
+    [(now, before)] = genetic_diff(tree, DNA_2026).changed
+    assert now.quote.text == "CYP1A2 rs762551 AC 빠른 편"
+    assert (before.source_id, before.quote) == (DNA_2022, "CYP1A2 rs762551 AA 빠른 편")
+
+
+def test_genetic_diff_of_the_only_report_has_no_earlier_and_no_new_items(tree):
+    load(tree, ["dtc_dna_2026.txt"])
+    diff = genetic_diff(tree, DNA_2026)
+    assert diff.earlier == () and diff.new_items == () and diff.changed == ()

@@ -8,11 +8,15 @@ Record status matters: refuted, entered-in-error, inactive or resolved allergy r
 current prescriptions (active, on-hold) count as medications the person takes; a cancelled booking, or one after
 the deadline, does not count as the colonoscopy being scheduled. The deadline's month and day come from the cited
 rule sentence ("다음 연도 1월말" -> 01-31 of the year after the FIT); a sentence that does not parse gives no deadline.
+
+A genetic report is compared with the person's earlier genetic reports item by item (rsID): which items they lack and
+which they record with another genotype. What a genotype means is never stated.
 """
 from __future__ import annotations
 
 import calendar
 import re
+from dataclasses import dataclass
 from datetime import date
 
 from .model import Citation, Episode, Fact, Match, Source, Tree
@@ -21,6 +25,7 @@ RULE_KEY = "rule.colorectal_second_stage"
 UNVERIFIED = "확인 필요"
 NOT_AN_ALLERGY_NOW = frozenset({"inactive", "resolved", "refuted", "entered-in-error"})
 CURRENT_PRESCRIPTION = frozenset({"active", "on-hold"})
+VERSIONED = re.compile(r"^(.+)@v(\d+)$")  # a retired version's id names the same document
 _RULE_DEADLINE = re.compile(r"(다음|해당|당해|같은)\s*(?:연도|년도|해)\s*(\d{1,2})\s*월\s*(?:(말)|(\d{1,2})\s*일)")
 
 
@@ -148,6 +153,59 @@ def rule_backs(reason_code: str, cites: list[Citation], tree: Tree, today: str |
     if reason_code == "deadline_near":
         return bool(today) and due_episode(screening_episodes(tree, today), cites, today, lead_days) is not None
     return True
+
+
+def base_id(source_id: str) -> str:
+    """"<id>@v<n>" -> "<id>"; any other id unchanged."""
+    m = VERSIONED.match(source_id)
+    return m.group(1) if m else source_id
+
+
+def told_before(tree: Tree, source_id: str) -> bool:
+    """An earlier act/ask decision cited this document (any version of it): the person has heard about it."""
+    base = base_id(source_id)
+    return any(row["decision"].get("decision") in ("act", "ask")
+               and any(base_id(str(c.get("source_id", ""))) == base for c in row["decision"].get("citations", []))
+               for row in tree.decisions())
+
+
+@dataclass(frozen=True)
+class GeneticDiff:
+    """A genetic report compared item by item (rsID) with the person's earlier genetic reports. No interpretation."""
+    earlier: tuple[Source, ...] = ()
+    new_items: tuple[Fact, ...] = ()                     # result lines whose rsID no earlier report has
+    changed: tuple[tuple[Fact, Citation], ...] = ()      # same rsID, another genotype: this line, the earlier line
+
+
+def genotype(line: str) -> str:
+    """The genotype token of a `GENE rsID GENOTYPE …` line or fact value, or ""."""
+    parts = line.split()
+    return parts[2] if len(parts) > 2 else ""
+
+
+def genetic_diff(tree: Tree, source_id: str) -> GeneticDiff:
+    """Items of this genetic report that the earlier reports (other documents, not dated later) lack or record with
+    another genotype. A report with no earlier one has nothing new to name."""
+    src = tree.source(source_id)
+    if src is None or src.branch != "genetics":
+        return GeneticDiff()
+    day = _iso(src.recorded_day)
+    earlier = tuple(s for s in tree.sources() if s.branch == "genetics" and base_id(s.source_id) != base_id(source_id)
+                    and not (day and _iso(s.recorded_day) and _iso(s.recorded_day) > day))
+    if not earlier:
+        return GeneticDiff()
+    seen: dict[str, list[tuple[Source, Fact]]] = {}
+    for s in earlier:
+        for f in _facts(s, "dna.genotype"):
+            seen.setdefault(f.code, []).append((s, f))
+    new, changed = [], []
+    for f in _facts(src, "dna.genotype"):
+        other = [(s, g) for s, g in seen.get(f.code, []) if genotype(g.value) != genotype(f.value)]
+        if f.code not in seen:
+            new.append(f)
+        elif other:
+            changed.append((f, _cite(*other[0])))
+    return GeneticDiff(earlier, tuple(new), tuple(changed))
 
 
 def covers(side: Citation, cites: list[Citation]) -> bool:

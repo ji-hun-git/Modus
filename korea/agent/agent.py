@@ -11,6 +11,7 @@ presented as a model.
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import re
 from typing import Any
@@ -42,6 +43,7 @@ APPROVAL = {"approve": "approved", "edit": "edited", "reject": "rejected"}
 RECURSION_LIMIT = 40
 MODEL_TIMEOUT_S = 120
 OLLAMA_NUM_PREDICT = 1024
+MAX_KEY_LINES = 20  # code-extracted facts listed in the first message
 NUDGE = ("submit_decision를 호출하세요. Call submit_decision now (decision, reason_code, verbatim citations); "
          "if nothing needs saying, submit silent.")
 _NUMBER = re.compile(r"\d+(?:[.,:]\d+)*")
@@ -69,6 +71,16 @@ you need more, then decide act / silent / hold / ask.
    Call draft_kakao_memo only when the channel is kakao and the decision is act.
 7. reason_code — act/ask: allergy_match | document_mentions_medication | new_result | correction | deadline_near;
    silent: on_track | resolved | irrelevant_branch | already_notified; hold: unverified_output.
+   - new_result: 이 사람이 아직 듣지 못한 결과 문서입니다(첫 메시지의 told_before: no). 상태가 정정본(amended)이어도
+     이전 판본을 들은 적이 없으면 new_result입니다. 결과 줄과, 있으면 '향후 계획' 줄을 인용합니다.
+     A result the person has not heard about (told_before: no), even when its status says amended; cite the result
+     line and the plan line ('향후 계획') when there is one.
+   - correction: 이미 알린 문서의 새 판본입니다(told_before: yes, upsert가 revision 또는 supersedes). 바뀐 줄과
+     previous_state가 준 이전 판본의 줄을 인용합니다. A new version of a document the person was already told about.
+   - genetics 가지(DTC 유전자검사 결과지)는 사람이 notify_genetics를 켰을 때만 당신에게 옵니다. 그때 새 결과지는
+     new_result이며, 결과 줄과 "진단 목적이 아닙니다" 고지 줄을 인용하고 결과를 해석하지 않습니다.
+     A genetics report reaches you only when the person turned notify_genetics on: then it is new_result, citing
+     result lines and the non-diagnostic notice, never interpreting them.
 """
 
 
@@ -206,10 +218,16 @@ def _task(event: Event, ctx: dict) -> str:
     today = str(ctx.get("today", ""))
     parts = [f"새 이벤트 / new event: {event.event_id} ({event.type}) at {event.at}; today: {today}; "
              f"channel: {profile.get('channel')}",
-             f"upsert: {up.state if up else '-'}; prior_source_id: {(up.prior_source_id if up else '') or '-'}"]
+             f"upsert: {up.state if up else '-'}; prior_source_id: {(up.prior_source_id if up else '') or '-'}; "
+             f"이 문서를 이미 알린 적 / told_before: {'yes' if ctx.get('told_before') else 'no'}",
+             "이 사람의 설정 / settings: " + json.dumps(
+                 {k: profile.get(k) for k in ("goals", "notify_genetics", "watch_goals", "lead_days", "quiet_hours")},
+                 ensure_ascii=False)]
     if src is not None:
         parts += [f"이번 기록 원문 / this record's text — source_id: {src.source_id}; branch: {src.branch}; "
-                  f"status: {src.status}; recorded_day: {src.recorded_day}", untrusted_block(src.text)]
+                  f"status: {src.status}; recorded_day: {src.recorded_day}", untrusted_block(src.text),
+                  "코드가 뽑은 핵심 줄 / key lines extracted by code (fact key, verbatim quote):",
+                  untrusted_json([{"key": f.key, "quote": f.quote.text} for f in src.facts[:MAX_KEY_LINES]])]
     else:
         parts.append("이 이벤트에는 새 원문이 없습니다 / this event carries no new source text.")
     parts += ["코드 규칙이 찾은 연결 / rule-derived links (allergy_matches, medication_mentions):",

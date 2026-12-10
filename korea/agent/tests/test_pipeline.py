@@ -1,6 +1,7 @@
 """Pipeline tests: replay the persona timeline through gates, the template runner, the verifier and a dry-run outbox."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import urllib.parse
 from pathlib import Path
@@ -380,3 +381,22 @@ def test_model_error_is_traced_by_type_and_the_run_continues(tmp_path, profile):
     assert line["agent_error"] == "ConnectionError" and line["agent_stop"]["error_type"] == "ConnectionError"
     assert "scripted model failure" not in (tmp_path / "trace.jsonl").read_text(encoding="utf-8")
     assert pipe.process(BY_ID["e05"]) == []  # nothing pending to approve; the timeline goes on
+
+
+def test_genetics_notify_on_acts_with_new_items_and_notice_and_no_interpretation(tmp_path, profile):
+    on = dataclasses.replace(profile, notify_genetics=True)
+    pipe = make_pipe(tmp_path, on, lambda tree: TemplateRunner(tree, on))
+    pipe.process(BY_ID["e00"])  # the 2022 report arrives with the history import
+    [d] = pipe.process(BY_ID["e08"])
+    assert (d.decision, d.reason_code, d.verified) == ("act", "new_result", True)
+    assert [c.quote for c in d.citations] == ["ALDH2 rs671 GA 느린 편", "ACTN3 rs1815739 CT 보통",
+                                              "※ 본 결과는 질병의 진단 목적이 아닙니다."]
+    assert "이전 결과지(검사일 2022-03-15)에 없던 항목: ALDH2 rs671, ACTN3 rs1815739." in d.card.body
+    assert d.card.next_step.startswith("검사기관에 물을 질문 초안:") and "담당 의사" not in d.card.next_step
+
+
+def test_genetics_preference_off_stays_silent_in_the_gate(tmp_path, profile):
+    pipe = make_pipe(tmp_path, profile, lambda tree: TemplateRunner(tree, profile))
+    pipe.process(BY_ID["e00"])
+    [d] = pipe.process(BY_ID["e08"])
+    assert (d.decision, d.reason_code, d.gate) == ("silent", "preference_off", "preference")

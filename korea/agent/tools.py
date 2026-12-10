@@ -121,6 +121,7 @@ def build_context(tree: Tree, profile: Profile, event: Event, *, source: Source 
             "allergy_matches": rules.allergy_matches(tree, sid) if sid else [],
             "medication_mentions": rules.document_medication_mentions(tree, sid) if sid else [],
             "episodes": rules.screening_episodes(tree, today), "profile": profile_summary(profile),
+            "told_before": any(rules.told_before(tree, i) for i in {sid, upsert.prior_source_id if upsert else ""} if i),
             "tool_calls": []}
 
 

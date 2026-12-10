@@ -1,20 +1,18 @@
 """Card prose rendered by code, shared by both runners, plus the model-free template baseline.
 
 A card is built from a reason code, citations that are verbatim in the tree, and code-computed context (rule matches,
-screening episodes). No model writes card text: the Deep Agent submits only decision, reason_code and citations
-(korea/agent/tools.py), and TemplateRunner picks the same three fields by rule. Quotes appear attributed to their
+screening episodes, a genetic report's item comparison). No model writes card text: the Deep Agent submits only
+decision, reason_code and citations (korea/agent/tools.py), and TemplateRunner picks the same three fields by rule. Quotes appear attributed to their
 document ("…에 '…'라고 적혀 있습니다"); next steps are question drafts or a deadline, never advice.
 """
 from __future__ import annotations
 
 import dataclasses
-import re
 
 from . import kakao
 from .model import Card, Citation, Decision, Episode, Event, Match, Profile, Source, Tree
-from .rules import covers, deadline_due, due_episode
+from .rules import VERSIONED, covers, deadline_due, due_episode, genetic_diff, genotype, told_before
 
-VERSIONED = re.compile(r"^(.+)@v(\d+)$")
 EPISODE_LINK = " 이 문서는 분변잠혈검사에서 이어진 대장검진 기록 묶음에 연결되었습니다."
 NO_SCOPE_YET = " 기록에는 아직 대장내시경 예약이나 결과가 없습니다."
 TITLE = {"document_mentions_medication": "문서가 복용 중인 약을 언급합니다",
@@ -30,13 +28,9 @@ QUESTION = {
     "correction": "담당 의사에게 물을 질문 초안: 정정본에서 바뀐 부분이 이전에 받은 안내와 어떻게 달라지는지 설명해 주실 수 있을까요?",
     "new_result_plan": "담당 의사에게 물을 질문 초안: 보고서에 적힌 결과와 '향후 계획'을 언제 어떻게 상의하면 될까요?",
     "new_result": "담당 의사에게 물을 질문 초안: 이 보고서의 결과를 언제 설명 들을 수 있을까요?",
+    "new_result_genetics": "검사기관에 물을 질문 초안: 이번 결과지의 항목과 결과 구분이 어떤 기준으로 정해졌는지 설명해 주실 수 "
+                           "있을까요?",
 }
-
-
-def base_id(source_id: str) -> str:
-    """"<id>@v<n>" -> "<id>"; any other id unchanged."""
-    m = VERSIONED.match(source_id)
-    return m.group(1) if m else source_id
 
 
 def is_versioned(source_id: str) -> bool:
@@ -130,9 +124,27 @@ class CardRenderer:
         body = " ".join([self.said(c, "같은 문서" if i else "") for i, c in enumerate(own)] + [self.said(c) for c in rest])
         if any(subject.source_id in ep.source_ids for ep in ctx.get("episodes", [])):
             body += EPISODE_LINK
+        if subject.branch == "genetics":  # items compared with earlier reports; the results themselves are not read
+            return Card(f"새 결과 문서: {subject.title}", body + self._genetic_note(subject),
+                        QUESTION["new_result_genetics"]), []
         plans = {f.quote.text for f in subject.facts if f.key == "path.plan"}
         step = QUESTION["new_result_plan"] if any(c.quote in plans for c in own) else QUESTION["new_result"]
         return Card(f"새 결과 문서: {subject.title}", body, step), []
+
+    def _genetic_note(self, subject: Source) -> str:
+        """Which items the earlier reports lack, and which they record with another genotype (code-computed)."""
+        diff = genetic_diff(self.tree, subject.source_id)
+        if not diff.earlier:
+            return ""
+        days = ", ".join(dict.fromkeys(s.recorded_day for s in diff.earlier if s.recorded_day))
+        where = f"이전 결과지(검사일 {days})" if days else "이전 결과지"
+        note = ""
+        if diff.new_items:
+            note += f" {where}에 없던 항목: {', '.join(_item(f.value) for f in diff.new_items)}."
+        if diff.changed:
+            note += f" {where}와 유전형이 다르게 적힌 항목: " + ", ".join(
+                f"{_item(f.value)} (이전 {genotype(old.quote)}, 이번 {genotype(f.value)})" for f, old in diff.changed) + "."
+        return note
 
     def _deadline(self, cites: list[Citation], ctx: dict) -> tuple[Card, list[str]] | None:
         ep = _due(cites, ctx)
@@ -156,6 +168,11 @@ def _facts(source: Source | None, key: str) -> list:
     return [f for f in source.facts if f.key == key] if source is not None else []
 
 
+def _item(value: str) -> str:
+    """"ALDH2 rs671 GA" -> "ALDH2 rs671": the item a genotype line reports, without its result."""
+    return " ".join(value.split()[:2])
+
+
 def _unique(cites: list[Citation]) -> list[Citation]:
     return list(dict.fromkeys(c for c in cites if c is not None))
 
@@ -169,13 +186,6 @@ class TemplateRunner:
         self.tree, self.profile = tree, profile
         self.cards = CardRenderer(tree)
 
-    def _told(self, source_id: str) -> bool:
-        """An earlier act/ask decision cited this document (any version of it)."""
-        base = base_id(source_id)
-        return any(row["decision"].get("decision") in ("act", "ask")
-                   and any(base_id(str(c.get("source_id", ""))) == base for c in row["decision"].get("citations", []))
-                   for row in self.tree.decisions())
-
     def _pick(self, event: Event, ctx: dict) -> tuple[str, list[Citation]] | None:
         src, up = ctx.get("source"), ctx.get("upsert")
         if ctx.get("allergy_matches"):
@@ -183,11 +193,13 @@ class TemplateRunner:
         if ctx.get("medication_mentions"):
             return "document_mentions_medication", [c for m in ctx["medication_mentions"] for c in (m.left, m.right)]
         if src is not None and up is not None:
-            if up.state == "supersedes" or (up.state == "revision" and self._told(up.prior_source_id)):
+            if up.state == "supersedes" or (up.state == "revision" and told_before(self.tree, up.prior_source_id)):
                 return "correction", self._correction(src, ctx.get("prior"))
             if up.state in ("new", "revision") and _facts(src, "path.conclusion"):
                 return "new_result", [Citation(src.source_id, f.quote.text)
                                       for f in _facts(src, "path.conclusion") + _facts(src, "path.plan")]
+            if up.state in ("new", "revision") and src.branch == "genetics":
+                return "new_result", self._genetic(src)
         if event.type == "clock":
             due = [ep for ep in ctx.get("episodes", []) if ep.stage != "closed" and ep.rule_citation
                    and deadline_due(ep, ctx.get("today", ""), self.profile.lead_days)]
@@ -197,6 +209,14 @@ class TemplateRunner:
                 cites = [Citation(fit.source_id, positive[0].quote.text)] if fit is not None and positive else []
                 return "deadline_near", cites + [due[0].rule_citation]
         return None
+
+    def _genetic(self, src: Source) -> list[Citation]:
+        """The result lines earlier reports lack or record differently (every result line when nothing differs or there
+        is no earlier report), then the report's own non-diagnostic notice."""
+        diff = genetic_diff(self.tree, src.source_id)
+        differs = set(diff.new_items) | {f for f, _ in diff.changed}
+        lines = [f for f in _facts(src, "dna.genotype") if f in differs] or _facts(src, "dna.genotype")
+        return [Citation(src.source_id, f.quote.text) for f in lines + _facts(src, "dna.notice")]
 
     @staticmethod
     def _correction(src: Source, prior: Source | None) -> list[Citation]:
