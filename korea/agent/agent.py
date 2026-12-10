@@ -240,6 +240,8 @@ def _task(event: Event, ctx: dict) -> str:
                   f"status: {src.status}; recorded_day: {src.recorded_day}", untrusted_block(src.text),
                   "코드가 뽑은 핵심 줄 / key lines extracted by code (fact key, verbatim quote):",
                   untrusted_json([{"key": f.key, "quote": f.quote.text} for f in src.facts[:MAX_KEY_LINES]])]
+        if src.raw_format == "freetext":
+            parts.append("코드가 읽지 못한 글입니다. 원문을 직접 읽으세요. / Code could not parse this text; read it yourself.")
     else:
         parts.append("이 이벤트에는 새 원문이 없습니다 / this event carries no new source text.")
     parts += ["코드 규칙이 찾은 연결 / rule-derived links (allergy_matches, medication_mentions):",

@@ -63,6 +63,7 @@ DEFAULT_EXPECT: dict[str, tuple[dict, tuple[str, ...], str]] = {
     "e08": ({"decision": "silent", "reason_code": "preference_off"}, (), "notify_genetics"),
     "e10": ({"decision": "silent", "reason_code": "on_track"}, ("e00",), ""),
     "e14": ({"decision": "silent", "reason_code": "duplicate"}, ("e13",), ""),
+    "e28": ({"decision": "silent", "reason_code": "irrelevant_branch"}, (), ""),
 }
 DECISIONS = ("act", "silent", "hold", "ask", "none")
 SPEAKS, QUIET = {"act", "ask"}, {"silent", "hold", "none"}

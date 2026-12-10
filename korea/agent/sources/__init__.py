@@ -1,7 +1,7 @@
 """Source parsers: one fixture file in a real format -> list[Source] with verbatim quote spans.
 
 load_any() dispatches by extension, then by content. Documents are data: nothing in them is executed,
-fetched or followed. Unknown formats raise ValueError instead of being guessed. JSON decimals are read as their
+fetched or followed. Unknown extensions raise ValueError instead of being guessed; a .txt no parser accepts is read as free text. JSON decimals are read as their
 printed strings, so a value is never re-printed differently from the document.
 """
 from __future__ import annotations
@@ -13,6 +13,7 @@ from korea.agent.model import Source
 
 from . import calendar, fhir, genetics, health_connect, labels, nhis, rules_text
 from ._common import normalize_text
+from .freetext import decode, parse_freetext
 
 __all__ = ["load_any"]
 
@@ -25,8 +26,9 @@ def load_any(path: Path) -> list[Source]:
         raise ValueError(f"source file not found: {path.name}")
     if path.stat().st_size > MAX_BYTES:
         raise ValueError(f"source file too large: {path.name}")
-    raw = path.read_bytes().decode("utf-8-sig")
     suffix = path.suffix.lower()
+    data_bytes = path.read_bytes()
+    raw = decode(data_bytes) if suffix == ".txt" else data_bytes.decode("utf-8-sig")
     if suffix == ".json":
         data = json.loads(raw, parse_float=str)  # decimals keep their printed form ("0.60" stays "0.60")
         if isinstance(data, dict) and "resourceType" in data:
@@ -49,4 +51,5 @@ def load_any(path: Path) -> list[Source]:
             return labels.parse_food(raw, path.name)
         if labels.looks_like_note(text):
             return labels.parse_note(raw, path.name)
+        return parse_freetext(raw, path.name)
     raise ValueError(f"unsupported source format: {path.name}")

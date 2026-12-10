@@ -17,7 +17,7 @@
       "notes": "No external format; keys are exactly the Profile dataclass fields (lists become tuples)."
     },
     "events.jsonl": {
-      "imitates": "JSON Lines replay timeline; rows e00-e14 of the design event table",
+      "imitates": "JSON Lines replay timeline; rows e00-e14 of the design event table, plus e27-e28 (free-text arrivals) in time order",
       "urls": ["https://jsonlines.org/"],
       "opened": [],
       "retrieved": "2026-12-10",
@@ -173,6 +173,46 @@
       "retrieved": "2026-12-10",
       "synthetic": true,
       "notes": "No external format: a free-text personal note."
+    },
+    "alimtalk_prep_1118.txt": {
+      "imitates": "업체 예시 틀, BIZGO 2025-10-21: KakaoTalk 알림톡 informational pre-procedure notice (fixed template, only #{변수} values change)",
+      "urls": [
+        "https://kakaobusiness.gitbook.io/main/ad/infotalk/audit",
+        "https://blog.bizgo.io/howto/hospital-alimtalk-crm-strategy/"
+      ],
+      "opened": [
+        "https://kakaobusiness.gitbook.io/main/ad/infotalk/audit",
+        "https://blog.bizgo.io/howto/hospital-alimtalk-crm-strategy/"
+      ],
+      "retrieved": "2026-12-11",
+      "synthetic": true,
+      "notes": "K8. No official hospital wording exists; the template follows a vendor blog example (업체 예시 틀, BIZGO 2025-10-21). Hospital name is spaced '합성 달빛소화기내과' unlike the calendar's '합성달빛소화기내과'. Phone number 000-0000-0000 is a placeholder."
+    },
+    "visit_record_copy_1120.txt": {
+      "imitates": "Outpatient record copy issued as 의무기록 사본 under 의료법 제21조: header with 발행기관, 진료일, 관련 검사번호, 소견, 후속 계획",
+      "urls": [
+        "https://www.law.go.kr/법령/의료법/제21조"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-11",
+      "synthetic": true,
+      "notes": "K7. No external layout is copied; the header fields follow the repository's earlier 합성-검진후연락 note. Date printed as 2026.11.20(금) with weekday."
+    },
+    "pathology_scan_ocr.txt": {
+      "imitates": "Printed pathology report photographed or scanned and read by OCR (별지 제19호 검체검사 결과지 style), with spacing noise and '검진번호: 미발급'",
+      "urls": [],
+      "opened": [],
+      "retrieved": "2026-12-11",
+      "synthetic": true,
+      "notes": "K7. OCR 형식으로 손으로 쓴 글: 로컬 OCR이 이 기기에 설치되지 않음. Text is a hand-noised copy of the printed text of fhir/pathology_report.json."
+    },
+    "gym_notice.txt": {
+      "imitates": "A fitness-club notice unrelated to health records",
+      "urls": [],
+      "opened": [],
+      "retrieved": "2026-12-11",
+      "synthetic": true,
+      "notes": "No external format: a free-text notice. Placeholder business name starts with 합성."
     },
     "calendar.ics": {
       "imitates": "iCalendar (RFC 5545) VCALENDAR with VTIMEZONE Asia/Seoul and one VEVENT; long lines folded at 75 octets",

@@ -11,5 +11,7 @@
 {"event_id": "e10", "at": "2026-11-20T15:00:00+09:00", "type": "source_arrived", "payload": {"path": "fhir/colonoscopy_procedure.json"}}
 {"event_id": "e11", "at": "2026-11-27T22:40:00+09:00", "type": "source_arrived", "payload": {"path": "fhir/pathology_report.json"}}
 {"event_id": "e12", "at": "2026-11-28T07:00:00+09:00", "type": "clock", "payload": {}}
+{"event_id": "e27", "at": "2026-11-29T11:00:00+09:00", "type": "source_arrived", "payload": {"path": "pathology_scan_ocr.txt"}}
+{"event_id": "e28", "at": "2026-11-30T09:00:00+09:00", "type": "source_arrived", "payload": {"path": "gym_notice.txt"}}
 {"event_id": "e13", "at": "2026-12-01T10:00:00+09:00", "type": "source_arrived", "payload": {"path": "fhir/pathology_amended.json"}}
 {"event_id": "e14", "at": "2026-12-01T10:05:00+09:00", "type": "source_arrived", "payload": {"path": "fhir/pathology_amended_repeat.json"}}

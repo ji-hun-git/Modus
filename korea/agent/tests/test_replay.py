@@ -28,7 +28,7 @@ def test_template_replay_writes_all_outputs(tmp_path):
     for name in ("trace.jsonl", "decisions.json", "tree.json", "outbox.jsonl", "run.json"):
         assert (out / name).exists(), name
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
-    assert run["counts"] == {"act": 5, "silent": 8, "hold": 1}
+    assert run["counts"] == {"act": 5, "silent": 10, "hold": 1}
     assert run["approval_resolutions"] == {"approved": 1, "edited": 0, "rejected": 1, "send_unknown": 0}
     assert run["model"] == ""
     assert run["runner"] == "template" and run["events"] == "events.jsonl" and run["langsmith"] is False

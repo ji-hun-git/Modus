@@ -608,6 +608,34 @@ def test_first_message_carries_settings_told_before_and_key_lines(profile):
     assert keys.index("<<<UNTRUSTED-DOCUMENT") < keys.index('"key": "path.conclusion"') < keys.index("<<<END-UNTRUSTED")
 
 
+def test_first_message_tells_the_agent_to_read_freetext_itself(profile):
+    tree, ev, ctx = arrival_setup(profile, "gym_notice.txt", "e28", "2026-11-30T09:00:00+09:00")
+    model = scripted(ai(("submit_decision", {"decision": "silent", "reason_code": "irrelevant_branch",
+                                              "citations": []})), ai(text="끝"))
+    DeepAgentRunner(model, tree, profile)(ev, ctx)
+    task = first_message(model)
+    assert "코드가 읽지 못한 글입니다. 원문을 직접 읽으세요. / Code could not parse this text; read it yourself." in task
+    tree2, ev2, ctx2 = arrival_setup(profile, "fhir/pathology_amended.json", "e13", "2026-12-01T10:00:00+09:00")
+    model2 = scripted(ai(("submit_decision", {"decision": "silent", "reason_code": "on_track", "citations": []})),
+                      ai(text="끝"))
+    DeepAgentRunner(model2, tree2, profile)(ev2, ctx2)
+    assert "코드가 읽지 못한 글입니다" not in first_message(model2)
+
+
+def test_template_stays_silent_on_freetext(tmp_path):
+    from korea.agent.tests.helpers import persona_pipeline, run_events
+    out = run_events(persona_pipeline(tmp_path), ["e00", "e28"])
+    assert [(d.decision, d.reason_code) for d in out["e28"]] == [("silent", "irrelevant_branch")]
+
+
+def test_undecodable_text_is_a_load_error_hold(tmp_path):
+    from korea.agent.tests.helpers import persona_pipeline, run_more
+    pipe = persona_pipeline(tmp_path)
+    (pipe.persona_dir / "undecodable.txt").write_bytes(b"\xff\xfe\x00\xd8")
+    ev = Event("x1", "2026-11-30T10:00:00+09:00", "source_arrived", {"path": "undecodable.txt"})
+    assert [(d.decision, d.reason_code) for d in run_more(pipe, [ev])] == [("hold", "load_error")]
+
+
 def told_pathology(tmp_path, profile):
     """The pathology report held at 22:40 (e11) and released as new_result by the 07:00 clock (e12)."""
     tree = open_tree(":memory:")

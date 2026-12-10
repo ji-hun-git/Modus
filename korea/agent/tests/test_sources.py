@@ -40,7 +40,7 @@ def test_every_quote_is_verbatim(path):
     for source in sources:
         assert "합성" in source.text, source.source_id
         assert "\r" not in source.text
-        assert source.facts, source.source_id
+        assert source.facts or source.raw_format == "freetext", source.source_id
         for fact in source.facts:
             q = fact.quote
             assert 0 <= q.start < q.end <= len(source.text)
@@ -264,13 +264,61 @@ def test_codes_fall_back_to_printed_names_when_codings_are_absent(tmp_path):
     assert facts(food, "allergy.substance")[0].code == "ALLERGEN:peanut"
 
 
-def test_unknown_format_is_rejected(tmp_path):
-    odd = tmp_path / "notes.txt"
-    odd.write_text("합성 아무 형식도 아닌 글\n", encoding="utf-8")
+def test_unknown_extension_and_missing_file_are_rejected(tmp_path):
+    (tmp_path / "odd.json").write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError):
-        load_any(odd)
+        load_any(tmp_path / "odd.json")
     with pytest.raises(ValueError):
         load_any(tmp_path / "missing.json")
+    (tmp_path / "scan.pdf").write_bytes(b"%PDF-1.4")
+    with pytest.raises(ValueError):
+        load_any(tmp_path / "scan.pdf")
+
+
+@pytest.mark.parametrize("name", ["alimtalk_prep_1118.txt", "visit_record_copy_1120.txt",
+                                  "pathology_scan_ocr.txt", "gym_notice.txt"])
+def test_unparsed_korean_text_becomes_freetext(name):
+    (src,) = load_any(PERSONA / name)
+    assert (src.branch, src.raw_format, src.facts) == ("note", "freetext", ())
+    assert src.source_id == f"file:{name}#1" and src.identity == ("file", "freetext", name)
+
+
+def test_freetext_title_is_first_line_and_fixture_key_lines_are_verbatim():
+    (alim,) = load_any(PERSONA / "alimtalk_prep_1118.txt")
+    assert alim.title == "[합성 달빛소화기내과] 검사 전 안내"
+    for line in ("한결님, 11/20(금) 14:00 대장내시경 검사가 예정되어 있습니다.", "준비물: 신분증, 복용 중인 약 목록",
+                 "복용 중인 약이 있다면 반드시 의료진과 상의하세요.", "문의: 000-0000-0000"):
+        assert line in alim.text.split("\n")
+    (visit,) = load_any(PERSONA / "visit_record_copy_1120.txt")
+    for line in ("[합성] 외래 진료기록 사본 (의무기록 사본 발급)", "발행기관: 합성 달빛소화기내과", "진료일: 2026.11.20(금)",
+                 "관련 검사번호: 합성-ENDO-20261120-07",
+                 "후속 계획: 조직검사 결과 설명을 위해 다음 외래 2026.12.04(금) 10:00"):
+        assert line in visit.text.split("\n")
+    (scan,) = load_any(PERSONA / "pathology_scan_ocr.txt")
+    assert "검진번호: 미발급" in scan.text and "관상 선종" in scan.text
+    (gym,) = load_any(PERSONA / "gym_notice.txt")
+    assert "11월 20일(금) 14:00~18:00 GX룸 바닥 공사로 단체 수업을 쉽니다." in gym.text.split("\n")
+
+
+def test_freetext_title_is_cut_at_forty_characters(tmp_path):
+    (tmp_path / "long.txt").write_text("합성 " + "가" * 60 + "\n둘째 줄\n", encoding="utf-8")
+    assert len(load_any(tmp_path / "long.txt")[0].title) == 40
+
+
+def test_freetext_decodes_bom_and_cp949_and_rejects_empty(tmp_path):
+    (tmp_path / "bom.txt").write_bytes("\ufeff합성 메모 한 줄".encode("utf-8"))
+    (tmp_path / "ansi.txt").write_bytes("합성 공지 한 줄".encode("cp949"))
+    (tmp_path / "empty.txt").write_text("  \n", encoding="utf-8")
+    assert load_any(tmp_path / "bom.txt")[0].text.startswith("합성")
+    assert load_any(tmp_path / "ansi.txt")[0].text == "합성 공지 한 줄"
+    with pytest.raises(ValueError):
+        load_any(tmp_path / "empty.txt")
+
+
+def test_undecodable_text_raises_value_error(tmp_path):
+    (tmp_path / "bad.txt").write_bytes(b"\xff\xfe\x00\xd8")
+    with pytest.raises(ValueError):
+        load_any(tmp_path / "bad.txt")
 
 
 def test_json_decimals_keep_their_printed_form(tmp_path):

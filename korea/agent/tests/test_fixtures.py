@@ -33,6 +33,8 @@ TIMELINE = [
     ("e10", "2026-11-20T15:00:00+09:00", "source_arrived"),
     ("e11", "2026-11-27T22:40:00+09:00", "source_arrived"),
     ("e12", "2026-11-28T07:00:00+09:00", "clock"),
+    ("e27", "2026-11-29T11:00:00+09:00", "source_arrived"),
+    ("e28", "2026-11-30T09:00:00+09:00", "source_arrived"),
     ("e13", "2026-12-01T10:00:00+09:00", "source_arrived"),
     ("e14", "2026-12-01T10:05:00+09:00", "source_arrived"),
 ]
@@ -175,7 +177,9 @@ def test_profile_matches_contract():
 
 
 @pytest.mark.parametrize("name", ["dtc_dna_2022.txt", "dtc_dna_2026.txt", "food_label_snack.txt",
-                                  "self_allergy_note.txt", "calendar.ics", "nhis_checkup_2024.csv"])
+                                  "self_allergy_note.txt", "calendar.ics", "nhis_checkup_2024.csv",
+                                  "alimtalk_prep_1118.txt", "visit_record_copy_1120.txt", "pathology_scan_ocr.txt",
+                                  "gym_notice.txt"])
 def test_text_fixtures_are_utf8_without_replacement(name):
     raw = (PERSONA / name).read_bytes()
     assert "�" not in raw.decode("utf-8")
