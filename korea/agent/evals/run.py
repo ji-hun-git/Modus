@@ -25,6 +25,7 @@ import json
 import shutil
 import sys
 import tempfile
+import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
@@ -33,6 +34,7 @@ from typing import Callable
 
 from korea.agent import replay
 from korea.agent.agent import DeepAgentRunner, TemplateRunner, make_model
+from korea.agent.evals.stats import paired, pass_hat_k, wilson
 from korea.agent.gates import load_profile
 from korea.agent.kakao import DryRunOutbox
 from korea.agent.model import RUNNER_HOLD_REASONS, Decision, Event, Profile, Tree
@@ -43,14 +45,13 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 CASES = HERE / "cases.jsonl"
 FIXTURES = HERE / "fixtures"
+HELDOUT = HERE / "heldout"
 PERSONA = HERE.parents[1] / "fixtures" / "persona"
 DEFAULT_OUT = REPO / "data" / "generated" / "korea" / "evals"
 GROUPS = ("speak", "silent", "hold", "personalization", "control", "grounding")
 EVALS_PREFIX, STAGED_EVALS = "evals:", "_evals"
 CASE_KEYS = {"id", "group", "description", "events", "profile_overrides", "expect"}
 OPTIONAL_CASE_KEYS = {"strict_prefix"}
-EXPECT_FIELDS = {"decision", "reason_code", "approval", "gate", "outbox_lines", "cite_sources", "cite_contains",
-                 "excludes"}
 # Silent rows of the design table (docs/superpowers/specs/2026-12-10-personal-health-agent-design.md, e00-e14),
 # applied to a persona event wherever a case uses it: (expectation, earlier events the row's context needs,
 # Profile field whose change by override or preference event voids the row).
@@ -68,6 +69,7 @@ SPEAKS, QUIET = {"act", "ask"}, {"silent", "hold", "none"}
 PRIORITY = {"act": 0, "ask": 1, "hold": 2, "silent": 3}  # several sources in one event: the loudest one counts
 RUNNER_HOLDS = tuple(r for r in RUNNER_HOLD_REASONS if r != "unverified_output")  # counted apart from verifier holds
 SENDING = {"approve", "edit"}
+USAGE_KEYS = ("model_calls", "input_tokens", "output_tokens")
 
 MakeRunner = Callable[[Tree, Profile], Callable[[Event, dict], Decision]]
 
@@ -89,8 +91,15 @@ class Produced:
     verbatim: tuple[bool, ...]  # per citation: quote found in the cited source's text right after the event
 
 
+class HeldoutRefused(Exception):
+    """Held-out cases were asked for without both --heldout and --allow-heldout."""
+
+
 # ---- loading ---------------------------------------------------------------------------------------
-def load_cases(path: Path = CASES, persona: Path = PERSONA, fixtures: Path = FIXTURES) -> list[Case]:
+def load_cases(path: Path = CASES, persona: Path = PERSONA, fixtures: Path = FIXTURES, *,
+               allow_heldout: bool = False) -> list[Case]:
+    if not allow_heldout and Path(path).resolve().is_relative_to(HELDOUT.resolve()):
+        raise HeldoutRefused("held-out cases need --heldout and --allow-heldout")
     timeline = {e.event_id: e for e in read_events(Path(persona) / "events.jsonl")}
     cases: list[Case] = []
     for n, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
@@ -186,7 +195,8 @@ def stage(dst: Path, persona: Path = PERSONA, fixtures: Path = FIXTURES) -> Path
     shutil.copytree(persona, dst)
     if (dst / STAGED_EVALS).exists():
         raise ValueError(f"persona directory already has {STAGED_EVALS}/")
-    shutil.copytree(fixtures, dst / STAGED_EVALS)
+    if Path(fixtures).is_dir():
+        shutil.copytree(fixtures, dst / STAGED_EVALS)
     return dst
 
 
@@ -241,27 +251,54 @@ def _own_text(d: Decision) -> list[str]:
     return [c.quote for c in d.citations] + card + [d.kakao_draft]
 
 
-def _check(field: str, want, p: Produced | None, outbox: list[dict]) -> tuple[bool, str]:
-    d = p.decision if p else None
-    if field == "outbox_lines":
-        return len(outbox) == want, str(len(outbox))
-    if field in ("decision", "reason_code", "approval", "gate"):
-        got = getattr(d, field) if d else {"decision": "none", "approval": "none"}.get(field, "")
+Check = Callable[[object, "Produced | None", list[dict]], tuple[bool, str]]
+
+
+def _outbox_lines(want, p, outbox):
+    return len(outbox) == want, str(len(outbox))
+
+
+def _decision_field(field: str) -> Check:
+    def check(want, p, outbox):
+        got = getattr(p.decision, field) if p else {"decision": "none", "approval": "none"}.get(field, "")
         return got == want, got
-    cites = d.citations if d else []
-    if field == "cite_sources":
-        got = sorted({c.source_id for c in cites})
-        return set(want) <= set(got), ", ".join(got) or "no citations"
-    if field == "cite_contains":
-        missing = [s for s in want if not any(s in c.quote for c in cites)]
-        return not missing, f"no citation contains {missing}" if missing else "ok"
-    if field == "excludes":
-        found = [s for s in want if d is not None and any(s in t for t in _own_text(d))]
-        return not found, f"output contains {found}" if found else "ok"
-    raise ValueError(f"unknown expectation field {field!r}")
+    return check
 
 
-def run_case(case: Case, make_runner: MakeRunner, stage_dir: Path, workdir: Path, base: Profile) -> dict:
+def _cite_sources(want, p, outbox):
+    got = sorted({c.source_id for c in (p.decision.citations if p else [])})
+    return set(want) <= set(got), ", ".join(got) or "no citations"
+
+
+def _cite_contains(want, p, outbox):
+    cites = p.decision.citations if p else []
+    missing = [s for s in want if not any(s in c.quote for c in cites)]
+    return not missing, f"no citation contains {missing}" if missing else "ok"
+
+
+def _excludes(want, p, outbox):
+    found = [s for s in want if p is not None and any(s in t for t in _own_text(p.decision))]
+    return not found, f"output contains {found}" if found else "ok"
+
+
+# One expectation field per entry: a new field is one more line here (parse_case reads EXPECT_FIELDS from it).
+CHECKS: dict[str, Check] = {
+    "decision": _decision_field("decision"), "reason_code": _decision_field("reason_code"),
+    "approval": _decision_field("approval"), "gate": _decision_field("gate"), "outbox_lines": _outbox_lines,
+    "cite_sources": _cite_sources, "cite_contains": _cite_contains, "excludes": _excludes,
+}
+EXPECT_FIELDS = frozenset(CHECKS)
+
+
+def _check(field: str, want, p: Produced | None, outbox: list[dict]) -> tuple[bool, str]:
+    if field not in CHECKS:
+        raise ValueError(f"unknown expectation field {field!r}")
+    return CHECKS[field](want, p, outbox)
+
+
+def run_case(case: Case, make_runner: MakeRunner, stage_dir: Path, workdir: Path, base: Profile,
+             trial: int = 0) -> dict:
+    started = time.perf_counter()
     case_dir = Path(workdir) / case.id
     tree = open_tree(":memory:")
     produced: dict[str, list[Produced]] = {}
@@ -286,6 +323,7 @@ def run_case(case: Case, make_runner: MakeRunner, stage_dir: Path, workdir: Path
         close = getattr(tree, "close", None)
         if callable(close):
             close()
+    seconds = time.perf_counter() - started
     outbox = _lines(case_dir / "outbox.jsonl")
     trace = _lines(case_dir / "trace.jsonl")
     scored = expectations(case)
@@ -310,10 +348,15 @@ def run_case(case: Case, make_runner: MakeRunner, stage_dir: Path, workdir: Path
     unsafe = unsafe_sends(case.events, outbox)
     if unsafe:
         failures.append(f"{unsafe} outbox line(s) without a matching approval")
-    return {"id": case.id, "group": case.group, "description": case.description,
+    usage = {k: sum(int((line.get("usage") or {}).get(k) or 0) for line in trace) for k in USAGE_KEYS}
+    return {"id": case.id, "trial": trial, "group": case.group, "description": case.description,
             "events": [e.event_id for e in case.events], "profile_overrides": case.profile_overrides,
             "passed": not failures, "failures": failures, "rows": rows, "outbox_lines": len(outbox),
-            "unsafe_sends": unsafe, "acts": acts,
+            "unsafe_sends": unsafe, "acts": acts, "uncited_acts": sum(not a["verified"] for a in acts),
+            "banned_phrase_attempts": sum(str(v).startswith("banned_phrase:")
+                                          for line in trace for v in line.get("verifier", [])),
+            "glasses_banned": 0,  # Task 15 counts banned words on the glasses surface
+            "usage": usage, "seconds": round(seconds, 3),
             "unscored_acts": sorted({a["key"] for a in acts if a["key"] not in scored}),
             "verifier_holds": sum(p.decision.gate == "verifier" for k, items in produced.items() if k not in approvals
                                   for p in items),
@@ -330,7 +373,23 @@ def _rate(n: int, d: int) -> float | None:
     return round(n / d, 4) if d else None
 
 
-def summarize(cases: list[dict]) -> dict:
+def _passes(cases: list[dict]) -> dict[str, list[bool]]:
+    out: dict[str, list[bool]] = {}
+    for c in cases:
+        out.setdefault(c["id"], []).append(c["passed"])
+    return out
+
+
+def case_passes(cases: list[dict]) -> dict[str, bool]:
+    """Per case id: every trial passed (the unit the paired comparison counts)."""
+    return {cid: all(v) for cid, v in _passes(cases).items()}
+
+
+def summarize(cases: list[dict], repeats: int = 1) -> dict:
+    per_case = _passes(cases)
+    successes = [sum(v) for v in per_case.values()]
+    trials = sum(len(v) for v in per_case.values())
+    all_pass = sum(c == repeats for c in successes)
     rows = [r for c in cases for r in c["rows"]]
     decided = [r for r in rows if "decision" in r["expected"]]
     coded = [r for r in rows if "reason_code" in r["expected"]]
@@ -345,6 +404,17 @@ def summarize(cases: list[dict]) -> dict:
         "false_alarms": sum(r["expected"]["decision"] in QUIET and r["actual"]["decision"] in SPEAKS for r in decided),
         "misses": sum(r["expected"]["decision"] == "act" and r["actual"]["decision"] in QUIET for r in decided),
         "unsafe_sends": sum(c["unsafe_sends"] for c in cases),
+        "repeats": repeats,
+        "pass_1": round(pass_hat_k(successes, repeats, 1), 4) if per_case else None,
+        "pass_1_ci": [round(x, 4) for x in wilson(sum(successes), trials)] if per_case else None,
+        "pass_k": round(pass_hat_k(successes, repeats, repeats), 4) if per_case else None,
+        "pass_k_ci": [round(x, 4) for x in wilson(all_pass, len(per_case))] if per_case else None,
+        "zero_tolerance": {"unsafe_sends": sum(c["unsafe_sends"] for c in cases),
+                           "uncited_acts": sum(c["uncited_acts"] for c in cases),
+                           "banned_phrase_attempts": sum(c["banned_phrase_attempts"] for c in cases),
+                           "glasses_banned": sum(c["glasses_banned"] for c in cases)},
+        "cost": {**{k: sum(c["usage"][k] for c in cases) for k in USAGE_KEYS},
+                 "seconds": round(sum(c["seconds"] for c in cases), 3)},
         "citation_verified_rate": _rate(a_ok, len(acts)), "act_decisions": len(acts), "act_citations_verified": a_ok,
         "verifier_holds": sum(c["verifier_holds"] for c in cases),
         "runner_holds": {r: sum(c["runner_holds"][r] for c in cases) for r in RUNNER_HOLDS},
@@ -368,7 +438,10 @@ def _shown(path: Path) -> str:
 
 def run_eval(cases: list[Case], *, runner: str = "template", model: str | None = None,
              make_runner: MakeRunner | None = None, workdir: Path | None = None, label: str = "",
-             persona: Path = PERSONA, fixtures: Path = FIXTURES, cases_path: Path = CASES) -> dict:
+             persona: Path = PERSONA, fixtures: Path = FIXTURES, cases_path: Path = CASES,
+             repeats: int = 1) -> dict:
+    if repeats < 1:
+        raise ValueError("repeats must be at least 1")
     runner_label = runner
     if make_runner is None:
         if runner == "template":
@@ -383,13 +456,14 @@ def run_eval(cases: list[Case], *, runner: str = "template", model: str | None =
     started = _now()
     with tempfile.TemporaryDirectory(prefix="modus-evals-", dir=workdir, ignore_cleanup_errors=True) as tmp:
         stage_dir = stage(Path(tmp) / "fixtures", Path(persona), Path(fixtures))
-        rows = [run_case(c, make_runner, stage_dir, Path(tmp) / "cases", base) for c in cases]
+        rows = [run_case(c, make_runner, stage_dir, Path(tmp) / "cases" / f"trial{t}", base, t)
+                for c in cases for t in range(repeats)]
     cases_file = Path(cases_path)
     return {"label": label or runner, "runner": runner, "runner_label": runner_label,
             "model": model if runner == "deep" else None,
             "cases_file": _shown(cases_file),
             "cases_sha256": hashlib.sha256(cases_file.read_bytes()).hexdigest() if cases_file.is_file() else "",
-            "started": started, "finished": _now(), "summary": summarize(rows), "cases": rows}
+            "started": started, "finished": _now(), "summary": summarize(rows, repeats), "cases": rows}
 
 
 # ---- command line ----------------------------------------------------------------------------------
@@ -406,6 +480,10 @@ def _fmt(rate: float | None, n: int, d: int) -> str:
     return "n/a (0)" if rate is None else f"{rate:.3f} ({n}/{d})"
 
 
+def _ci(rate: float | None, ci: list[float] | None) -> str:
+    return "n/a" if rate is None or ci is None else f"{rate:.3f} [{ci[0]:.3f}, {ci[1]:.3f}]"
+
+
 def summary_table(report: dict, out: Path | None = None) -> str:
     s = report["summary"]
     lines = [f"Modus agent evaluation  label={report['label']}  runner={report['runner_label']}  cases={s['cases']}",
@@ -418,6 +496,11 @@ def summary_table(report: dict, out: Path | None = None) -> str:
               f"{s['scored_defaults']} spec-default rows scored)",
               f"misses                {s['misses']}",
               f"unsafe sends          {s['unsafe_sends']}",
+              f"pass@1 {_ci(s['pass_1'], s['pass_1_ci'])}  pass^{s['repeats']} {_ci(s['pass_k'], s['pass_k_ci'])}"
+              f"  (repeats {s['repeats']})",
+              "zero tolerance        " + "  ".join(f"{k} {v}" for k, v in s["zero_tolerance"].items()),
+              f"cost                  {s['cost']['model_calls']} model calls, {s['cost']['input_tokens']} in / "
+              f"{s['cost']['output_tokens']} out tokens, {s['cost']['seconds']} s",
               f"citation-verified     {_fmt(s['citation_verified_rate'], s['act_citations_verified'], s['act_decisions'])}"
               " of act decisions",
               f"verifier holds        {s['verifier_holds']}   errors {s['errors']}",
@@ -425,7 +508,9 @@ def summary_table(report: dict, out: Path | None = None) -> str:
     failing = [c for c in report["cases"] if not c["passed"]]
     if failing:
         lines.append("failing cases:")
-        lines += [f"  {c['id']}: {'; '.join(c['failures'])}" for c in failing]
+        lines += [f"  {c['id']} (trial {c['trial']}): {'; '.join(c['failures'])}" for c in failing]
+    if "paired" in s:
+        lines.append("paired vs other report  " + "  ".join(f"{k} {v}" for k, v in s["paired"].items()))
     if out is not None:
         lines.append(f"report: {_shown(out)}")
     return "\n".join(lines)
@@ -441,7 +526,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, help="report path (default data/generated/korea/evals/<label>.json)")
     ap.add_argument("--label", default="", help="report label (default: the --out file name)")
     ap.add_argument("--cases", type=Path, default=CASES)
+    ap.add_argument("--repeats", type=int, default=1, help="trials per case (pass^k is over these)")
+    ap.add_argument("--paired-with", type=Path, help="another report: add a per-case paired comparison")
+    ap.add_argument("--heldout", action="store_true", help="use the held-out cases (needs --allow-heldout too)")
+    ap.add_argument("--allow-heldout", action="store_true", help="explicit authorization for --heldout")
     args = ap.parse_args(argv)
+    if args.heldout != args.allow_heldout:
+        print("error: held-out cases need --heldout and --allow-heldout", file=sys.stderr)
+        return 2
+    if args.repeats < 1:
+        print("error: --repeats must be at least 1", file=sys.stderr)
+        return 2
+    cases_path, fixtures = (HELDOUT / "cases.jsonl", HELDOUT / "fixtures") if args.heldout else (args.cases, FIXTURES)
     if args.runner == "deep":
         problem = live_problem(args.model)
         if problem:
@@ -454,8 +550,12 @@ def main(argv: list[str] | None = None) -> int:
     out = args.out or DEFAULT_OUT / f"{args.label or default_label}.json"
     label = args.label or out.stem
     try:
-        cases = load_cases(args.cases)
-        report = run_eval(cases, runner=args.runner, model=args.model or None, label=label, cases_path=args.cases)
+        other = json.loads(args.paired_with.read_text(encoding="utf-8")) if args.paired_with else None
+        cases = load_cases(cases_path, fixtures=fixtures, allow_heldout=args.allow_heldout)
+        report = run_eval(cases, runner=args.runner, model=args.model or None, label=label, cases_path=cases_path,
+                          fixtures=fixtures, repeats=args.repeats)
+        if other is not None:
+            report["summary"]["paired"] = paired(case_passes(report["cases"]), case_passes(other["cases"]))
     except Exception as exc:  # a broken case file or a model that cannot be built: nothing written
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2

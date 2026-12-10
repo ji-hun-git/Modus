@@ -207,6 +207,14 @@ def agent_stop(messages: list, *, step_limit_hit: bool, error_type: str, nudged:
             "step_limit_hit": step_limit_hit, "error_type": error_type, "nudged": nudged}
 
 
+def usage(messages: list) -> dict:
+    """Model calls and token counts summed over the AI turns of one agent run; counts only, never text."""
+    turns = [m for m in messages if isinstance(m, AIMessage)]
+    meta = [getattr(m, "usage_metadata", None) or {} for m in turns]
+    return {"model_calls": len(turns), "input_tokens": sum(int(u.get("input_tokens") or 0) for u in meta),
+            "output_tokens": sum(int(u.get("output_tokens") or 0) for u in meta)}
+
+
 def _task(event: Event, ctx: dict) -> str:
     """First user message: the event, its own source text, rule matches and screening status, so one turn can decide.
 
@@ -292,6 +300,7 @@ class DeepAgentRunner:
         messages = self._state_messages(eid)
         ctx["tool_calls"] = _tool_log(messages)
         ctx["agent_stop"] = agent_stop(messages, step_limit_hit=step_limit, error_type=error, nudged=nudged)
+        ctx["usage"] = usage(messages)
         if error:
             decision = Decision(eid, "hold", "agent_error", gate="agent")
         else:

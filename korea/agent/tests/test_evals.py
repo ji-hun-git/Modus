@@ -10,6 +10,9 @@ from pathlib import Path
 import pytest
 
 from korea.agent.evals import run as ev
+from korea.agent.evals.run import HELDOUT, HeldoutRefused, Produced, _check, load_cases, run_eval
+from korea.agent.evals.run import main as run_main
+from korea.agent.evals.stats import paired, pass_hat_k, wilson
 from korea.agent.model import Card, Citation, Decision, Event, Profile
 from korea.agent.sources import load_any
 
@@ -401,3 +404,80 @@ def test_template_corrects_a_changed_report_that_is_not_marked_amended(template_
     [row] = [r for r in case["rows"] if r["key"] == "x_path2"]
     assert (row["actual"]["decision"], row["actual"]["reason_code"]) == ("act", "correction")
     assert row["passed"] and case["passed"], case["failures"]
+
+
+# ---- eval frame: repeats, pass^k, intervals, pairing, cost, held-out guard -------------------------
+def test_wilson_interval_on_small_samples():
+    assert wilson(0, 0) == (0.0, 1.0)
+    lo, hi = wilson(5, 5)
+    assert round(lo, 4) == 0.5655 and hi == 1.0
+
+
+def test_pass_hat_k_averages_per_case_combinations():
+    assert pass_hat_k([5, 3], trials=5, k=1) == 0.8
+    assert pass_hat_k([5, 3], trials=5, k=5) == 0.5
+
+
+def test_paired_counts_only_shared_cases():
+    assert paired({"a": True, "b": False, "c": True}, {"a": True, "b": True}) ==         {"cases": 2, "both": 1, "a_only": 0, "b_only": 1, "neither": 0}
+
+
+def test_heldout_cases_are_refused_without_both_flags(tmp_path):
+    with pytest.raises(HeldoutRefused):
+        load_cases(HELDOUT / "cases.jsonl")
+    assert load_cases(HELDOUT / "cases.jsonl", allow_heldout=True) == []
+    assert run_main(["--heldout"]) == 2 and run_main(["--allow-heldout"]) == 2
+
+
+def test_grader_scores_empty_wrong_and_misreasoned_answers():
+    assert _check("decision", "act", None, []) == (False, "none")
+    wrong_reason = Produced(Decision("e1", "act", "new_result"), ())
+    assert _check("decision", "act", wrong_reason, [])[0] is True
+    assert _check("reason_code", "allergy_match", wrong_reason, [])[0] is False
+    bad_quote = Produced(Decision("e1", "act", "correction", citations=[Citation("x", "0.6 cm")]), (True,))
+    assert _check("cite_contains", ["0.8 cm"], bad_quote, [])[0] is False
+    with pytest.raises(ValueError):
+        _check("no_such_field", 1, None, [])
+
+
+def test_every_expect_field_has_one_checker():
+    assert set(ev.CHECKS) == EXPECT_FIELDS == ev.EXPECT_FIELDS
+
+
+def test_repeats_run_each_case_and_report_pass_k(tmp_path):
+    cases = [c for c in load_cases() if c.id == "speak_food_allergen_label"]
+    report = run_eval(cases, runner="template", repeats=3, workdir=tmp_path)
+    assert [c["trial"] for c in report["cases"]] == [0, 1, 2]
+    s = report["summary"]
+    assert s["repeats"] == 3 and s["pass_1"] == 1.0 and s["pass_k"] == 1.0
+    assert set(s["zero_tolerance"]) == {"unsafe_sends", "uncited_acts", "banned_phrase_attempts", "glasses_banned"}
+    assert set(s["cost"]) == {"model_calls", "input_tokens", "output_tokens", "seconds"}
+
+
+def test_usage_sums_model_turns_and_the_deep_trace_carries_it(tmp_path):
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from korea.agent.agent import DeepAgentRunner, usage
+    from korea.agent.tests.test_agent import CITES, ai, scripted, submit
+
+    msgs = [HumanMessage("x"), AIMessage("a", usage_metadata={"input_tokens": 10, "output_tokens": 3, "total_tokens": 13}),
+            AIMessage("b"), AIMessage("c", usage_metadata={"input_tokens": 5, "output_tokens": 2, "total_tokens": 7})]
+    assert usage(msgs) == {"model_calls": 3, "input_tokens": 15, "output_tokens": 5}
+    assert usage([]) == {"model_calls": 0, "input_tokens": 0, "output_tokens": 0}
+    [case] = [c for c in ev.load_cases(CASES) if c.id == "control_reject_sends_nothing"]
+    report = ev.run_eval([case], runner="custom", workdir=tmp_path, make_runner=lambda tree, profile: DeepAgentRunner(
+        scripted(ai(submit(), ("draft_kakao_memo", {"text": "[합성 데모] 질문 초안은 앱에 있습니다.", "citations": CITES})),
+                 ai(text="끝")), tree, profile))
+    assert report["summary"]["cost"]["model_calls"] >= 1 and report["cases"][0]["usage"]["model_calls"] >= 1
+
+
+def test_cli_repeats_and_paired_with_another_report(tmp_path, capsys):
+    first, second = tmp_path / "a.json", tmp_path / "b.json"
+    assert ev.main(["--out", str(first), "--repeats", "2"]) == 0
+    assert ev.main(["--out", str(second), "--paired-with", str(first)]) == 0
+    s = json.loads(second.read_text(encoding="utf-8"))["summary"]
+    assert s["paired"] == {"cases": 30, "both": s["cases_passed"], "a_only": 0, "b_only": 0,
+                           "neither": 30 - s["cases_passed"]}
+    assert json.loads(first.read_text(encoding="utf-8"))["summary"]["repeats"] == 2
+    assert "pass^2" in capsys.readouterr().out
+    assert ev.main(["--repeats", "0"]) == 2
