@@ -12,7 +12,7 @@ import re
 
 from . import kakao
 from .model import Card, Citation, Decision, Episode, Event, Match, Profile, Source, Tree
-from .rules import deadline_due, due_episode
+from .rules import covers, deadline_due, due_episode
 
 VERSIONED = re.compile(r"^(.+)@v(\d+)$")
 EPISODE_LINK = " 이 문서는 분변잠혈검사에서 이어진 대장검진 기록 묶음에 연결되었습니다."
@@ -101,12 +101,12 @@ class CardRenderer:
 
     def _matches(self, reason: str, cites: list[Citation], ctx: dict) -> tuple[Card, list[str]] | None:
         pool: list[Match] = ctx.get("allergy_matches" if reason == "allergy_match" else "medication_mentions") or []
-        matches = [m for m in pool if m.left in cites and m.right in cites]
+        matches = [m for m in pool if covers(m.left, cites) and covers(m.right, cites)]
         if not matches:  # no rule match covers the cited pair: the relation is not asserted, no card
             return None
-        covered = {c for m in matches for c in (m.left, m.right)}
+        sides = [s for m in matches for s in (m.left, m.right)]
         parts = [f"{self.said(m.left)} {self.said(m.right)} 연결 근거(코드 규칙): {m.basis}." for m in matches]
-        parts += [self.said(c) for c in cites if c not in covered]
+        parts += [self.said(c) for c in cites if not any(covers(s, [c]) for s in sides)]
         kind, left, right = matches[0].kind, matches[0].left.quote, matches[0].right.quote
         step = QUESTION[kind].format(left=f"('{left}')", right=f"('{right}')")
         return Card(TITLE[kind], " ".join(parts), step), [left, right]

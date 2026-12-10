@@ -143,12 +143,21 @@ def rule_backs(reason_code: str, cites: list[Citation], tree: Tree, today: str |
     """
     if reason_code in ("allergy_match", "document_mentions_medication"):
         find = allergy_matches if reason_code == "allergy_match" else document_medication_mentions
-        cited = set(cites)
-        return any(m.left in cited and m.right in cited
+        return any(covers(m.left, cites) and covers(m.right, cites)
                    for sid in dict.fromkeys(c.source_id for c in cites) for m in find(tree, sid))
     if reason_code == "deadline_near":
         return bool(today) and due_episode(screening_episodes(tree, today), cites, today, lead_days) is not None
     return True
+
+
+def covers(side: Citation, cites: list[Citation]) -> bool:
+    """A citation of the same source whose quote lies inside the rule-matched quote, or contains it.
+
+    Models often quote part of a matched line; that still points at the fact the rule linked. A quote from another
+    line of the same document does not. Verbatim-ness is checked separately by the verifier.
+    """
+    return any(c.source_id == side.source_id and c.quote and (c.quote in side.quote or side.quote in c.quote)
+               for c in cites)
 
 
 def allergy_matches(tree: Tree, source_id: str) -> list[Match]:

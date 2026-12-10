@@ -477,6 +477,26 @@ def test_allergy_match_on_a_pair_no_rule_matched_is_held_as_unsupported(tmp_path
     assert (raw.decision, raw.card) == ("act", None)
 
 
+def test_a_partial_quote_of_the_rule_matched_line_is_backed_and_carded(tmp_path, profile):
+    # Seen live (gpt-6.2-sol, e04): the model cited part of the matched line; the rule still links that line.
+    part = [{"source_id": PREP, "quote": "아스피린 등 항혈소판제나 항응고제"}, CITES[1]]
+    pipe, runner, outbox, events = deep_pipeline(tmp_path, profile, ai(submit(citations=part)), ai(text="끝"))
+    [d] = pipe.process(events["e04"])
+    assert (d.decision, d.reason_code, d.verified) == ("act", "document_mentions_medication", True)
+    assert ASPIRIN_LINE in d.card.body and d.card.body.count("아스피린 등 항혈소판제나 항응고제") == 1
+
+
+def test_a_quote_from_another_line_of_the_same_document_is_not_backed(profile):
+    from korea.agent.verify import explain
+    tree, ev, ctx = prep_setup(profile)
+    other = next(line for line in tree.source(PREP).text.splitlines()
+                 if line.strip() and "아스피린" not in line and len(line.strip()) >= 12)
+    d = DeepAgentRunner(scripted(ai(submit(citations=[{"source_id": PREP, "quote": other.strip()}, CITES[1]])),
+                                 ai(text="끝")), tree, profile)(ev, ctx)
+    assert (d.decision, d.card) == ("act", None)
+    assert "reason_unsupported" in explain(d, tree, today="2026-11-10", lead_days=profile.lead_days)
+
+
 def test_medication_mention_of_a_stopped_prescription_is_held_as_unsupported(profile):
     import dataclasses
     from korea.agent.verify import explain, verify
