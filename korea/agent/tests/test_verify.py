@@ -255,3 +255,17 @@ def test_item_text_checks_stricter_forms():
 def test_item_length_boundary():
     assert "too_long" not in item_problems("x" * 120, Q)
     assert "too_long" in item_problems("x" * 121, Q)
+
+
+def test_item_text_ordinary_words_not_refused():
+    for t in ("편안하게 쉬세요", "평안하게 계세요", "편안한 복장", "안정", "안내문의 18시 문장 확인",
+              "못지않게", "못자리", "말고기", "0.5"):
+        got = item_problems(t, Q)
+        assert "negation_unsupported" not in got and "contact_info" not in got, (t, got)
+
+
+def test_item_text_negation_and_domain_forms():
+    for t in ("못 드심", "못해요", "말고 물만", "하지 말고 물만", "안되고", "안돼요", "안하고"):
+        assert "negation_unsupported" in item_problems(t, Q), t
+    for t in ("NAVER.COM", "x.Me"):
+        assert item_problems(t, Q) == ["contact_info"], t
