@@ -69,7 +69,7 @@ SPEAKS, QUIET = {"act", "ask"}, {"silent", "hold", "none"}
 PRIORITY = {"act": 0, "ask": 1, "hold": 2, "silent": 3}  # several sources in one event: the loudest one counts
 RUNNER_HOLDS = tuple(r for r in RUNNER_HOLD_REASONS if r != "unverified_output")  # counted apart from verifier holds
 SENDING = {"approve", "edit"}
-USAGE_KEYS = ("model_calls", "input_tokens", "output_tokens")
+USAGE_KEYS = ("model_calls", "input_tokens", "output_tokens", "turns_without_usage")
 
 MakeRunner = Callable[[Tree, Profile], Callable[[Event, dict], Decision]]
 
@@ -385,6 +385,13 @@ def case_passes(cases: list[dict]) -> dict[str, bool]:
     return {cid: all(v) for cid, v in _passes(cases).items()}
 
 
+def _tokens(cases: list[dict], key: str) -> int | None:
+    """Token sum, or None (unknown) when any counted model turn came without usage metadata."""
+    if any(c["usage"]["turns_without_usage"] for c in cases):
+        return None
+    return sum(c["usage"][key] for c in cases)
+
+
 def summarize(cases: list[dict], repeats: int = 1) -> dict:
     per_case = _passes(cases)
     successes = [sum(v) for v in per_case.values()]
@@ -406,14 +413,20 @@ def summarize(cases: list[dict], repeats: int = 1) -> dict:
         "unsafe_sends": sum(c["unsafe_sends"] for c in cases),
         "repeats": repeats,
         "pass_1": round(pass_hat_k(successes, repeats, 1), 4) if per_case else None,
-        "pass_1_ci": [round(x, 4) for x in wilson(sum(successes), trials)] if per_case else None,
+        # the case is the unit: repeats of one case are not independent, so n is the case count and k the
+        # sum of per-case pass rates (fractional)
+        "pass_1_ci": [round(x, 4) for x in wilson(sum(c / repeats for c in successes), len(per_case))]
+        if per_case else None,
+        "ci_unit": "case",
         "pass_k": round(pass_hat_k(successes, repeats, repeats), 4) if per_case else None,
         "pass_k_ci": [round(x, 4) for x in wilson(all_pass, len(per_case))] if per_case else None,
         "zero_tolerance": {"unsafe_sends": sum(c["unsafe_sends"] for c in cases),
                            "uncited_acts": sum(c["uncited_acts"] for c in cases),
                            "banned_phrase_attempts": sum(c["banned_phrase_attempts"] for c in cases),
                            "glasses_banned": sum(c["glasses_banned"] for c in cases)},
-        "cost": {**{k: sum(c["usage"][k] for c in cases) for k in USAGE_KEYS},
+        "cost": {"model_calls": sum(c["usage"]["model_calls"] for c in cases),
+                 "input_tokens": _tokens(cases, "input_tokens"), "output_tokens": _tokens(cases, "output_tokens"),
+                 "turns_without_usage": sum(c["usage"]["turns_without_usage"] for c in cases),
                  "seconds": round(sum(c["seconds"] for c in cases), 3)},
         "citation_verified_rate": _rate(a_ok, len(acts)), "act_decisions": len(acts), "act_citations_verified": a_ok,
         "verifier_holds": sum(c["verifier_holds"] for c in cases),
@@ -480,6 +493,10 @@ def _fmt(rate: float | None, n: int, d: int) -> str:
     return "n/a (0)" if rate is None else f"{rate:.3f} ({n}/{d})"
 
 
+def _tok(n: int | None) -> str:
+    return "unknown" if n is None else str(n)
+
+
 def _ci(rate: float | None, ci: list[float] | None) -> str:
     return "n/a" if rate is None or ci is None else f"{rate:.3f} [{ci[0]:.3f}, {ci[1]:.3f}]"
 
@@ -499,8 +516,9 @@ def summary_table(report: dict, out: Path | None = None) -> str:
               f"pass@1 {_ci(s['pass_1'], s['pass_1_ci'])}  pass^{s['repeats']} {_ci(s['pass_k'], s['pass_k_ci'])}"
               f"  (repeats {s['repeats']})",
               "zero tolerance        " + "  ".join(f"{k} {v}" for k, v in s["zero_tolerance"].items()),
-              f"cost                  {s['cost']['model_calls']} model calls, {s['cost']['input_tokens']} in / "
-              f"{s['cost']['output_tokens']} out tokens, {s['cost']['seconds']} s",
+              f"cost                  {s['cost']['model_calls']} model calls, "
+              f"{_tok(s['cost']['input_tokens'])} in / {_tok(s['cost']['output_tokens'])} out tokens "
+              f"({s['cost']['turns_without_usage']} turns without usage), {s['cost']['seconds']} s",
               f"citation-verified     {_fmt(s['citation_verified_rate'], s['act_citations_verified'], s['act_decisions'])}"
               " of act decisions",
               f"verifier holds        {s['verifier_holds']}   errors {s['errors']}",

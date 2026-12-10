@@ -208,11 +208,15 @@ def agent_stop(messages: list, *, step_limit_hit: bool, error_type: str, nudged:
 
 
 def usage(messages: list) -> dict:
-    """Model calls and token counts summed over the AI turns of one agent run; counts only, never text."""
+    """Model calls and token counts summed over the AI turns of one agent run; counts only, never text.
+
+    `turns_without_usage` counts turns whose provider reported no usage: the token sums then undercount.
+    """
     turns = [m for m in messages if isinstance(m, AIMessage)]
     meta = [getattr(m, "usage_metadata", None) or {} for m in turns]
     return {"model_calls": len(turns), "input_tokens": sum(int(u.get("input_tokens") or 0) for u in meta),
-            "output_tokens": sum(int(u.get("output_tokens") or 0) for u in meta)}
+            "output_tokens": sum(int(u.get("output_tokens") or 0) for u in meta),
+            "turns_without_usage": sum(not u for u in meta)}
 
 
 def _task(event: Event, ctx: dict) -> str:

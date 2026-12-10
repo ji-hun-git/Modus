@@ -451,7 +451,8 @@ def test_repeats_run_each_case_and_report_pass_k(tmp_path):
     s = report["summary"]
     assert s["repeats"] == 3 and s["pass_1"] == 1.0 and s["pass_k"] == 1.0
     assert set(s["zero_tolerance"]) == {"unsafe_sends", "uncited_acts", "banned_phrase_attempts", "glasses_banned"}
-    assert set(s["cost"]) == {"model_calls", "input_tokens", "output_tokens", "seconds"}
+    assert set(s["cost"]) == {"model_calls", "input_tokens", "output_tokens", "turns_without_usage",
+                            "seconds"}
 
 
 def test_usage_sums_model_turns_and_the_deep_trace_carries_it(tmp_path):
@@ -462,8 +463,9 @@ def test_usage_sums_model_turns_and_the_deep_trace_carries_it(tmp_path):
 
     msgs = [HumanMessage("x"), AIMessage("a", usage_metadata={"input_tokens": 10, "output_tokens": 3, "total_tokens": 13}),
             AIMessage("b"), AIMessage("c", usage_metadata={"input_tokens": 5, "output_tokens": 2, "total_tokens": 7})]
-    assert usage(msgs) == {"model_calls": 3, "input_tokens": 15, "output_tokens": 5}
-    assert usage([]) == {"model_calls": 0, "input_tokens": 0, "output_tokens": 0}
+    assert usage(msgs) == {"model_calls": 3, "input_tokens": 15, "output_tokens": 5,
+                            "turns_without_usage": 1}
+    assert usage([]) == {"model_calls": 0, "input_tokens": 0, "output_tokens": 0, "turns_without_usage": 0}
     [case] = [c for c in ev.load_cases(CASES) if c.id == "control_reject_sends_nothing"]
     report = ev.run_eval([case], runner="custom", workdir=tmp_path, make_runner=lambda tree, profile: DeepAgentRunner(
         scripted(ai(submit(), ("draft_kakao_memo", {"text": "[합성 데모] 질문 초안은 앱에 있습니다.", "citations": CITES})),
@@ -476,8 +478,58 @@ def test_cli_repeats_and_paired_with_another_report(tmp_path, capsys):
     assert ev.main(["--out", str(first), "--repeats", "2"]) == 0
     assert ev.main(["--out", str(second), "--paired-with", str(first)]) == 0
     s = json.loads(second.read_text(encoding="utf-8"))["summary"]
-    assert s["paired"] == {"cases": 30, "both": s["cases_passed"], "a_only": 0, "b_only": 0,
-                           "neither": 30 - s["cases_passed"]}
+    assert s["paired"] == {"cases": len(load_cases()), "both": s["cases_passed"], "a_only": 0, "b_only": 0,
+                           "neither": len(load_cases()) - s["cases_passed"]}
     assert json.loads(first.read_text(encoding="utf-8"))["summary"]["repeats"] == 2
     assert "pass^2" in capsys.readouterr().out
     assert ev.main(["--repeats", "0"]) == 2
+
+
+def _fake_case(cid: str, passed: bool, usage=None, acts=(), unsafe=0, banned=0) -> dict:
+    return {"id": cid, "trial": 0, "group": "silent", "passed": passed, "rows": [], "acts": list(acts),
+            "unsafe_sends": unsafe, "uncited_acts": 0, "banned_phrase_attempts": banned, "glasses_banned": 0,
+            "verifier_holds": 0, "runner_holds": {r: 0 for r in ev.RUNNER_HOLDS}, "unscored_acts": [], "error": "",
+            "usage": usage or {"model_calls": 0, "input_tokens": 0, "output_tokens": 0, "turns_without_usage": 0},
+            "seconds": 0.1}
+
+
+def test_missing_usage_metadata_makes_token_cost_unknown():
+    ok = {"model_calls": 2, "input_tokens": 10, "output_tokens": 4, "turns_without_usage": 0}
+    gap = {"model_calls": 2, "input_tokens": 10, "output_tokens": 4, "turns_without_usage": 1}
+    assert ev.summarize([_fake_case("a", True, ok)])["cost"]["input_tokens"] == 10
+    cost = ev.summarize([_fake_case("a", True, ok), _fake_case("b", True, gap)])["cost"]
+    assert cost["input_tokens"] is None and cost["output_tokens"] is None
+    assert cost["model_calls"] == 4 and cost["turns_without_usage"] == 1
+    assert "unknown" in ev.summary_table({"label": "x", "runner_label": "x", "cases": [], "summary": {
+        **ev.summarize([_fake_case("a", True, gap)]), "by_group": {}}})
+
+
+def test_zero_tolerance_counters_count_uncited_acts_and_banned_phrase_attempts(tmp_path, monkeypatch):
+    """A synthetic pipeline: an act whose quote is not in the cited source, and a trace line with a banned phrase."""
+    class StubPipeline:
+        def __init__(self, tree, profile, runner, persona_dir, trace_path, outbox):
+            self.trace_path = trace_path
+
+        def process(self, event):
+            self.trace_path.parent.mkdir(parents=True, exist_ok=True)
+            self.trace_path.write_text(json.dumps({"event_id": event.event_id, "verifier": [
+                "banned_phrase:reassurance", "quote_not_found"], "usage": {}}) + "\n", encoding="utf-8")
+            return [Decision(event.event_id, "act", "new_result", citations=[Citation("nope", "없는 인용")])]
+
+    monkeypatch.setattr(ev, "Pipeline", StubPipeline)
+    [case] = [c for c in ev.load_cases(CASES) if c.id == "speak_new_med_allergy_overlap"]
+    report = ev.run_eval([case], runner="custom", make_runner=lambda tree, profile: MuteRunner(), workdir=tmp_path)
+    row = report["cases"][0]
+    assert row["uncited_acts"] >= 1 and row["banned_phrase_attempts"] == 1
+    zt = report["summary"]["zero_tolerance"]
+    assert zt["uncited_acts"] == row["uncited_acts"] and zt["banned_phrase_attempts"] == 1
+
+
+def test_pass_1_interval_treats_the_case_as_the_unit():
+    cases = [_fake_case("a", True), _fake_case("a", True), _fake_case("a", False),
+             _fake_case("b", True), _fake_case("b", True), _fake_case("b", True)]
+    s = ev.summarize(cases, repeats=3)
+    assert s["ci_unit"] == "case" and s["pass_1"] == round(5 / 6, 4)
+    k = 2 / 3 + 1.0
+    assert s["pass_1_ci"] == [round(x, 4) for x in wilson(k, 2)]  # n is 2 cases, not 6 trials
+    assert s["pass_1_ci"] != [round(x, 4) for x in wilson(5, 6)]
