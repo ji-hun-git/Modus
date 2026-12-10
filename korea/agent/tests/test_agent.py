@@ -481,14 +481,26 @@ def test_allergy_match_on_a_pair_no_rule_matched_is_held_as_unsupported(tmp_path
 
 def test_a_partial_quote_of_the_rule_matched_line_is_backed_and_carded(tmp_path, profile):
     # Seen live (gpt-6.2-sol, e04): the model cited part of the matched line; the rule still links that line.
-    # The card quotes the whole line, so the partial quote must cover its "마십시오" tail (the verifier only
-    # exempts model-cited spans from the banned-wording check).
-    part = [{"source_id": PREP, "quote": "아스피린 등 항혈소판제나 항응고제를 복용 중이면 검사 전에 의료진과 상의하시고, 임의로 중단하지 마십시오."},
-            CITES[1]]
+    part = [{"source_id": PREP, "quote": "아스피린 등 항혈소판제나 항응고제를 복용 중이면"}, CITES[1]]
     pipe, runner, outbox, events = deep_pipeline(tmp_path, profile, ai(submit(citations=part)), ai(text="끝"))
     [d] = pipe.process(events["e04"])
     assert (d.decision, d.reason_code, d.verified) == ("act", "document_mentions_medication", True)
     assert ASPIRIN_LINE in d.card.body and d.card.body.count("아스피린 등 항혈소판제나 항응고제") == 1
+    assert d.card is not None and "마십시오" in d.card.body  # the code-quoted tail is a quote, not the agent's words
+
+
+def test_a_prohibition_outside_a_verbatim_record_quote_is_still_flagged(tmp_path, profile):
+    from dataclasses import replace
+    from korea.agent.model import Card
+    from korea.agent.verify import explain
+    pipe, runner, outbox, events = deep_pipeline(tmp_path, profile, ai(submit(citations=CITES)), ai(text="끝"))
+    [d] = pipe.process(events["e04"])
+    assert d.verified and explain(d, pipe.tree) == []
+    own = replace(d, card=Card(d.card.title, d.card.body + " 임의로 중단하지 마십시오.", d.card.next_step))
+    assert "banned_phrase:prohibition" in explain(own, pipe.tree)
+    fake = replace(d, card=Card(d.card.title, "안내문에 '아스피린은 임의로 중단하지 마십시오'라고 적혀 있습니다.",
+                                d.card.next_step))  # quote marks around words the source does not contain
+    assert "banned_phrase:prohibition" in explain(fake, pipe.tree)
 
 
 def test_a_quote_from_another_line_of_the_same_document_is_not_backed(profile):

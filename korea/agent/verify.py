@@ -94,6 +94,21 @@ def _on_instruction_line(text: str, quote: str) -> bool:
     return any(start < e and s < end for start, end in _spans(text, quote) for _, s, e in lines)
 
 
+_QUOTED = re.compile(r"'([^']+)'")
+
+
+def _code_quoted(text: str, source_texts: list[str]) -> list[str]:
+    """Spans inside the card's quote marks that are verbatim in a cited source (not on an instruction line): code
+    quotes whole record lines there, so they are quotes even when the model cited only part of the line."""
+    out = []
+    for m in _QUOTED.finditer(text):
+        inner = m.group(1)
+        flat = _flat(inner)
+        if _quote_usable(flat) and any(inner in t and not _on_instruction_line(t, inner) for t in source_texts):
+            out.append(flat)
+    return out
+
+
 def explain(decision: Decision, tree: Tree, *, today: str | None = None, lead_days: int = 0) -> list[str]:
     """Failure reasons for the decision (deduplicated); an empty list means it passes. `today` and `lead_days` date
     the deadline check of a deadline_near decision; without `today` no deadline is due."""
@@ -123,8 +138,10 @@ def explain(decision: Decision, tree: Tree, *, today: str | None = None, lead_da
     parts: list[str] = [decision.kakao_draft]
     if decision.card is not None:
         parts += [decision.card.title, decision.card.body, decision.card.next_step]
-    for text in parts:
-        reasons += [f"banned_phrase:{name}" for name in _own_words_hits(text, quotes)]
+    cited = [src.text for c in decision.citations if (src := tree.source(c.source_id)) is not None]
+    for i, text in enumerate(parts):
+        extra = _code_quoted(text, cited) if i and decision.card is not None else []  # card parts, not the draft
+        reasons += [f"banned_phrase:{name}" for name in _own_words_hits(text, quotes + extra)]
     return list(dict.fromkeys(reasons))
 
 
