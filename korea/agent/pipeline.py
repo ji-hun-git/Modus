@@ -35,7 +35,7 @@ from .sources import foodsafety
 from .cards import ADVICE_QUESTION, CardRenderer, TemplateRunner, render_answer
 from .gates import in_quiet_hours, post_gate, pre_gate
 from .glasses import (answer_problems, barcode_lines, check_guess, code_states, frame_source, guess_item, guess_target, hud_lines,
-                      load_frame, phone_body, photo_kind, reply_hud, uses_barcode)
+                      load_frame, phone_body, photo_kind, reply_hud, uncompared_allergies, uses_barcode)
 from .model import (AnswerItem, Card, ChatTurn, Citation, Decision, Event, NoteItem, Profile, Proposal, QueryAnswer,
                     QueryItem, Source, Tree, UpsertResult)
 from .proposals import proposal_source
@@ -126,7 +126,7 @@ def _query_item(q: dict) -> QueryItem:
 def _query(q: dict) -> QueryAnswer:
     return QueryAnswer(q["place"], q["place_type"], tuple(_query_item(i) for i in q.get("items", ())),
                        tuple(q.get("hud", ())), q.get("excluded_instruction_lines", 0), q.get("unreadable_lines", 0),
-                       bool(q.get("barcode_note", False)))
+                       bool(q.get("barcode_note", False)), tuple(q.get("uncompared_allergies", ())))
 
 
 def _answer_item(a: dict) -> AnswerItem:
@@ -752,7 +752,7 @@ class Pipeline:
         barcode = self._barcode(event, frame, paths[0], meta) if kind == "package" else []
         items, excluded, unreadable = code_states(frame, kind, src, self.tree, datetime.fromisoformat(event.at), barcode)
         code = QueryAnswer(frame.place, kind, tuple(items), hud_lines(items, unreadable), excluded, unreadable,
-                           uses_barcode(kind, items, barcode_lines(barcode)))
+                           uses_barcode(kind, items, barcode_lines(barcode)), uncompared_allergies(self.tree))
         code_ms = _ms(started)
         info = _info(chat=meta)
         problems = answer_problems(code, self.tree)  # the code items are the ones that must hold

@@ -186,7 +186,8 @@ def _cite(c: Citation | None) -> dict | None:
 
 
 def match_dict(m: Match) -> dict:
-    return {"kind": m.kind, "basis": m.basis, "left": _cite(m.left), "right": _cite(m.right)}
+    out = {"kind": m.kind, "basis": m.basis, "left": _cite(m.left), "right": _cite(m.right)}
+    return {**out, "more": [_cite(c) for c in m.more]} if m.more else out
 
 
 def episode_dict(ep: Episode, today: str, lead_days: int) -> dict:

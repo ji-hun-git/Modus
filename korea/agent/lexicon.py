@@ -30,8 +30,105 @@ SUGGEST = ("드십시오", "드세요", "드시되", "가볍게")
 # [K1] food-label cross-contact wording: "…을 사용한 제품과 같은 제조 시설에서 제조하고 있습니다" and "… 혼입 가능성 있음/혼입 가능"
 # (Ministry of Government Legislation interpretation 2026-03-09,
 # https://www.law.go.kr/LSW/cgmExpcInfoP.do?cgmExpcDatSeq=2406627&mode=2&ofiClsCd=350123).
-CROSS_CONTACT = (re.compile(r"(?P<w>.+?)\s*(?:을|를)?\s*사용한 제품과 같은 제조 시설에서 제조"),
-                 re.compile(r"(?P<w>.+?)\s*혼입\s*가능"))
+# The two cross-contact phrases themselves (K1 above); what they name stands before them, see split_cross_contact.
+CROSS_CONTACT = (re.compile(r"\s*(?:을|를)?\s*사용한\s*제품과\s*같은\s*제조\s*시설에서\s*제조(?:\s*하고\s*있습니다|\s*합니다|\s*함)?\.?"),
+                 re.compile(r"\s*혼입\s*가능(?:성\s*(?:이\s*)?있(?:음|습니다))?\.?"))
+# The same two phrases said the other way round (… 혼입 가능성 없음, … 제조하지 않습니다): they name nothing, so the words
+# before them are neither declared nor may-contain (R115). Plain grammar, no K source.
+CROSS_NEGATED = (re.compile(r"\s*(?:을|를)?\s*사용한\s*제품과\s*같은\s*제조\s*시설에서\s*(?:제조\s*(?:하지\s*(?:않|아니)|하고\s*있지\s*않|안\s*함)\S*|제조하지\s*않\S*)\.?"),
+                 re.compile(r"\s*혼입\s*(?:가능성?\s*(?:이\s*|은\s*)?없(?:음|습니다|어요)?|(?:되?지|될\s*수\s*있지)\s*않(?:음|습니다|아요)?)\.?"))
+_OPENING = re.compile(r"(?:이|본)\s*제품은")
+
+# R120: label fields (K1) that are not about ingredients: a line whose label (the text before the first : or ：, spaces
+# removed) starts with one of these is not read for allergen words (제조원: 밀양식품, 보관방법: 우유 코너). Closed list.
+NON_INGREDIENT_LABELS = ("제조원", "제조사", "제조업소", "제조일", "제조연월일", "판매원", "판매사", "판매업소", "유통전문판매원",
+                         "수입원", "수입판매원", "수입자", "수입업소", "업소명", "소재지", "주소", "보관", "유통기한", "소비기한",
+                         "품질유지기한", "반품", "교환", "고객", "소비자상담", "상담", "문의", "전화", "내용량", "중량", "용량",
+                         "식품유형", "품목보고번호", "영양")
+# R122: a word that says the allergen word right before it is absent (우유 무첨가, 땅콩 없음, 밀 프리, 우유불포함). It
+# cancels only that word, and only when it follows it directly: optional spaces, the absence word, then a boundary (the
+# end of the item, whitespace, or one of , . ) ] } / · ; : and the full-width ， 、 ） ：). An absence word before an
+# allergen word (무첨가 우유) or inside a longer word (프리미엄, 프리믹스, 프리터) cancels nothing. Plain grammar, no K source.
+ABSENCE_WORDS = ("무첨가", "없음", "프리", "불포함", "미포함", "무함유", "미함유", "미사용", "不使用")
+_ABSENT_AFTER = re.compile(r"\s*(?:" + "|".join(map(re.escape, ABSENCE_WORDS)) + r")(?=$|[\s,.)\]}/·;:，、）：])")
+
+
+def read_text_of(line: str) -> str:
+    """The line as read for allergen words: "" when its label is a non-ingredient field (NON_INGREDIENT_LABELS), else the
+    printed line, same length, with every allergen word that an absence word directly follows blanked together with that
+    absence word (R122: 땅콩버터(우유 무첨가) still holds 땅콩). Both the notification path (labels.parse_food) and the photo
+    path (glasses.read_lines) read a label line through this."""
+    from korea.agent.sources._common import allergen_spans    # here: sources/labels.py imports this module (no cycle)
+    head = re.split(r"[:：]", line, maxsplit=1)
+    if len(head) == 2 and re.sub(r"\s+", "", head[0]).startswith(NON_INGREDIENT_LABELS):
+        return ""
+    out = list(line)
+    for start, end in allergen_spans(line):
+        absent = _ABSENT_AFTER.match(line, end)
+        if absent:
+            out[start:absent.end()] = " " * (absent.end() - start)
+    return "".join(out)
+
+
+def split_cross_contact(line: str) -> tuple[list[tuple[int, int]], list[tuple[int, int, int]]]:
+    """Read one label line in two kinds of span: ([declaration spans (start, end)], [cross-contact word spans (start, end,
+    which phrase: index in CROSS_CONTACT)]). The words of a cross-contact phrase start after the last 함유, `:` (outside
+    parentheses), sentence end (`.` then a space or the line's end) or opening `이/본 제품은` that comes before them, and end
+    where the phrase begins. `(` and `,` never start them: K1's group names carry parentheses (알류(가금류), 조개류(굴,
+    전복, 홍합 포함)) and commas separate the list. What stands after a phrase is a declaration again. A span is read as
+    one or the other, never both, so one allergen on one line is declared or may-contain, not both."""
+    depth, level = [], 0
+    for ch in line:
+        depth.append(level)
+        level += (ch in "(（") - (ch in ")）")
+    found = sorted(((m.start(), m.end(), i) for i, p in enumerate(CROSS_CONTACT + CROSS_NEGATED) for m in p.finditer(line)),
+                   key=lambda x: (x[0], -x[1], x[2]))
+    declared, cross, taken = [], [], 0
+    for ps, pe, which in found:
+        if ps < taken:
+            continue
+        start = taken
+        for m in re.finditer(r"함유|:|\.(?=\s|$)", line[taken:ps]):
+            if m.group() == "함유" or depth[taken + m.start()] == 0:
+                start = max(start, taken + m.end())
+        for m in _OPENING.finditer(line[taken:ps]):
+            if depth[taken + m.start()] == 0:
+                start = max(start, taken + m.end())
+        while start < ps and not line[start].isalnum():   # no leading space, comma, bracket or symbol (; ※ • …)
+            start += 1
+        if start < taken:
+            continue
+        declared.append((taken, start))
+        if start < ps and which < len(CROSS_CONTACT):    # a negated phrase names nothing
+            cross.append((start, ps, which))
+        taken = pe
+    declared.append((taken, len(line)))
+    return [(a, b) for a, b in declared if a < b], cross
+
+
+def split_list(text: str, seps: str = ",，、·/") -> list[str]:
+    """The items of a printed list: split on , ， 、 · / outside parentheses (조개류(굴, 전복) stays one item)."""
+    return [text[a:b] for a, b in split_spans(text, 0, len(text), seps)]
+
+
+def split_spans(text: str, start: int, end: int, seps: str = ",，、·/") -> list[tuple[int, int]]:
+    """(start, end) in `text` of each item of the list text[start:end], split as split_list splits it, spaces stripped,
+    empty items left out."""
+    cuts, level = [start], 0
+    for i in range(start, end):
+        level += (text[i] in "(（") - (text[i] in ")）")
+        if text[i] in seps and level <= 0:
+            cuts += [i, i + 1]
+    out = []
+    for a, b in zip(cuts[::2], [*cuts[1::2], end]):
+        while a < b and text[a].isspace():
+            a += 1
+        while b > a and text[b - 1].isspace():
+            b -= 1
+        if a < b:
+            out.append((a, b))
+    return out
+
 
 # Glasses-only words the agent never says (project rule in the plan's global constraints; no K source).
 GLASSES_BANNED = ("안전", "먹어도", "괜찮")

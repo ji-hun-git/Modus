@@ -84,7 +84,8 @@ class Fact:
     kind: FactKind
     value: str
     quote: Quote             # where the value is printed in Source.text
-    code: str = ""           # "LOINC:2335-8", "EDI:D0319", "ATC:J01CA04", "KD:...", "rs762551", "ALLERGEN:peanut"
+    code: str = ""           # "LOINC:2335-8", "EDI:D0319", "ATC:J01CA04", "KD:...", "rs762551", "ALLERGEN:peanut";
+    #                          an allergen text naming several allergens joins their ids: "ALLERGEN:crab,shrimp" (갑각류(새우, 게))
     day: str = ""            # YYYY-MM-DD when the fact happened, if printed
     unit: str = ""
 
@@ -197,6 +198,7 @@ class QueryAnswer:
     excluded_instruction_lines: int = 0
     unreadable_lines: int = 0
     barcode_note: bool = False       # a barcode response's raw-material line was joined to an item's printed lines
+    uncompared_allergies: tuple[str, ...] = ()   # recorded allergies (as written) that carry no code, so no line was compared with them
 
 
 @dataclass(frozen=True)
@@ -261,10 +263,11 @@ class Episode:
 @dataclass(frozen=True)
 class Match:
     """A rule-derived overlap between two records; both sides are cited."""
-    kind: Literal["medication_allergy", "food_allergy", "document_mentions_medication"]
+    kind: Literal["medication_allergy", "food_allergy", "food_may_contain", "document_mentions_medication"]
     left: Citation
     right: Citation
     basis: str                       # e.g. "ATC J01CA (페니실린계) ⊂ 알레르기 물질군 penicillins"
+    more: tuple[Citation, ...] = ()  # other lines of the same label that name the same allergen (left leads; R109)
 
 
 class Tree(Protocol):

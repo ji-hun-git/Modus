@@ -21,7 +21,8 @@ EPISODE_LINK = " 이 문서는 분변잠혈검사에서 이어진 대장검진 �
 NO_SCOPE_YET = " 기록에는 아직 대장내시경 예약이나 결과가 없습니다."
 TITLE = {"document_mentions_medication": "문서가 복용 중인 약을 언급합니다",
          "medication_allergy": "새 처방이 알레르기 기록과 연결됩니다",
-         "food_allergy": "식품 표시가 알레르기 기록과 연결됩니다"}
+         "food_allergy": "식품 표시가 알레르기 기록과 연결됩니다",
+         "food_may_contain": "식품 표시의 혼입 문구가 알레르기 기록과 연결됩니다"}
 QUESTION = {
     "document_mentions_medication": "의료진에게 물을 질문 초안: 이 문서의 항목{left}과 제 처방 기록{right}을 함께 보시고, "
                                     "제가 무엇을 상의해야 하는지 알려 주실 수 있을까요?",
@@ -29,6 +30,8 @@ QUESTION = {
                           "이 처방을 확인해 주실 수 있을까요?",
     "food_allergy": "약사·의사에게 물을 질문 초안: 식품 표시{left}와 제 알레르기 기록{right}을 함께 보시고 "
                     "확인할 점을 알려 주실 수 있을까요?",
+    "food_may_contain": "약사·의사에게 물을 질문 초안: 식품 표시의 혼입 문구{left}와 제 알레르기 기록{right}을 함께 보시고 "
+                        "확인할 점을 알려 주실 수 있을까요?",
     "correction": "담당 의사에게 물을 질문 초안: 정정본에서 바뀐 부분이 이전에 받은 안내와 어떻게 달라지는지 설명해 주실 수 있을까요?",
     "new_result_plan": "담당 의사에게 물을 질문 초안: 보고서에 적힌 결과와 '향후 계획'을 언제 어떻게 상의하면 될까요?",
     "new_result": "담당 의사에게 물을 질문 초안: 이 보고서의 결과를 언제 설명 들을 수 있을까요?",
@@ -114,8 +117,8 @@ class CardRenderer:
         matches = [m for m in pool if covers(m.left, cites) and covers(m.right, cites)]
         if not matches:  # no rule match covers the cited pair: the relation is not asserted, no card
             return None
-        sides = [s for m in matches for s in (m.left, m.right)]
-        parts = [f"{self.said(m.left)} {self.said(m.right)} 연결 근거(코드 규칙): {m.basis}." for m in matches]
+        sides = [s for m in matches for s in (m.left, m.right, *m.more)]
+        parts = [" ".join(self.said(c) for c in (m.left, m.right, *m.more)) + f" 연결 근거(코드 규칙): {m.basis}." for m in matches]
         parts += [self.said(c) for c in cites if not any(covers(s, [c]) for s in sides)]
         kind, left, right = matches[0].kind, matches[0].left.quote, matches[0].right.quote
         step = QUESTION[kind].format(left=f"('{left}')", right=f"('{right}')")
@@ -236,7 +239,7 @@ class TemplateRunner:
         src, up = ctx.get("source"), ctx.get("upsert")
         fresh = [m for m in ctx.get("allergy_matches") or [] if not self.tree.was_notified(allergy_fingerprint(m))]
         if fresh:  # an overlap already told falls through: the document's next reason (a correction) is still news
-            return "allergy_match", [c for m in fresh for c in (m.left, m.right)]
+            return "allergy_match", [c for m in fresh for c in (m.left, m.right, *m.more)]
         if ctx.get("medication_mentions"):
             return "document_mentions_medication", [c for m in ctx["medication_mentions"] for c in (m.left, m.right)]
         if src is not None and up is not None:

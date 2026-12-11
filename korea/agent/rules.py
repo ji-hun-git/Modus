@@ -16,10 +16,13 @@ from __future__ import annotations
 
 import calendar
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date
 
+from .lexicon import PARTICLES
 from .model import Citation, Episode, Fact, Match, Source, Tree
+from .sources._common import code_allergen_ids
 
 RULE_KEY = "rule.colorectal_second_stage"
 UNVERIFIED = "확인 필요"
@@ -218,6 +221,42 @@ def covers(side: Citation, cites: list[Citation]) -> bool:
                for c in cites)
 
 
+# Code dictionary (R98), no K source: the hydrate and salt suffixes a printed drug name carries after its active substance
+# (아목시실린수화물, 아목시실린나트륨, 암로디핀베실산염). One of them, the longest that fits, is taken off a name before two
+# names are compared, and only when at least two syllables stay, so a bare 칼슘 or 나트륨 never matches everything.
+SALT_SUFFIXES = tuple(sorted((
+    "수화물", "일수화물", "이수화물", "삼수화물",
+    "염산염", "황산염", "인산염", "질산염", "베실산염", "말레산염", "메실산염", "푸마르산염", "타르타르산염", "시트르산염", "숙신산염",
+    "아세트산염", "브롬화수소산염",
+    "나트륨", "칼륨", "칼슘"), key=len, reverse=True))
+
+
+# A base that is only an anion names no drug by itself: 염화나트륨 and 염화칼륨 are two substances, so a salt suffix after one
+# of these is part of the name and is never stripped (a base like 아목시실린 is a drug; 인산, 염화 are not).
+ANION_BASES = frozenset({"염화", "탄산", "탄산수소", "인산", "인산수소", "황산", "질산", "구연산", "아세트산", "젖산", "글루콘산",
+                         "수산화", "산화", "브롬화", "요오드화", "불화"})
+
+
+def _substance(name: str) -> str:
+    """A substance name as compared: NFKC, no spacing, one trailing particle taken off (아스피린을 -> 아스피린), then one
+    salt or hydrate suffix (SALT_SUFFIXES) taken off."""
+    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", name))
+    for particle in PARTICLES:
+        if text.endswith(particle) and len(text) - len(particle) >= 2:
+            text = text[: -len(particle)]
+            break
+    for suffix in SALT_SUFFIXES:
+        if text.endswith(suffix) and len(text) - len(suffix) >= 2 and text[: -len(suffix)] not in ANION_BASES:
+            return text[: -len(suffix)]
+    return text
+
+
+def same_substance(a: str, b: str) -> bool:
+    """Two printed substance names are the same substance when they are equal as _substance reads them. No code table:
+    ATC files one substance under several codes (aspirin is B01AC06 and N02BA01), so the name is the identity."""
+    return bool(_substance(a)) and _substance(a) == _substance(b)
+
+
 def allergy_matches(tree: Tree, source_id: str) -> list[Match]:
     src = tree.source(source_id)
     if src is None:
@@ -226,19 +265,28 @@ def allergy_matches(tree: Tree, source_id: str) -> list[Match]:
                  and a.status not in NOT_AN_ALLERGY_NOW for f in _facts(a, "allergy.substance")]
     out: list[Match] = []
     for f in _facts(src, "med.ingredient"):
-        if not f.code.startswith("ATC:"):
-            continue
-        code = f.code[4:]
+        code = f.code[4:] if f.code.startswith("ATC:") else ""
         for a, af in allergies:
-            if af.code.startswith("ATC:") and af.code[4:] and code.startswith(af.code[4:]):
+            if code and af.code.startswith("ATC:") and af.code[4:] and code.startswith(af.code[4:]):
                 out.append(Match("medication_allergy", _cite(src, f), _cite(a, af),
                                  f"ATC {code} ⊂ {af.code[4:]}"))
-    for f in _facts(src, "food.allergen"):
-        if not f.code.startswith("ALLERGEN:"):
-            continue
+            elif not code_allergen_ids(af.code) and same_substance(af.value, f.value):   # a medication allergy, whatever its ATC code
+                out.append(Match("medication_allergy", _cite(src, f), _cite(a, af), f"성분명 일치: {af.value}"))
+    # A declared (함유) allergen and a cross-contact (혼입) allergen are matched apart; one allergen is declared or may-contain
+    # on a label, declared first. One match per allergen and kind: the first line leads, the other lines that name it follow.
+    declared = {i for f in _facts(src, "food.allergen") for i in code_allergen_ids(f.code)}
+    for key, kind, tail in (("food.allergen", "food_allergy", ""), ("food.may_contain", "food_may_contain", " (혼입 표시)")):
         for a, af in allergies:
-            if af.code == f.code:
-                out.append(Match("food_allergy", _cite(src, f), _cite(a, af), f"ALLERGEN {f.code[9:]}"))
+            groups: dict[tuple[str, ...], list[Citation]] = {}
+            for f in _facts(src, key):
+                common = tuple(i for i in code_allergen_ids(f.code) if i in code_allergen_ids(af.code)
+                               and (key == "food.allergen" or i not in declared))
+                if common:
+                    lines = groups.setdefault(common, [])
+                    if _cite(src, f) not in lines:
+                        lines.append(_cite(src, f))
+            for common, lines in groups.items():
+                out.append(Match(kind, lines[0], _cite(a, af), f"ALLERGEN {','.join(common)}{tail}", tuple(lines[1:])))
     return out
 
 
@@ -275,7 +323,7 @@ def record_links(tree: Tree, episodes: list[Episode], matches: list[Match]) -> N
             _link_once(tree, a, "PRECEDES", b, {"episode": ep.episode_id})
         for n in nodes:
             _link_once(tree, n, "PART_OF", f"episode:{ep.episode_id}", {"stage": ep.stage})
-    rels = {"medication_allergy": "MATCHES_ALLERGY", "food_allergy": "MATCHES_ALLERGY",
+    rels = {"medication_allergy": "MATCHES_ALLERGY", "food_allergy": "MATCHES_ALLERGY", "food_may_contain": "MATCHES_ALLERGY",
             "document_mentions_medication": "MENTIONS_MEDICATION"}
     for m in matches:
         ev = {"kind": m.kind, "basis": m.basis,
