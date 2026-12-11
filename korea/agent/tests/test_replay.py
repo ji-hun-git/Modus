@@ -43,7 +43,7 @@ def test_template_replay_writes_all_outputs(tmp_path):
 def test_replay_prints_the_glasses_view_of_each_photo_answer(tmp_path, capsys):
     run_replay(PERSONA, tmp_path / "a.sqlite3", tmp_path / "out")
     shown = [x for x in capsys.readouterr().out.splitlines() if x.startswith("glasses: ")]
-    assert shown[0] == "glasses: ⏳ 흑미 주먹밥 안내문 기간 | 휴대폰에 메뉴 8개 정리" and len(shown) == 6   # e18, e20, e21, e24, e25, e26
+    assert shown[0] == "glasses: ⏳ 흑미 주먹밥 안내문 기간 | 휴대폰에 메뉴 8개 정리" and len(shown) == 5   # the glasses events e18, e20, e21, e24, e26 (e25 is a phone photo)
 
 
 def test_existing_db_requires_fresh(tmp_path):

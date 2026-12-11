@@ -247,7 +247,10 @@ def hud_lines(items: list[QueryItem], unreadable: int = 0) -> tuple[str, ...]:
 
 
 def reply_hud(card: Card | None) -> tuple[str, ...]:
-    return ((card.title[:TITLE_CHARS],) if card is not None else ()) + (MORE_ON_PHONE,)
+    title = ""
+    if card is not None:
+        title = card.title if len(card.title) <= TITLE_CHARS else card.title[:TITLE_CHARS].rstrip() + "…"
+    return ((title,) if title else ()) + (MORE_ON_PHONE,)
 
 
 def phone_body(answer: QueryAnswer, cards: CardRenderer) -> str:

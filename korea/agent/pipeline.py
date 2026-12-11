@@ -153,7 +153,7 @@ def _info(**over: Any) -> dict:
     return {"runner": "", "tool_calls": [], "verifier": [], "untrusted_instructions": [], "memo_dropped": "",
             "memo_citations": [], "agent_stop": {}, "usage": {}, "agent_error": "", "load_error": "", "citations_dropped": 0,
             "rationale_chars": 0, "votes": {}, "plan": {}, "note_items": {}, "plan_seed": "", "chat": {},
-            "glasses_ms": {}, "item_states": {}, **over}
+            "glasses_ms": {}, "item_states": {}, "hook_error": "", **over}
 
 
 def build_prep_context(tree: Tree, profile: Profile, event: Event, a: prep.Appointment, today: str) -> dict:
@@ -295,7 +295,7 @@ class Pipeline:
         untrusted = info["untrusted_instructions"]
         usage = {"usage": info["usage"]} if info["usage"] else {}
         votes = {"votes": info["votes"]} if info["votes"] else {}
-        prep_counts = {k: info[k] for k in ("plan", "note_items", "plan_seed", "chat", "glasses_ms", "item_states")
+        prep_counts = {k: info[k] for k in ("plan", "note_items", "plan_seed", "chat", "glasses_ms", "item_states", "hook_error")
                        if info[k]}  # counts and timings only, never item or question text
         self._trace({**usage, **votes, **prep_counts, "event_id": subject.event_id, "at": at, "type": subject.type,
                      "trigger": trigger.event_id,
@@ -534,19 +534,22 @@ class Pipeline:
         items, excluded, unreadable = code_states(frame, kind, src, self.tree, datetime.fromisoformat(event.at))
         code = QueryAnswer(frame.place, kind, tuple(items), hud_lines(items, unreadable), excluded, unreadable)
         code_ms = _ms(started)
-        if self.on_glasses_code is not None:
-            self.on_glasses_code(code)  # the glasses lines go out before any model call
         info = _info(chat=meta)
+        problems = answer_problems(code, self.tree)  # the code items are the ones that must hold
+        if not problems and device == "glasses" and self.on_glasses_code is not None:
+            try:
+                self.on_glasses_code(code)  # a checked answer goes out before any model call
+            except Exception as exc:  # noqa: BLE001 - a display failure never breaks the event
+                info["hook_error"] = type(exc).__name__
         answer = code
-        guesses = self._guesses(event, today, src, frame, kind, code, info)
+        guesses = [] if problems else self._guesses(event, today, src, frame, kind, code, info)
         if guesses:
             merged = _with_guesses(code.items, guesses)
             better = dataclasses.replace(code, items=merged, hud=hud_lines(list(merged), unreadable))
-            if (problems := answer_problems(better, self.tree)):
-                info["verifier"] += [f"guesses_dropped:{x}" for x in problems]  # the code answer alone is shown
+            if (bad := answer_problems(better, self.tree)):
+                info["verifier"] += [f"guesses_dropped:{x}" for x in bad]  # the code answer alone is shown
             else:
                 answer = better
-        problems = answer_problems(code, self.tree)  # the code items are the ones that must hold
         cites = list(dict.fromkeys(c for i in answer.items for c in i.citations))
         info["item_states"] = dict(Counter(i.state for i in answer.items))
         if problems:

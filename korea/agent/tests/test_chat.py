@@ -91,7 +91,7 @@ def test_photo_that_fails_to_load(tmp_path):
     pipe = persona_pipeline(tmp_path)
     (d,) = run_more(pipe, [chat("q1", "2026-11-18T12:30:00+09:00", "photos/not_there.json")])
     assert (d.decision, d.reason_code) == ("act", "chat_answer") and d.citations == []
-    assert d.card.title == "사진 파일을 읽지 못했습니다." and d.chat.hud == ("사진 파일을 읽지 못했습니", "휴대폰에서 자세히")
+    assert d.card.title == "사진 파일을 읽지 못했습니다." and d.chat.hud == ("사진 파일을 읽지 못했습니…", "휴대폰에서 자세히")
     assert trace(tmp_path, "q1")["load_error"] == "FileNotFoundError" and outbox_lines(tmp_path) == []
 
 
@@ -105,7 +105,9 @@ def test_text_only_question_gets_the_placeholder(tmp_path):
 
 
 def test_reply_hud():
-    assert reply_hud(Card("가" * 20, "b", "")) == ("가" * 14, "휴대폰에서 자세히")
+    assert reply_hud(Card("가" * 20, "b", "")) == ("가" * 14 + "…", "휴대폰에서 자세히")
+    assert reply_hud(Card("가" * 13 + " 나나", "b", "")) == ("가" * 13 + "…", "휴대폰에서 자세히")   # trailing space stripped
+    assert reply_hud(Card("가" * 14, "b", ""))[0] == "가" * 14
     assert reply_hud(None) == ("휴대폰에서 자세히",)
 
 
@@ -155,6 +157,36 @@ def test_instruction_line_cannot_be_cited_in_an_answer(tmp_path):
     assert answer_problems(d.query, pipe.tree) == []
 
 
+def test_a_failing_code_answer_is_never_drawn(tmp_path, monkeypatch):
+    import korea.agent.pipeline as pl
+    seen = []
+    monkeypatch.setattr(pl, "answer_problems", lambda answer, tree: ["hud_too_long"])
+    pipe = persona_pipeline(tmp_path, lambda tree, profile: _Spy(tree, profile, seen))
+    pipe.on_glasses_code = lambda answer: seen.append("hud")
+    run_events(pipe, list(HOLD_BASE))
+    (d,) = run_more(pipe, [chat("q1", "2026-11-18T12:30:00+09:00", BUNSIK)])
+    assert seen == [] and (d.decision, d.reason_code, d.chat.hud) == ("hold", "unverified_output", ())
+
+
+def test_the_hook_is_for_glasses_only_and_cannot_break_the_event(tmp_path):
+    seen = []
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, list(HOLD_BASE))
+    pipe.on_glasses_code = lambda answer: seen.append(answer.hud)
+    run_more(pipe, [chat("p1", "2026-11-18T12:30:00+09:00", BUNSIK, device="phone")])
+    assert seen == []
+    run_more(pipe, [chat("g1", "2026-11-18T12:31:00+09:00", BUNSIK)])
+    assert len(seen) == 1
+
+    def boom(answer):
+        raise OSError("display gone")
+
+    pipe.on_glasses_code = boom
+    (d,) = run_more(pipe, [chat("g2", "2026-11-18T12:32:00+09:00", BUNSIK)])
+    assert (d.decision, d.reason_code, d.verified) == ("act", "query_answer", True)
+    assert trace(tmp_path, "g2")["hook_error"] == "OSError" and "display gone" not in (tmp_path / "trace.jsonl").read_text(encoding="utf-8")
+
+
 def test_a_bad_code_item_holds_the_answer(tmp_path, monkeypatch):
     import korea.agent.pipeline as pl
     monkeypatch.setattr(pl, "answer_problems", lambda answer, tree: ["hud_too_long"])
@@ -176,7 +208,7 @@ def test_document_photo_goes_through_b(tmp_path):
     (again,) = run_more(pipe, [chat("q2", "2026-11-20T18:05:00+09:00", VISIT_PHOTO)])
     assert (again.decision, again.reason_code, again.gate) == ("silent", "duplicate", "dedupe")
     assert again.card.body == "기록에 넣어 두었습니다. 새로 알릴 내용은 찾지 못했습니다."
-    assert again.chat.hud == ("기록에 넣어 두었습니다. ", "휴대폰에서 자세히")
+    assert again.chat.hud == ("기록에 넣어 두었습니다.…", "휴대폰에서 자세히")
 
 
 def test_document_photo_in_quiet_hours_is_decided_not_held(tmp_path):
