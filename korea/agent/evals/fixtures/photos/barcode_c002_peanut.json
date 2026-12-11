@@ -1,0 +1,17 @@
+{
+  "C002": {
+    "total_count": "1",
+    "row": [
+      {
+        "PRDLST_REPORT_NO": "200000000002",
+        "PRDLST_NM": "합성 바삭한 쿠키",
+        "RAWMTRL_NM": "밀가루(국산), 땅콩분말, 설탕, 식물성유지",
+        "RAWMTRL_ORDNO": "1"
+      }
+    ],
+    "RESULT": {
+      "MSG": "정상 처리되었습니다. (합성 응답)",
+      "CODE": "INFO-000"
+    }
+  }
+}

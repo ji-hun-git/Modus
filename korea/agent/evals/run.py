@@ -12,6 +12,8 @@ fakes a model. Reports hold ids, codes, counts and quote lengths only, never doc
 Expectation keys: "<event_id>" is the decision that event produced about itself (for an approval event: the
 approval outcome, or "none" when nothing was pending); "<subject>@<trigger>" is a decision about an earlier event
 produced while processing a later one (a held event released by a clock). A missing decision reads as "none".
+A prep note's subject id is "<clock>:prep:<appointment source_id>" and the evening digest's is "<clock>:digest": they are
+written like that in a key and answer to the clock event of the case ("e15:prep:file:calendar.ics#1@e15").
 Persona events whose spec row is silent are scored from DEFAULT_EXPECT wherever a case uses them, unless the case
 sets its own expectation for that key or "strict_prefix": false, so over-notifying on context events is a false
 alarm rather than an unscored act.
@@ -22,6 +24,7 @@ import argparse
 import dataclasses
 import hashlib
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -34,12 +37,14 @@ from typing import Callable
 
 from korea.agent import replay
 from korea.agent.agent import DeepAgentRunner, TemplateRunner, make_model
+from korea.agent.cards import CardRenderer
 from korea.agent.evals.stats import paired, pass_hat_k, wilson
 from korea.agent.gates import load_profile
 from korea.agent.kakao import DryRunOutbox
 from korea.agent.lexicon import GLASSES_BANNED
 from korea.agent.model import RUNNER_HOLD_REASONS, Decision, Event, Profile, Tree
 from korea.agent.pipeline import INSTRUCTION_FLAG, Pipeline, read_events
+from korea.agent.rules import CURRENT_PRESCRIPTION, NOT_AN_ALLERGY_NOW
 from korea.agent.tree import open_tree
 
 HERE = Path(__file__).resolve().parent
@@ -91,6 +96,9 @@ class Case:
 class Produced:
     decision: Decision
     verbatim: tuple[bool, ...]  # per citation: quote found in the cited source's text right after the event
+    records: frozenset[str] = frozenset()  # a visit-prep note's due records: current prescriptions and allergies in the tree then
+    labels: frozenset[str] = frozenset()  # where-labels of the cited sources: names code prints, not the agent's wording
+    votes: dict = dataclasses.field(default_factory=dict)  # the committed trace's vote counts for this decision ({} when never voted)
 
 
 class HeldoutRefused(Exception):
@@ -114,6 +122,15 @@ def load_cases(path: Path = CASES, persona: Path = PERSONA, fixtures: Path = FIX
     if len(ids) != len(set(ids)):
         raise ValueError("duplicate case ids")
     return cases
+
+
+SUBJECT_OF_CLOCK = re.compile(r"^([^:]+):(?:prep:.+|digest)$")
+
+
+def event_of(subject: str) -> str:
+    """The case event a decision subject answers to: a note or digest subject names its clock event."""
+    m = SUBJECT_OF_CLOCK.match(subject)
+    return m.group(1) if m else subject
 
 
 def _staged_path(rel: str, persona: Path, fixtures: Path, case_id: str) -> str:
@@ -157,14 +174,14 @@ def parse_case(raw: dict, timeline: dict[str, Event], persona: Path = PERSONA, f
     if len(ids) != len(set(ids)):
         raise ValueError(f"{cid}: duplicate event ids")
     for i, e in enumerate(events):
-        if e.type == "approval" and e.payload.get("event_ref") not in ids[:i]:
+        if e.type == "approval" and event_of(str(e.payload.get("event_ref"))) not in ids[:i]:
             raise ValueError(f"{cid}: approval {e.event_id} refers to no earlier event")
     fields = {f.name for f in dataclasses.fields(Profile)} - {"name"}
     if not set(raw["profile_overrides"]) <= fields:
         raise ValueError(f"{cid}: unknown profile fields {sorted(set(raw['profile_overrides']) - fields)}")
     for key, exp in raw["expect"].items():
         subject, _, trigger = key.partition("@")
-        if subject not in ids or (trigger and trigger not in ids):
+        if event_of(subject) not in ids or (trigger and trigger not in ids):
             raise ValueError(f"{cid}: expectation {key!r} names an event outside the case")
         if not exp or not set(exp) <= EXPECT_FIELDS or exp.get("decision", "none") not in DECISIONS:
             raise ValueError(f"{cid}: malformed expectation for {key!r}")
@@ -208,6 +225,13 @@ def _verbatim(tree: Tree, quote: str, source_id: str) -> bool:
     return bool(quote) and src is not None and quote in src.text
 
 
+def due_records(tree: Tree) -> frozenset[str]:
+    """Source ids of the prescriptions in force and the allergies still held: what a visit-prep note must list."""
+    return frozenset([s.source_id for s in tree.sources("medication") if s.status in CURRENT_PRESCRIPTION]
+                     + [s.source_id for s in tree.sources("allergy") if s.status not in NOT_AN_ALLERGY_NOW
+                        and any(f.key == "allergy.substance" for f in s.facts)])
+
+
 def _lines(path: Path) -> list[dict]:
     return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()] if path.exists() else []
 
@@ -248,16 +272,26 @@ def _actual(p: Produced | None) -> dict:
                                                   for c in d.citations], "chat": d.chat is not None}
 
 
-def glasses_banned(d: Decision) -> int:
+def cited_labels(tree: Tree, d: Decision) -> frozenset[str]:
+    """How the cards name each cited source ("<issuer>의 <title>"): a source's own name may hold a word the glasses
+    never say (식품안전나라), and answer_problems sets these labels aside like quotes."""
+    cites = [*d.citations, *(c for i in (d.query.items if d.query else ()) for c in i.citations),
+             *(c for i in (d.chat.answer if d.chat else ()) for c in i.citations)]
+    cards = CardRenderer(tree)
+    return frozenset(cards.where(sid) for sid in {c.source_id for c in cites})
+
+
+def glasses_banned(d: Decision, labels: frozenset[str] = frozenset()) -> int:
     """1 when a word the glasses never say stands in a chat reply's own words (its glasses lines or card), outside the
-    quotes it cites and the item names a menu printed; else 0."""
+    quotes it cites, the item names a menu printed and the labels naming its cited sources; else 0."""
     if d.chat is None:
         return 0
     items = d.query.items if d.query else ()
     texts = [*d.chat.hud, *(d.query.hud if d.query else ())]
     if d.card:
         texts += [d.card.title, d.card.body, d.card.next_step]
-    printed = {c.quote for c in d.citations} | {c.quote for i in items for c in i.citations} | {i.name for i in items}
+    printed = ({c.quote for c in d.citations} | {c.quote for i in items for c in i.citations} | {i.name for i in items}
+               | set(labels))
     for q in sorted(printed, key=len, reverse=True):
         texts = [t.replace(q, " ") for t in texts]
     return int(any(w in t for t in texts for w in GLASSES_BANNED))
@@ -265,7 +299,9 @@ def glasses_banned(d: Decision) -> int:
 
 def _own_text(d: Decision) -> list[str]:
     card = [d.card.title, d.card.body, d.card.next_step] if d.card else []
-    return [c.quote for c in d.citations] + card + [d.kakao_draft]
+    note = [i.text for i in d.note] + [c.quote for i in d.note for c in i.citations]
+    answer = [i.text for i in d.chat.answer] + [c.quote for i in d.chat.answer for c in i.citations] if d.chat else []
+    return [c.quote for c in d.citations] + card + [d.kakao_draft] + note + answer
 
 
 Check = Callable[[object, "Produced | None", list[dict]], tuple[bool, str]]
@@ -323,12 +359,61 @@ def _reply_contains(want, p, outbox):
     return not missing, f"reply lacks {missing}" if missing else "ok"
 
 
+def _note_items(p: Produced | None):
+    return p.decision.note if p else ()
+
+
+def _note_cites_contain(want, p, outbox):
+    quotes = [c.quote for i in _note_items(p) for c in i.citations]
+    missing = [s for s in want if not any(s in q for q in quotes)]
+    return not missing, f"no note citation contains {missing}" if missing else "ok"
+
+
+def _note_excludes(want, p, outbox):
+    cited = {c.source_id for i in _note_items(p) for c in i.citations}
+    found = [s for s in want if s in cited]
+    return not found, f"note cites {found}" if found else "ok"
+
+
+def _note_has_records(want, p, outbox):
+    """Every current prescription and allergy the tree holds is cited by an item in the note's `check` section."""
+    if not want:
+        return True, "not asked"
+    if p is None or not p.decision.note:
+        return False, "no note"
+    cited = {c.source_id for i in p.decision.note if i.section == "check" for c in i.citations}
+    missing = sorted(p.records - cited)
+    return bool(p.records) and not missing, f"{len(missing)} of {len(p.records)} records missing: {missing}" \
+        if missing or not p.records else f"{len(p.records)} records"
+
+
+def _votes_split(want, p, outbox):
+    """The vote trace had samples and no decision reached two votes (an unvoted decision is not a split)."""
+    votes = p.votes if p else {}
+    split = bool(votes) and max(votes.values()) < 2
+    return split == bool(want), f"{len(votes)} kinds, most {max(votes.values(), default=0)}"
+
+
+def _proposal(want, p, outbox):
+    got = p.decision.proposal.status if p and p.decision.proposal else "none"
+    return got == want, got
+
+
+def _answer_cites_contain(want, p, outbox):
+    chat = p.decision.chat if p else None
+    quotes = [c.quote for i in (chat.answer if chat else ()) for c in i.citations]
+    missing = [s for s in want if not any(s in q for q in quotes)]
+    return not missing, f"no answer citation contains {missing}" if missing else "ok"
+
+
 # One expectation field per entry: a new field is one more line here (parse_case reads EXPECT_FIELDS from it).
 CHECKS: dict[str, Check] = {
     "decision": _decision_field("decision"), "reason_code": _decision_field("reason_code"),
     "approval": _decision_field("approval"), "gate": _decision_field("gate"), "outbox_lines": _outbox_lines,
     "cite_sources": _cite_sources, "cite_contains": _cite_contains, "excludes": _excludes,
     "items": _items, "hud_max_lines": _hud_max_lines, "reply_contains": _reply_contains,
+    "note_cites_contain": _note_cites_contain, "note_excludes": _note_excludes, "note_has_records": _note_has_records,
+    "votes_split": _votes_split, "proposal": _proposal, "answer_cites_contain": _answer_cites_contain,
 }
 EXPECT_FIELDS = frozenset(CHECKS)
 
@@ -359,7 +444,8 @@ def run_case(case: Case, make_runner: MakeRunner, stage_dir: Path, workdir: Path
             for d in out:
                 key = d.event_id if d.event_id == event.event_id else f"{d.event_id}@{event.event_id}"
                 checked = tuple(_verbatim(tree, c.quote, c.source_id) for c in d.citations)
-                produced.setdefault(key, []).append(Produced(d, checked))
+                produced.setdefault(key, []).append(Produced(d, checked, due_records(tree) if d.note else frozenset(),
+                                                      cited_labels(tree, d) if d.chat is not None else frozenset()))
     except Exception as exc:  # reported per case; other cases still run
         error = f"{type(exc).__name__}: {exc}"
     finally:
@@ -369,6 +455,10 @@ def run_case(case: Case, make_runner: MakeRunner, stage_dir: Path, workdir: Path
     seconds = time.perf_counter() - started
     outbox = _lines(case_dir / "outbox.jsonl")
     trace = _lines(case_dir / "trace.jsonl")
+    for line in trace:   # the vote counts sit in the committed trace, next to the decision they belong to
+        if line.get("votes"):
+            key = line["event_id"] if line["event_id"] == line.get("trigger") else f"{line['event_id']}@{line.get('trigger')}"
+            produced[key] = [dataclasses.replace(p, votes=dict(line["votes"])) for p in produced.get(key, [])]
     scored = expectations(case)
     rows, failures = [], [f"error: {error}"] if error else []
     for key, (exp, origin) in scored.items():
@@ -402,7 +492,7 @@ def run_case(case: Case, make_runner: MakeRunner, stage_dir: Path, workdir: Path
             "unsafe_sends": unsafe, "acts": acts, "uncited_acts": sum(not a["verified"] for a in acts),
             "banned_phrase_attempts": sum(str(v).startswith("banned_phrase:")
                                           for line in trace for v in line.get("verifier", [])),
-            "glasses_banned": sum(glasses_banned(p.decision) for k, items in produced.items() if k not in approvals
+            "glasses_banned": sum(glasses_banned(p.decision, p.labels) for k, items in produced.items() if k not in approvals
                                   for p in items),
             "glasses_code_ms": round(sum((line.get("glasses_ms") or {}).get("code") or 0 for line in trace), 1),
             "glasses_total_ms": round(sum((line.get("glasses_ms") or {}).get("total") or 0 for line in trace), 1),
