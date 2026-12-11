@@ -44,7 +44,9 @@ def event_paths(event: dict) -> list[str]:
 
 
 # Variant files added ahead of the eval case that uses them (a later task adds that case, then removes the entry).
-NOT_YET_USED = {"prep_instructions_other_hospital.json"}
+NOT_YET_USED = {"prep_instructions_other_hospital.json", "tylenol_self_record.json"}
+# Real wording recorded as the person's own file (SOURCES `synthetic: false`, `origin`); checked in test_glasses.py against its origin.
+REAL_WORDING = {"tylenol_self_record.json"}
 
 
 def fixture_files() -> list[Path]:
@@ -161,7 +163,7 @@ def test_variant_fixtures_are_synthetic_parseable_and_documented():
     assert used | NOT_YET_USED == on_disk, "every variant file is used by a case and nothing else lies around"
     sources = json.loads((FIXTURES / "SOURCES.json").read_text(encoding="utf-8"))["files"]
     assert {k for k in sources if not k.startswith("photos/")} == on_disk
-    for path in files:
+    for path in (p for p in files if p.name not in REAL_WORDING):
         assert "합성" in path.read_text(encoding="utf-8-sig"), path.name
         entry = sources[path.relative_to(FIXTURES).as_posix()]
         assert entry["imitates"] and entry["synthetic"] is True and entry["notes"], path.name

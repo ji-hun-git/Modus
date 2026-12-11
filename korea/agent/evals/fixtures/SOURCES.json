@@ -137,6 +137,28 @@
       ],
       "synthetic": true,
       "notes": "Same lines as korea/fixtures/persona/visit_record_copy_1120.txt, photographed. K7 is a statement of the right to a copy and has no page opened for it; the kind of document is decided by code, not declared by the device. Frame written by hand: ocr.engine is \"none\" because tesserocr and tessdata are not installed in this environment, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is reported as not_verified against a real engine."
+    },
+    "tylenol_self_record.json": {
+      "imitates": "식약처 의약품개요정보(e약은요) getDrbEasyDrugList JSON response: header/body/items with itemName, entpName, itemSeq, atpnWarnQesitm, atpnQesitm, intrcQesitm",
+      "origin": "korea/labels.json",
+      "derived_from": "korea/labels.json (타이레놀정500밀리그람(아세트아미노펜), itemSeq 202106092)",
+      "urls": [
+        "https://apis.data.go.kr/1471000/DrbEasyDrugInfoService/getDrbEasyDrugList"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-11",
+      "spec_ref": [],
+      "synthetic": false,
+      "notes": "The item's intrcQesitm, atpnWarnQesitm and atpnQesitm paragraphs are copied verbatim from korea/labels.json (real MFDS e약은요 wording, retrieved there 2026-12-02); only the header/body wrapper and the join of paragraphs with line breaks are added. It stands for a label the person recorded themselves (본인이 기록한 약 설명서), so the wording is real and the recording is a test setup, not a claim about any person."
+    },
+    "photos/pub_menu.json": {
+      "imitates": "Already-read text lines of a phone photo of a pub menu board (priced drink and dish lines)",
+      "urls": [],
+      "opened": [],
+      "retrieved": "2026-12-11",
+      "spec_ref": [],
+      "synthetic": true,
+      "notes": "Three priced lines (생맥주 500cc, 소주, 두부김치) for label_interaction: the drink words are a code dictionary (lexicon.LABEL_FOOD_WORDS), and 두부김치 must not match by substring. Frame written by hand: ocr.engine is \"none\" because tesserocr and tessdata are not installed in this environment, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is reported as not_verified against a real engine."
     }
   }
 }

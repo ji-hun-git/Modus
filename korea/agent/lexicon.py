@@ -35,6 +35,12 @@ CROSS_CONTACT = (re.compile(r"(?P<w>.+?)\s*(?:을|를)?\s*사용한 제품과 �
 # Glasses-only words the agent never says (project rule in the plan's global constraints; no K source).
 GLASSES_BANNED = ("안전", "먹어도", "괜찮")
 
+# Code dictionary (not an official list, no K source): the drink and milk names a printed menu line can carry, keyed by the
+# word a drug label's own text uses (음주, 알코올, 술, 우유). A label word counts when a token of the label line starts with it
+# (음주하지, 술을 yes; 수술, 기술 no); a menu item counts when a whole token of its line is one of the names.
+_DRINKS = ("소주", "맥주", "생맥주", "막걸리", "와인")
+LABEL_FOOD_WORDS = {"음주": _DRINKS, "알코올": _DRINKS, "술": _DRINKS, "우유": ("우유", "라떼")}
+
 _SPLIT = re.compile(r"[\s,·/():—]+")
 
 

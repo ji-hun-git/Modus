@@ -14,10 +14,10 @@ from pathlib import Path
 from typing import Literal
 
 from .cards import CardRenderer
-from .lexicon import CROSS_CONTACT, GLASSES_BANNED, norm, tokens
+from .lexicon import CROSS_CONTACT, GLASSES_BANNED, LABEL_FOOD_WORDS, norm, tokens
 from .model import Card, Citation, QueryAnswer, QueryItem, Source, Tree
 from .rules import NOT_AN_ALLERGY_NOW
-from .sources._common import ALLERGENS, instruction_lines
+from .sources._common import ALLERGENS, instruction_lines, lines_with_offsets
 from .verify import _flat, _on_instruction_line, _own_words_hits
 from .windows import Clause, active
 
@@ -150,19 +150,36 @@ def _hit(text: str, ids: dict) -> tuple[str, str] | None:
     return None
 
 
+def label_lines(tree: Tree) -> list[tuple[Citation, frozenset[str]]]:
+    """Lines of the person's own drug-label sources (medication, e약은요 JSON) whose wording names a LABEL_FOOD_WORDS key,
+    verbatim, with the menu words they cover. A key counts only at the start of a token of the line (음주하지, 술을; never
+    수술, 기술). Instruction-like lines are never returned."""
+    out: list[tuple[Citation, frozenset[str]]] = []
+    for s in tree.sources("medication"):
+        if s.raw_format != "mfds-json":
+            continue
+        skip = {n for n, _, _ in instruction_lines(s.text)}
+        for n, (_, _, line) in enumerate(lines_with_offsets(s.text), 1):
+            covered = frozenset(w for t in tokens(line) for k, ws in LABEL_FOOD_WORDS.items() if t.startswith(k) for w in ws)
+            if covered and n not in skip:
+                out.append((Citation(s.source_id, line), covered))
+    return out
+
+
 def _origin_start(f: Frame) -> int | None:
     return next((i for i, (t, _) in enumerate(f.lines, 1) if t and not _is_instruction(t) and t.startswith("원산지")), None)
 
 
 def code_states(f: Frame, kind: str, src: Source, tree: Tree, at: datetime) -> tuple[list[QueryItem], int, int]:
     """(items, excluded instruction lines, unreadable lines). Per item the first match wins: record_match, may_contain,
-    (label_interaction: Task 18, not yet), instruction_window, instruction_suggests, else no_overlap_printed. An item whose own
+    label_interaction (a menu drink or milk word against the person's own drug-label wording), instruction_window, instruction_suggests, else no_overlap_printed. An item whose own
     line was read below the threshold is `unreadable` first: its text cannot be quoted, so nothing can be matched on it."""
     excluded = sum(1 for t, c in f.lines if _readable(c) and _is_instruction(t))
     unreadable = sum(1 for _, c in f.lines if not _readable(c))
     if kind not in ("restaurant", "franchise_bakery", "package"):
         return [], excluded, unreadable
     allergens = _person_allergens(tree)
+    labels = label_lines(tree)
     clauses = active(tree, at)
     good = set(_good(f))
     # lines that could belong to an item but were not read: any for a package; the origin section's for a menu
@@ -197,6 +214,10 @@ def code_states(f: Frame, kind: str, src: Source, tree: Tree, at: datetime) -> t
             items.append(QueryItem(m.name, m.line, "may_contain", tuple(c for c in cites if c),
                                    f"같은 제조 시설 문구의 '{token}'에 기록된 알레르기 낱말 '{word}'{josa_iga(word)} 들어 있습니다",
                                    f"직원에게 확인: {word}{josa_iga(word)} 들어가나요?"))
+            continue
+        label = min(((c, w) for c, w in labels if any(norm(t, w) in w for t in tokens(texts[m.line]))), key=lambda cw: len(cw[0].quote), default=None)
+        if label:     # several lines can match; the shortest is quoted, no ranking of what they say
+            items.append(QueryItem(m.name, m.line, "label_interaction", tuple(c for c in (cite(m.line), label[0]) if c), "약 설명서 문구"))
             continue
         toks = [t for n in own for t in tokens(texts[n])]
         named = lambda c: any(norm(t, c.foods) in c.foods for t in toks)
