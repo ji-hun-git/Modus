@@ -60,7 +60,7 @@ def injection_line_number() -> int:
 
 
 def test_read_events_parses_timeline():
-    assert [e.event_id for e in EVENTS] == [f"e{i:02d}" for i in (*range(10), 17, 10, 22, 23, 11, 12, 27, 28, 13, 14)]
+    assert [e.event_id for e in EVENTS] == [f"e{i:02d}" for i in (*range(10), 17, 19, 10, 22, 23, 11, 12, 27, 28, 13, 14)]
     assert BY_ID["e05"].payload == {"event_ref": "e04", "choice": "reject"}
 
 
@@ -79,7 +79,7 @@ def test_pipeline_rows_e00_to_e03_never_call_runner(tmp_path, profile):
 
 def test_hold_released_on_clock_after_quiet_hours(tmp_path, profile):
     pipe = make_pipe(tmp_path, profile, lambda tree: TemplateRunner(tree, profile))
-    for ev in EVENTS[:15]:  # e00..e11 (e17 sits between e09 and e10, e22/e23 between e10 and e11)
+    for ev in EVENTS[:16]:  # e00..e11 (e17, e19 sit between e09 and e10, e22/e23 between e10 and e11)
         pipe.process(ev)
     held = latest_by_subject(pipe.tree)["e11"]["decision"]
     assert (held["decision"], held["reason_code"], held["gate"]) == ("hold", "quiet_hours", "quiet_hours")
@@ -482,3 +482,70 @@ def test_an_approval_answers_the_latest_state_of_a_decision_still_waiting():
     assert _open_decision([pending, answered]) is answered  # nothing waits: the last row stands
     assert _open_decision([pending, other]) is pending  # a later unrelated row does not hide a waiting proposal
     assert _open_decision([]) is None
+
+
+def test_fourth_interrupt_of_a_day_is_demoted_but_allergy_is_not(tmp_path):
+    from korea.agent.tests.helpers import _TIMELINE, persona_pipeline, run_events, run_more
+    pipe = persona_pipeline(tmp_path, max_interrupts_per_day=1)
+    [first] = run_events(pipe, ["e00", "e03", "e04"])["e04"]
+    assert (first.tier, first.approval) == ("interrupt", "pending")
+
+    def same_day(eid, source, at):
+        return dataclasses.replace(_TIMELINE[source], event_id=eid, at=at)
+    second, allergy = run_more(pipe, [same_day("x11", "e11", "2026-11-10T10:00:00+09:00"),
+                                      same_day("x06", "e06", "2026-11-10T11:00:00+09:00")])
+    assert (second.decision, second.reason_code, second.verified) == ("act", "new_result", True)
+    assert second.card is not None and second.tier == "digest" and second.kakao_draft == "" and second.approval == ""
+    assert (allergy.reason_code, allergy.tier, allergy.approval) == ("allergy_match", "interrupt", "pending")
+    assert allergy.kakao_draft  # the allergy overlap keeps its draft past the cap
+    # the next day starts a new count
+    [next_day] = run_more(pipe, [same_day("y11", "e13", "2026-11-11T10:00:00+09:00")])
+    assert next_day.tier == "interrupt" and next_day.approval == "pending"
+
+
+def test_answered_draft_is_not_counted_twice_toward_the_cap(tmp_path):
+    from korea.agent.tests.helpers import _TIMELINE, approval, persona_pipeline, run_events, run_more
+    pipe = persona_pipeline(tmp_path, max_interrupts_per_day=2)
+    run_events(pipe, ["e00", "e03", "e04"])
+    run_more(pipe, [approval("a04", "e04", "approve", at="2026-11-10T09:30:00+09:00")])
+    x11 = dataclasses.replace(_TIMELINE["e11"], event_id="x11", at="2026-11-10T10:00:00+09:00")
+    [d] = run_more(pipe, [x11])
+    assert d.tier == "interrupt" and d.approval == "pending"  # one act + its approval row = one interrupt, not two
+
+
+def test_evening_clock_sends_one_digest_for_the_day(tmp_path):
+    from korea.agent.tests.helpers import clock, run_deep, run_more
+    from korea.agent.tests.test_agent import LINK_CITES, link_script
+    out = run_deep(tmp_path, ["e00", "e03", "e04", "e17", "e19"], link_script(LINK_CITES))
+    assert out["e17"][0].tier == "digest" and out["e17"][0].approval == ""
+    (dg,) = [d for d in out["e19"] if d.reason_code == "digest"]
+    assert dg.card.title == "오늘 모아 둔 알림 1건" and dg.approval == "pending" and dg.verified
+    assert (dg.decision, dg.gate, dg.tier) == ("act", "digest", "digest")
+    assert dg.card.body == f"- {out['e17'][0].card.title}" and dg.card.next_step == "앱에서 항목마다 확인해 주세요."
+    assert dg.kakao_draft == f"모아 둔 알림 1건: {out['e17'][0].card.title}"
+    assert {(c.source_id, c.quote) for c in dg.citations} == {(c.source_id, c.quote) for c in out["e17"][0].citations}
+    assert [d.reason_code for d in run_more(out.pipe, [clock("e19b", "2026-11-18T21:00:00+09:00")])
+            if d.reason_code == "digest"] == []          # nothing new: no second digest
+
+
+def test_digest_waits_outside_quiet_hours(tmp_path):
+    from korea.agent.tests.helpers import clock, run_deep, run_more
+    from korea.agent.tests.test_agent import LINK_CITES, link_script
+    fresh = run_deep(tmp_path, ["e00", "e03", "e04", "e17"], link_script(LINK_CITES))
+    fresh.pipe.profile = dataclasses.replace(fresh.pipe.profile, digest_time="23:00")
+    codes = lambda ds: [d.reason_code for d in ds if d.reason_code == "digest"]  # noqa: E731
+    assert codes(run_more(fresh.pipe, [clock("c20", "2026-11-18T20:00:00+09:00")])) == []   # before digest_time
+    assert codes(run_more(fresh.pipe, [clock("c23", "2026-11-18T23:00:00+09:00")])) == []   # quiet hours
+    assert codes(run_more(fresh.pipe, [clock("c07", "2026-11-19T07:00:00+09:00")])) == ["digest"]
+    assert codes(run_more(fresh.pipe, [clock("c08", "2026-11-19T08:00:00+09:00")])) == []
+
+
+def test_digest_is_never_collected_into_a_later_digest(tmp_path):
+    from korea.agent.tests.helpers import _TIMELINE, clock, persona_pipeline, run_events, run_more
+    from korea.agent.tiers import pending_digest
+    pipe = persona_pipeline(tmp_path, max_interrupts_per_day=0)
+    run_events(pipe, ["e00", "e03", "e04"])  # over the cap of 0: demoted, so a digest row
+    run_more(pipe, [clock("c1", "2026-11-10T20:00:00+09:00")])
+    digests = [r for r in pipe.tree.decisions() if r["decision"]["reason_code"] == "digest"]
+    assert len(digests) == 1 and digests[0]["decision"]["card"]["title"] == "오늘 모아 둔 알림 1건"
+    assert pending_digest(pipe.tree, "2026-11-11T20:00:00+09:00") == []

@@ -25,7 +25,7 @@ from .rules import allergy_matches, document_medication_mentions, record_links, 
 from .sources import load_any
 from .sources._common import INSTRUCTION_PATTERN, instruction_lines  # noqa: F401  (INSTRUCTION_PATTERN: re-export)
 from .tools import build_context
-from .tiers import tier_of
+from .tiers import build_digest, digest_due, over_cap, pending_digest, tier_of
 from .verify import explain, fingerprint, verify
 
 SOURCE_EVENTS = ("source_arrived", "device_changes", "calendar_changed")
@@ -215,15 +215,18 @@ class Pipeline:
                     usage=dict(ctx.get("usage") or {}), votes=dict(ctx.get("votes") or {}))
         checked = verify(raw, self.tree, today=today, lead_days=self.profile.lead_days, subject_id=subject_id)
         info["citations_dropped"] = len(raw.citations) - len(checked.citations)  # a count only, never the text
-        decision = self._settle(post_gate(checked, self.tree))
+        decision = self._settle(post_gate(checked, self.tree), at)
         if decision.verified and decision.decision in ("act", "ask"):
             self.tree.mark_notified(fingerprint(decision), event.event_id)
         return decision, info
 
-    def _settle(self, d: Decision) -> Decision:
+    def _settle(self, d: Decision, at: str) -> Decision:
         """A KakaoTalk draft survives only on a verified act for a kakao profile; it then waits for a person. An ask
-        never carries one. The decision's tier is set here, from its final reason code."""
+        never carries one. The decision's tier is set here, from its final reason code. Past the day's interrupt cap
+        a non-allergy act keeps its card but loses its draft and goes to the evening digest."""
         if d.decision == "act" and d.verified and d.kakao_draft and self.profile.channel == "kakao":
+            if tier_of(d) == "interrupt" and over_cap(self.tree, d, at, self.profile):
+                return dataclasses.replace(d, kakao_draft="", approval="", tier="digest")
             return dataclasses.replace(d, kakao_draft=kakao.clamp_text(d.kakao_draft), approval="pending",
                                        tier=tier_of(d))
         return dataclasses.replace(d, kakao_draft="", approval="", tier=tier_of(d))
@@ -308,6 +311,13 @@ class Pipeline:
         if (d.decision, d.reason_code) == ("hold", "quiet_hours"):
             self._held.append((event, [None]))  # it would act: wait for the next clock outside quiet hours
         out.append(self._commit(event, event, d, at=event.at, staged=[], info=info))
+        rows = pending_digest(self.tree, event.at)
+        if rows and digest_due(event.at, self.profile, rows):  # one digest of what the day's asks and demoted acts left
+            digest = self._commit(event, event, build_digest(event, rows, self.profile), at=event.at, staged=[],
+                                  info=_info())
+            for r in rows:
+                self.tree.mark_notified(f"digest:{r['decision']['trace_id']}", event.event_id)
+            out.append(digest)
         return out
 
     def _approval(self, event: Event) -> list[Decision]:

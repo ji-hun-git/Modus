@@ -6,7 +6,11 @@ digest:    collected into the evening digest (every ask, and the digest itself).
 """
 from __future__ import annotations
 
-from .model import RULE_BACKED_REASONS, Decision, Tier
+from datetime import datetime
+
+from . import kakao
+from .gates import in_quiet_hours, zone
+from .model import RULE_BACKED_REASONS, Card, Citation, Decision, Event, Profile, Tier, Tree
 
 INTERRUPT_REASONS = RULE_BACKED_REASONS + ("new_result", "correction", "visit_prep")
 DIGEST_REASONS = ("agent_link", "appointment_found", "digest")
@@ -22,3 +26,64 @@ def tier_of(d: Decision) -> Tier:
     if d.reason_code in DIGEST_REASONS:
         return "digest"
     return ""
+
+
+def _instant(at: str, profile: Profile) -> datetime:
+    t = datetime.fromisoformat(at)
+    where = zone(profile.timezone)
+    return t.replace(tzinfo=where) if t.tzinfo is None else t.astimezone(where)
+
+
+def _day(at: str, profile: Profile) -> str:
+    return _instant(at, profile).date().isoformat()
+
+
+def over_cap(tree: Tree, d: Decision, at: str, profile: Profile) -> bool:
+    """True when one more interrupt would pass the profile's daily allowance. The local day's count is its committed
+    interrupt rows that wait for or got an answer (an approval row is the same draft answered, never a second one);
+    allergy_match neither counts nor is ever capped."""
+    if d.reason_code == "allergy_match":
+        return False
+    today = _day(at, profile)
+    used = sum(1 for r in tree.decisions()
+               if r["type"] != "approval" and r["decision"].get("tier") == "interrupt"
+               and r["decision"].get("approval", "") != "" and r["decision"].get("reason_code") != "allergy_match"
+               and _day(r["at"], profile) == today)
+    return used >= profile.max_interrupts_per_day
+
+
+def digest_due(at: str, profile: Profile, pending: list[dict] | None = None) -> bool:
+    """The evening digest goes out once the local clock reaches digest_time, never in quiet hours. A slot that fell
+    in quiet hours is not lost: pending rows from an earlier local day make the next quiet-free moment due."""
+    if in_quiet_hours(at, profile.quiet_hours, profile.timezone):
+        return False
+    t = _instant(at, profile)
+    if f"{t.hour:02d}:{t.minute:02d}" >= profile.digest_time:
+        return True
+    return any(_day(r["at"], profile) < t.date().isoformat() for r in pending or [])
+
+
+def pending_digest(tree: Tree, at: str) -> list[dict]:
+    """Verified act/ask rows of the digest tier up to `at` that no digest has listed yet. Approval rows and the
+    digest itself are never collected."""
+    limit = datetime.fromisoformat(at)
+    rows: dict[str, dict] = {}
+    for r in tree.decisions():
+        d = r["decision"]
+        if (r["type"] != "approval" and d.get("verified") and d.get("decision") in ("act", "ask")
+                and d.get("tier") == "digest" and d.get("reason_code") != "digest"
+                and datetime.fromisoformat(r["at"]) <= limit and not tree.was_notified(f"digest:{d['trace_id']}")):
+            rows[d["trace_id"]] = r
+    return list(rows.values())
+
+
+def build_digest(event: Event, rows: list[dict], profile: Profile) -> Decision:
+    titles = [r["decision"]["card"]["title"] for r in rows]
+    cites = list(dict.fromkeys((c["source_id"], c["quote"]) for r in rows for c in r["decision"]["citations"]))
+    n = len(rows)
+    card = Card(f"오늘 모아 둔 알림 {n}건", "\n".join(f"- {t}" for t in titles), "앱에서 항목마다 확인해 주세요.")
+    on_kakao = profile.channel == "kakao"
+    draft = kakao.clamp_text(f"모아 둔 알림 {n}건: " + " / ".join(titles)) if on_kakao else ""
+    return Decision(event.event_id, "act", "digest", gate="digest", citations=[Citation(s, q) for s, q in cites],
+                    card=card, kakao_draft=draft, verified=True, approval="pending" if on_kakao else "",
+                    tier="digest")
