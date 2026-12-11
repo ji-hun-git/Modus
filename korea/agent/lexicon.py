@@ -30,8 +30,59 @@ SUGGEST = ("드십시오", "드세요", "드시되", "가볍게")
 # [K1] food-label cross-contact wording: "…을 사용한 제품과 같은 제조 시설에서 제조하고 있습니다" and "… 혼입 가능성 있음/혼입 가능"
 # (Ministry of Government Legislation interpretation 2026-03-09,
 # https://www.law.go.kr/LSW/cgmExpcInfoP.do?cgmExpcDatSeq=2406627&mode=2&ofiClsCd=350123).
-CROSS_CONTACT = (re.compile(r"(?P<w>.+?)\s*(?:을|를)?\s*사용한 제품과 같은 제조 시설에서 제조"),
-                 re.compile(r"(?P<w>.+?)\s*혼입\s*가능"))
+# The two cross-contact phrases themselves (K1 above); what they name stands before them, see split_cross_contact.
+CROSS_CONTACT = (re.compile(r"\s*(?:을|를)?\s*사용한\s*제품과\s*같은\s*제조\s*시설에서\s*제조(?:\s*하고\s*있습니다|\s*합니다|\s*함)?\.?"),
+                 re.compile(r"\s*혼입\s*가능(?:성\s*(?:이\s*)?있(?:음|습니다))?\.?"))
+_OPENING = re.compile(r"(?:이|본)\s*제품은")
+
+
+def split_cross_contact(line: str) -> tuple[list[tuple[int, int]], list[tuple[int, int, int]]]:
+    """Read one label line in two kinds of span: ([declaration spans (start, end)], [cross-contact word spans (start, end,
+    which phrase: index in CROSS_CONTACT)]). The words of a cross-contact phrase start after the last 함유, `:` (outside
+    parentheses), sentence end (`.` then a space or the line's end) or opening `이/본 제품은` that comes before them, and end
+    where the phrase begins. `(` and `,` never start them: K1's group names carry parentheses (알류(가금류), 조개류(굴,
+    전복, 홍합 포함)) and commas separate the list. What stands after a phrase is a declaration again. A span is read as
+    one or the other, never both, so one allergen on one line is declared or may-contain, not both."""
+    depth, level = [], 0
+    for ch in line:
+        depth.append(level)
+        level += (ch in "(（") - (ch in ")）")
+    found = sorted((m.start(), m.end(), i) for i, p in enumerate(CROSS_CONTACT) for m in p.finditer(line))
+    declared, cross, taken = [], [], 0
+    for ps, pe, which in found:
+        if ps < taken:
+            continue
+        start = taken
+        for m in re.finditer(r"함유|:|\.(?=\s|$)", line[taken:ps]):
+            if m.group() == "함유" or depth[taken + m.start()] == 0:
+                start = max(start, taken + m.end())
+        for m in _OPENING.finditer(line[taken:ps]):
+            if depth[taken + m.start()] == 0:
+                start = max(start, taken + m.end())
+        while start < ps and line[start] in " ,(（	":
+            start += 1
+        if start < taken:
+            continue
+        declared.append((taken, start))
+        if start < ps:
+            cross.append((start, ps, which))
+        taken = pe
+    declared.append((taken, len(line)))
+    return [(a, b) for a, b in declared if a < b], cross
+
+
+def split_list(text: str) -> list[str]:
+    """The items of a printed list: split on , ， 、 · / outside parentheses (조개류(굴, 전복) stays one item)."""
+    out, level, cur = [], 0, ""
+    for ch in text:
+        level += (ch in "(（") - (ch in ")）")
+        if ch in ",，、·/" and level <= 0:
+            out.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    return [w.strip() for w in [*out, cur] if w.strip()]
+
 
 # Glasses-only words the agent never says (project rule in the plan's global constraints; no K source).
 GLASSES_BANNED = ("안전", "먹어도", "괜찮")

@@ -351,3 +351,44 @@ def test_health_connect_count_printed_as_decimal_still_counts(tmp_path):
     path = tmp_path / "hc.json"
     path.write_text(raw.replace(f'"count": {original}', f'"count": {original}.0', 1), encoding="utf-8")
     assert [s.text for s in load_any(path)] == [s.text for s in load_any(PERSONA / "health_connect_changes.json")]
+
+
+def test_fhir_allergy_with_unmapped_text_keeps_its_fact(tmp_path):
+    history = json.loads((PERSONA / "fhir/history_bundle.json").read_text(encoding="utf-8"))
+    allergy = next(e for e in history["entry"] if e["resource"]["resourceType"] == "AllergyIntolerance")["resource"]
+    allergy["category"] = ["food"]
+    for text, code in [("갑각류(새우, 게)", "ALLERGEN:crab,shrimp"), ("땅콩 알레르기", "ALLERGEN:peanut"),
+                       ("소고기", "ALLERGEN:beef"), ("키위", "")]:
+        allergy["code"] = {"text": text}
+        bundle = {**history, "entry": [{"fullUrl": "x", "resource": allergy, "search": {"mode": "match"}}], "total": 1}
+        (tmp_path / "a.json").write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
+        (source,) = load_any(tmp_path / "a.json")
+        (fact,) = facts(source, "allergy.substance")
+        assert (fact.value, fact.code) == (text, code), text
+        assert fact.quote.text == f"알레르기 물질: {text}"
+
+
+def test_allergy_words_are_coded_from_the_table_in_every_reader(tmp_path):
+    from korea.agent.sources._common import ALLERGEN_SYNONYMS, allergen_ids
+    assert allergen_ids("갑각류(새우, 게)") == ("crab", "shrimp") and allergen_ids("밀크티") == ("milk",)
+    assert allergen_ids("굴비") == () and allergen_ids("가게") == () and allergen_ids("") == ()
+    assert allergen_ids("견과류") == ("walnut", "pine_nut", "almond_2028", "cashew_2028")
+    assert set(ALLERGEN_SYNONYMS) >= {"소고기", "꽃게", "가리비", "제육", "메추리알", "에그", "치킨", "밀크", "비프", "쉬림프", "크랩", "피넛"}
+    (tmp_path / "n.txt").write_text("[합성] 본인 메모\n작성일: 2026-10-20\n알레르기: 갑각류, 소고기, 키위, 아스피린\n", encoding="utf-8")
+    (note,) = load_any(tmp_path / "n.txt")
+    assert [(f.value, f.code) for f in facts(note, "allergy.substance")] == [
+        ("갑각류", "ALLERGEN:crab,shrimp"), ("소고기", "ALLERGEN:beef"), ("키위", ""), ("아스피린", "ATC:B01AC06")]
+    (tmp_path / "f.txt").write_text("[합성 식품 표시 예시]\n제품명: 합성 과자\n원재료명: 쌀\n알레르기 유발물질: 소고기, 메추리알, 키위 함유\n", encoding="utf-8")
+    (label,) = load_any(tmp_path / "f.txt")
+    assert [(f.value, f.code) for f in facts(label, "food.allergen")] == [
+        ("소고기", "ALLERGEN:beef"), ("메추리알", "ALLERGEN:egg"), ("키위", "")]
+
+
+def test_fhir_allergy_without_atc_coding_uses_the_ingredient_fallback(tmp_path):
+    history = json.loads((PERSONA / "fhir/history_bundle.json").read_text(encoding="utf-8"))
+    allergy = next(e for e in history["entry"] if e["resource"]["resourceType"] == "AllergyIntolerance")["resource"]
+    allergy["code"] = {"text": "아목시실린"}
+    bundle = {**history, "entry": [{"fullUrl": "x", "resource": allergy, "search": {"mode": "match"}}], "total": 1}
+    (tmp_path / "a.json").write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
+    (source,) = load_any(tmp_path / "a.json")
+    assert [(f.value, f.code) for f in facts(source, "allergy.substance")] == [("아목시실린", "ATC:J01CA04")]

@@ -915,3 +915,22 @@ def test_a_reported_noun_or_value_without_its_label_is_dropped_everywhere(probe,
     assert [i for i in kept if i.origin == "model"] == [] and "item:0:copula_claim" in dropped
     assert "item:0:copula_claim" in check_answer([{"citations": _cited(cites), "text": text}], tree)[1]
     assert "copula_claim" in _memo(tree, text, cites)
+
+
+def test_note_lists_every_allergy_record(tmp_path):
+    """R54: an allergy text that is not a dictionary key keeps its fact, so the note lists it."""
+    from korea.agent.sources import load_any
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, UNTIL_E15[:-1])
+    history = json.loads((pipe.persona_dir / "fhir/history_bundle.json").read_text(encoding="utf-8"))
+    allergy = next(e for e in history["entry"] if e["resource"]["resourceType"] == "AllergyIntolerance")["resource"]
+    allergy.update(id="allergy-crust", category=["food"], code={"text": "갑각류(새우, 게)"})
+    allergy["identifier"][0]["value"] = "ALG-crust"
+    path = tmp_path / "crust.json"
+    path.write_text(json.dumps({**history, "entry": [{"fullUrl": "x", "resource": allergy, "search": {"mode": "match"}}], "total": 1},
+                               ensure_ascii=False), encoding="utf-8")
+    for s in load_any(path):
+        pipe.tree.upsert(s, "2026-11-10T09:00:00+09:00")
+    [a] = upcoming_appointments(pipe.tree, "2026-11-17", 3)
+    check = [i.text for i in code_items(pipe.tree, a) if i.section == "check"]
+    assert "알레르기 기록: 갑각류(새우, 게)" in check

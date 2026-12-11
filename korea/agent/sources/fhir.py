@@ -12,7 +12,7 @@ import re
 
 from korea.agent.model import Source
 
-from ._common import ALLERGENS, TextBuilder, find_ingredients, ingredient_atc, kst_day, nfc
+from ._common import TextBuilder, allergen_code, find_ingredients, ingredient_atc, kst_day, nfc
 
 EDI_PROC = "http://www.hl7korea.or.kr/CodeSystem/hira-edi-procedure"
 EDI_MED = "http://www.hl7korea.or.kr/CodeSystem/hira-edi-medication"
@@ -236,8 +236,11 @@ def _allergy(r, doc, issuer, number):
     doc.field("발생 시기", r.get("onsetString") or kst_day(r.get("onsetDateTime")))
     doc.field("임상 상태", f"{CLINICAL.get(clinical, clinical)} ({clinical})" if clinical else "")
     doc.field("확인 상태", f"{VERIFICATION.get(verification, verification)} ({verification})" if verification else "")
-    code = f"ATC:{atc['code']}" if atc else (f"ALLERGEN:{ALLERGENS[substance]}" if substance in ALLERGENS else "")
-    if code and substance:
+    # every record keeps its fact with the text as written; the code is "" when no table word is in the text (갑각류(새우, 게) codes as 게 and 새우)
+    code = f"ATC:{atc['code']}" if atc else allergen_code(substance)
+    if not code and substance and (ingredient := ingredient_atc(substance)):    # a drug named in the text, as parse_note reads it
+        code = f"ATC:{ingredient}"
+    if substance:
         doc.fact(span, "allergy.substance", "allergen", substance, code=code, day=day)
     # refuted / entered-in-error records are not allergies at all; otherwise the clinical status (active, inactive,
     # resolved) decides whether rules may match against the record (korea/agent/rules.py)

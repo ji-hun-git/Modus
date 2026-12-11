@@ -16,10 +16,13 @@ from __future__ import annotations
 
 import calendar
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date
 
+from .lexicon import PARTICLES
 from .model import Citation, Episode, Fact, Match, Source, Tree
+from .sources._common import code_allergen_ids
 
 RULE_KEY = "rule.colorectal_second_stage"
 UNVERIFIED = "확인 필요"
@@ -218,6 +221,36 @@ def covers(side: Citation, cites: list[Citation]) -> bool:
                for c in cites)
 
 
+# Code dictionary (R98), no K source: the hydrate and salt suffixes a printed drug name carries after its active substance
+# (아목시실린수화물, 아목시실린나트륨, 암로디핀베실산염). One of them, the longest that fits, is taken off a name before two
+# names are compared, and only when at least two syllables stay, so a bare 칼슘 or 나트륨 never matches everything.
+SALT_SUFFIXES = tuple(sorted((
+    "수화물", "일수화물", "이수화물", "삼수화물",
+    "염산염", "황산염", "인산염", "질산염", "베실산염", "말레산염", "메실산염", "푸마르산염", "타르타르산염", "시트르산염", "숙신산염",
+    "아세트산염", "브롬화수소산염",
+    "나트륨", "칼륨", "칼슘"), key=len, reverse=True))
+
+
+def _substance(name: str) -> str:
+    """A substance name as compared: NFKC, no spacing, one trailing particle taken off (아스피린을 -> 아스피린), then one
+    salt or hydrate suffix (SALT_SUFFIXES) taken off."""
+    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", name))
+    for particle in PARTICLES:
+        if text.endswith(particle) and len(text) - len(particle) >= 2:
+            text = text[: -len(particle)]
+            break
+    for suffix in SALT_SUFFIXES:
+        if text.endswith(suffix) and len(text) - len(suffix) >= 2:
+            return text[: -len(suffix)]
+    return text
+
+
+def same_substance(a: str, b: str) -> bool:
+    """Two printed substance names are the same substance when they are equal as _substance reads them. No code table:
+    ATC files one substance under several codes (aspirin is B01AC06 and N02BA01), so the name is the identity."""
+    return bool(_substance(a)) and _substance(a) == _substance(b)
+
+
 def allergy_matches(tree: Tree, source_id: str) -> list[Match]:
     src = tree.source(source_id)
     if src is None:
@@ -226,19 +259,20 @@ def allergy_matches(tree: Tree, source_id: str) -> list[Match]:
                  and a.status not in NOT_AN_ALLERGY_NOW for f in _facts(a, "allergy.substance")]
     out: list[Match] = []
     for f in _facts(src, "med.ingredient"):
-        if not f.code.startswith("ATC:"):
-            continue
-        code = f.code[4:]
+        code = f.code[4:] if f.code.startswith("ATC:") else ""
         for a, af in allergies:
-            if af.code.startswith("ATC:") and af.code[4:] and code.startswith(af.code[4:]):
+            if code and af.code.startswith("ATC:") and af.code[4:] and code.startswith(af.code[4:]):
                 out.append(Match("medication_allergy", _cite(src, f), _cite(a, af),
                                  f"ATC {code} ⊂ {af.code[4:]}"))
-    for f in _facts(src, "food.allergen"):
-        if not f.code.startswith("ALLERGEN:"):
-            continue
-        for a, af in allergies:
-            if af.code == f.code:
-                out.append(Match("food_allergy", _cite(src, f), _cite(a, af), f"ALLERGEN {f.code[9:]}"))
+            elif not code_allergen_ids(af.code) and same_substance(af.value, f.value):   # a medication allergy, whatever its ATC code
+                out.append(Match("medication_allergy", _cite(src, f), _cite(a, af), f"성분명 일치: {af.value}"))
+    # a declared (함유) allergen and a cross-contact (혼입) allergen are matched apart, each quoting its own line
+    for key, kind, tail in (("food.allergen", "food_allergy", ""), ("food.may_contain", "food_may_contain", " (혼입 표시)")):
+        for f in _facts(src, key):
+            for a, af in allergies:
+                common = [i for i in code_allergen_ids(f.code) if i in code_allergen_ids(af.code)]
+                if common:
+                    out.append(Match(kind, _cite(src, f), _cite(a, af), f"ALLERGEN {','.join(common)}{tail}"))
     return out
 
 
@@ -275,7 +309,7 @@ def record_links(tree: Tree, episodes: list[Episode], matches: list[Match]) -> N
             _link_once(tree, a, "PRECEDES", b, {"episode": ep.episode_id})
         for n in nodes:
             _link_once(tree, n, "PART_OF", f"episode:{ep.episode_id}", {"stage": ep.stage})
-    rels = {"medication_allergy": "MATCHES_ALLERGY", "food_allergy": "MATCHES_ALLERGY",
+    rels = {"medication_allergy": "MATCHES_ALLERGY", "food_allergy": "MATCHES_ALLERGY", "food_may_contain": "MATCHES_ALLERGY",
             "document_mentions_medication": "MENTIONS_MEDICATION"}
     for m in matches:
         ev = {"kind": m.kind, "basis": m.basis,

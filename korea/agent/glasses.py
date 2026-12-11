@@ -15,10 +15,10 @@ from typing import Literal
 
 from .cards import MODEL_MARK, CardRenderer
 from .sources.foodsafety import LEAD, NOTE
-from .lexicon import CROSS_CONTACT, GLASSES_BANNED, LABEL_FOOD_WORDS, norm, tokens
+from .lexicon import GLASSES_BANNED, LABEL_FOOD_WORDS, norm, split_cross_contact, tokens
 from .model import Card, Citation, QueryAnswer, QueryItem, Source, Tree
 from .rules import NOT_AN_ALLERGY_NOW
-from .sources._common import ALLERGENS, instruction_lines, lines_with_offsets
+from .sources._common import ALLERGENS, ALLERGEN_TABLE, code_allergen_ids, instruction_lines, lines_with_offsets, token_allergens
 from .verify import _flat, _on_instruction_line, _own_words_hits, visible_problems
 from .windows import Clause, active
 
@@ -125,9 +125,19 @@ def menu_items(f: Frame, kind: str) -> list[MenuItem]:
     return []
 
 
-def josa_iga(word: str) -> str:
+def josa(word: str, with_final: str, without_final: str) -> str:
+    """The particle for a word: `with_final` after a final consonant, else `without_final` (은/는, 과/와, 이/가)."""
     last = word[-1:]
-    return "이" if "가" <= last <= "힣" and (ord(last) - 0xAC00) % 28 else "가"
+    return with_final if "가" <= last <= "힣" and (ord(last) - 0xAC00) % 28 else without_final
+
+
+def josa_iga(word: str) -> str:
+    return josa(word, "이", "가")
+
+
+def josa_ro(word: str) -> str:
+    last = word[-1:]
+    return "로" if not ("가" <= last <= "힣") or (ord(last) - 0xAC00) % 28 in (0, 8) else "으로"
 
 
 def _person_allergens(tree: Tree) -> dict[str, tuple[str, Citation]]:
@@ -137,21 +147,92 @@ def _person_allergens(tree: Tree) -> dict[str, tuple[str, Citation]]:
         if a.status in NOT_AN_ALLERGY_NOW:
             continue
         for fact in a.facts:
-            if fact.key == "allergy.substance" and fact.code.startswith("ALLERGEN:") and fact.quote.text:
-                out.setdefault(fact.code[9:], (fact.value, Citation(a.source_id, fact.quote.text)))
+            if fact.key == "allergy.substance" and fact.quote.text:
+                for allergen_id in code_allergen_ids(fact.code):
+                    out.setdefault(allergen_id, (fact.value, Citation(a.source_id, fact.quote.text)))
     return out
 
 
-def _hit(text: str, ids: dict) -> tuple[str, str] | None:
-    """(the person's recorded allergen word, the printed token holding it). A token holds the word when it contains it:
-    2+ syllable words anywhere in the token (땅콩버터빵), 1-syllable words (게, 굴, 잣, 밀) only at its start, so 가게 and
-    맛있게 never match 게. Only the person's own allergen words are read this way, never the prep foods."""
-    words = sorted((w for w, i in ALLERGENS.items() if i in ids), key=len, reverse=True)
+def uncompared_allergies(tree: Tree) -> tuple[str, ...]:
+    """The person's own active allergy records that carry no code, as written: the code stage cannot compare them."""
+    out = [f.value for a in tree.sources("allergy") if a.status not in NOT_AN_ALLERGY_NOW
+           for f in a.facts if f.key == "allergy.substance" and not f.code and f.value]
+    return tuple(dict.fromkeys(out))
+
+
+@dataclass(frozen=True)
+class Hit:
+    """One recorded allergen found in a printed line: which, the person's own record text, the table word found in the
+    printed token, that token, the line, and whether the line declares it (`contains`) or only names it as cross-contact
+    (`may`, `phrase` is the index in lexicon.CROSS_CONTACT)."""
+    allergen_id: str
+    recorded: str
+    found: str
+    token: str
+    line: int = 0
+    kind: Literal["contains", "may"] = "contains"
+    phrase: int = 0
+
+
+def _hits(text: str, ids: dict) -> list[Hit]:
+    """The recorded allergens a text holds, one per id. A token holds an allergen word by the one table of
+    sources/_common.py (token_allergens): the longest word wins (밀크티 is 밀크, not 밀), 2+ syllable words are read anywhere
+    in a token (땅콩버터빵), 1-syllable words (게, 굴, 잣, 밀) only at its start, and masked substrings (굴비, 스크랩) never
+    match, so 가게 and 맛있게 never match 게. Only the person's own allergens are read this way, never the prep foods."""
+    out: list[Hit] = []
     for t in tokens(text):
-        for w in words:
-            if (w in t) if len(w) >= 2 else t.startswith(w):
-                return w, t
-    return None
+        for word, hit in token_allergens(t):
+            out += [Hit(i, str(ids[i][0]), word, t) for i in hit if i in ids and all(i != o.allergen_id for o in out)]
+    return out
+
+
+def _hit_id(text: str, ids: dict) -> Hit | None:
+    """The first of _hits, or None."""
+    return next(iter(_hits(text, ids)), None)
+
+
+def _hit(text: str, ids: dict) -> tuple[str, str] | None:
+    """(the table word found, the printed token holding it); see _hits."""
+    found = _hit_id(text, ids)
+    return (found.found, found.token) if found else None
+
+
+def read_lines(texts: dict[int, str], ids: dict) -> list[Hit]:
+    """Every recorded allergen the printed lines name, once each: declared (`contains`) first, then those only named as
+    cross-contact (`may`). A line is split by lexicon.split_cross_contact, the span before and after a cross-contact
+    phrase is read as a declaration and the words the phrase names as cross-contact, never both; an allergen both declared
+    and cross-contact reads as declared."""
+    declared: list[Hit] = []
+    cross: list[Hit] = []
+    for n, text in texts.items():
+        spans, words = split_cross_contact(text)
+        for a, b in spans:
+            declared += [dataclasses.replace(h, line=n, kind="contains") for h in _hits(text[a:b], ids)]
+        for a, b, which in words:
+            cross += [dataclasses.replace(h, line=n, kind="may", phrase=which) for h in _hits(text[a:b], ids)]
+    out: list[Hit] = []
+    for h in [*declared, *cross]:
+        if all(h.allergen_id != o.allergen_id for o in out):
+            out.append(h)
+    return out
+
+
+def label_kinds(lines: list[str], tree: Tree) -> dict[str, str]:
+    """{recorded allergen id: `contains` or `may`} for printed label lines, read as the photo path reads them."""
+    return {h.allergen_id: h.kind for h in read_lines(dict(enumerate(lines, 1)), _person_allergens(tree))}
+
+
+def _says(h: Hit, place: str) -> str:
+    """What the printed line says about one match, in words that never claim the label prints the recorded word: when the
+    word found in the token is the record's own text it says so, else it names the printed word, how the code dictionary
+    maps it and the record it meets."""
+    own = re.sub(r"\(.*?\)", "", h.recorded).strip()
+    if h.found == own:
+        return f"{place} '{h.token}'에 기록된 알레르기 낱말 '{h.found}'{josa_iga(h.found)} 들어 있습니다"
+    std = next(w for w, i in ALLERGENS.items() if i == h.allergen_id)
+    printed = f"'{h.found}'" if h.token == h.found else f"'{h.token}'의 '{h.found}'"
+    return (f"{place} {printed}{josa(h.found, '은', '는')} 코드 사전에서 {std}{josa_ro(std)} 대조되어 "
+            f"기록된 알레르기 '{h.recorded}'{josa(h.recorded, '과', '와')} 겹칩니다")
 
 
 def label_lines(tree: Tree) -> list[tuple[Citation, frozenset[str]]]:
@@ -217,28 +298,32 @@ def code_states(f: Frame, kind: str, src: Source, tree: Tree, at: datetime,
         return Citation(src.source_id, text) if n in good and text in src.text else None
 
     items: list[QueryItem] = []
-    for m in menu_items(f, kind):
+    menu = menu_items(f, kind)
+    for m in menu:
         if m.line not in good:
             items.append(QueryItem(m.name, m.line, "unreadable", (), "사진에서 이 줄을 읽지 못했습니다"))
             continue
         own = [m.line, *(n for n in m.printed if n != m.line), *(-k for k in range(1, len(extra) + 1) if kind == "package")]
         texts = {n: (extra[-n - 1].quote if n < 0 else f.lines[n - 1][0]) for n in own}
-        crossing = {n: next((p.search(t) for p in CROSS_CONTACT if p.search(t)), None) for n, t in texts.items()}
-        found = next(((n, h) for n in own if crossing[n] is None and (h := _hit(texts[n], allergens))), None)
-        if found:
-            n, (word, token) = found
-            cites = [cite(m.line)] + ([cite(n)] if n != m.line else []) + [allergens[ALLERGENS[word]][1]]
-            items.append(QueryItem(m.name, m.line, "record_match", tuple(c for c in cites if c),
-                                   f"표시된 '{token}'에 기록된 알레르기 낱말 '{word}'{josa_iga(word)} 들어 있습니다",
-                                   f"직원에게 확인: {word}{josa_iga(word)} 들어가나요?"))
-            continue
-        found = next(((n, h) for n in own if crossing[n] and (h := _hit(crossing[n].group("w"), allergens))), None)
-        if found:
-            n, (word, token) = found
-            cites = [cite(n), allergens[ALLERGENS[word]][1]]
-            items.append(QueryItem(m.name, m.line, "may_contain", tuple(c for c in cites if c),
-                                   f"같은 제조 시설 문구의 '{token}'에 기록된 알레르기 낱말 '{word}'{josa_iga(word)} 들어 있습니다",
-                                   f"직원에게 확인: {word}{josa_iga(word)} 들어가나요?"))
+        # every recorded allergen the lines name, each read once: declared (함유) before cross-contact (혼입), see read_lines
+        hits = read_lines(texts, allergens)
+        declared = [h for h in hits if h.kind == "contains"]
+        maybe = [h for h in hits if h.kind == "may"]
+        mixed = {n for n, t in texts.items() if split_cross_contact(t)[1]}
+        if declared or maybe:
+            if declared:
+                basis = "; ".join(_says(h, "표시된 함유" if h.line in mixed else "표시된") for h in declared)
+                if maybe:
+                    basis += "; 혼입 표시: " + ", ".join(dict.fromkeys(h.found for h in maybe))
+            else:
+                basis = "; ".join(_says(h, "같은 제조 시설 문구의" if h.phrase == 0 else "혼입 가능 문구의") for h in maybe)
+            cites = [c for h in hits for c in (cite(h.line), allergens[h.allergen_id][1])]
+            if declared:
+                cites = [cite(m.line), *cites]       # the item's own line leads, as it always has
+            first = (declared or maybe)[0]
+            items.append(QueryItem(m.name, m.line, "record_match" if declared else "may_contain",
+                                   tuple(dict.fromkeys(c for c in cites if c)), basis,
+                                   f"직원에게 확인: {first.found}{josa_iga(first.found)} 들어가나요?"))
             continue
         label = min(((c, w) for c, w in labels if any(norm(t, w) in w for t in tokens(texts[m.line]))), key=lambda cw: len(cw[0].quote), default=None)
         if label:     # several lines can match; the shortest is quoted, no ranking of what they say
@@ -259,6 +344,16 @@ def code_states(f: Frame, kind: str, src: Source, tree: Tree, at: datetime,
         else:
             items.append(QueryItem(m.name, m.line, state, (cite(m.line), Citation(clause.source_id, clause.quote)),
                                    f"안내문: '{clause.quote}'"))
+    # [K2] an origin-board line can name recorded allergens and belong to no dish: it becomes an item of its own, naming each
+    attached = {o for m in menu for o in m.printed}
+    for o in (sorted(good) if kind == "restaurant" and header is not None else ()):
+        if o > header and o not in attached and not _PRICE.search(f.lines[o - 1][0]) and (found := _hits(f.lines[o - 1][0], allergens)):
+            named = ", ".join(f"'{h.token}'" for h in found)
+            plain = ", ".join(h.token for h in found)
+            items.append(QueryItem(f"원산지 {found[0].token}", o, "record_match",
+                                   tuple(dict.fromkeys(c for c in (cite(o), *(allergens[h.allergen_id][1] for h in found)) if c)),
+                                   f"원산지 표시에 {named}{josa_iga(found[-1].token)} 있습니다",
+                                   f"직원에게 확인: 어느 메뉴에 {plain}{josa_iga(found[-1].token)} 들어가나요?"))
     return items, excluded, unreadable
 
 
@@ -276,9 +371,10 @@ def _span(quote: str, whole: str) -> bool:
 
 
 def _recorded_words(tree: Tree) -> set[str]:
-    """The allergen words of the person's own active allergy facts."""
+    """The allergen words of the person's own active allergy facts: the table words whose ids are all recorded, and the
+    tokens of the records that carry no code (키위), so an estimate may name those too."""
     ids = _person_allergens(tree)
-    return {w for w, i in ALLERGENS.items() if i in ids}
+    return {w for w, i in ALLERGEN_TABLE.items() if set(i) <= set(ids)} | {t for v in uncompared_allergies(tree) for t in tokens(v)}
 
 
 def _record_words(source_id: str, quote: str, tree: Tree, clauses: list[Clause]) -> set[str]:
@@ -391,7 +487,8 @@ def phone_body(answer: QueryAnswer, cards: CardRenderer) -> str:
         parts = [f"{STATE_LABEL[i.state]} {i.name}: {i.basis}{mark}", *(cards.said(c) for c in i.citations)]
         paragraphs.append(" ".join(parts + ([i.next_step] if i.next_step else [])))
     notes = ([NOTE] if answer.barcode_note else []) + ([f"지시문으로 보이는 줄 {answer.excluded_instruction_lines}개 제외"] if answer.excluded_instruction_lines else []) + \
-            ([f"읽을 수 없는 줄 {answer.unreadable_lines}개"] if answer.unreadable_lines else [])
+            ([f"읽을 수 없는 줄 {answer.unreadable_lines}개"] if answer.unreadable_lines else []) + \
+            [f"기록된 알레르기 '{text}'{josa(text, '은', '는')} 대조 낱말이 아니어서 코드로 대조하지 못했습니다." for text in answer.uncompared_allergies]
     return "\n\n".join(paragraphs) + ("\n" if paragraphs and notes else "") + "\n".join(notes)
 
 
@@ -412,7 +509,7 @@ def answer_problems(answer: QueryAnswer, tree: Tree) -> list[str]:
                 quotes.append(c.quote)
     if len(answer.hud) > MAX_HUD_LINES:
         out.append("hud_too_long")
-    names = [n for i in answer.items for n in (i.name, _short(i.name))]
+    names = [n for i in answer.items for n in (i.name, _short(i.name))] + list(answer.uncompared_allergies)
     cards = CardRenderer(tree)
     own = [*answer.hud, phone_body(answer, cards)]
     # where a cited document came from is a label, not the agent's words: the exact `where` strings are set aside like quotes
