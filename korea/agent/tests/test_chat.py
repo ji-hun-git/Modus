@@ -7,7 +7,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from korea.agent.agent import DeepAgentRunner, TemplateRunner
+from korea.agent.agent import HIDDEN_REQUIRED, DeepAgentRunner, TemplateRunner
 from korea.agent.glasses import answer_problems, hud_lines, phone_body, reply_hud
 from korea.agent.model import AnswerItem, Card, Citation, Decision, Event, QueryAnswer, QueryItem
 from korea.agent.cards import ADVICE_QUESTION, CardRenderer, render_answer
@@ -730,8 +730,20 @@ def test_the_estimate_turn_runs_on_the_conversation_thread_without_kakao_or_plan
     assert set(pipe.runner._graphs) == {key} and pipe.runner._state_messages(key)
     assert {"draft_kakao_memo", "write_todos", "submit_decision", "submit_answer"}.isdisjoint(
         pipe.runner._graphs[key].nodes["tools"].bound.tools_by_name)
-    assert {"query_items", "allergy_records", "instruction_clauses", "submit_query_items"} <= set(
-        pipe.runner._graphs[key].nodes["tools"].bound.tools_by_name)
+    assert set(pipe.runner._graphs[key].nodes["tools"].bound.tools_by_name) == {
+        "query_items", "allergy_records", "instruction_clauses", "submit_query_items"} | HIDDEN_REQUIRED
     t = trace(tmp_path, "e18")
     assert [c["name"] for c in t["tool_calls"]] == ["query_items", "instruction_clauses", "submit_query_items"]
     assert t["usage"]["model_calls"] == 3
+
+
+def test_one_bad_guess_never_voids_the_others(tmp_path):
+    seen = []
+    pipe = persona_pipeline(tmp_path, lambda tree, profile: _Spy(tree, profile, seen))
+    run_events(pipe, list(HOLD_BASE))
+    pipe.runner.guesses = [_guess("김밥", "김", SEAWEED), _guess("콘치즈 떡볶이", "같은", SEAWEED),
+                           _guess("김치 볶음밥", "피해", "피해 주십시오.")]
+    (d,) = run_more(pipe, [chat("q1", "2026-11-18T12:30:00+09:00", BUNSIK)])
+    assert {i.name: i.state for i in d.query.items}["김밥"] == "agent_guess" and d.verified
+    assert [i.name for i in d.query.items if i.state == "agent_guess"] == ["김밥"]
+    assert trace(tmp_path, "q1")["guesses"] == {"kept": 1, "dropped": 2}

@@ -223,19 +223,44 @@ def guess_target(g: dict, items: list[QueryItem]) -> QueryItem | None:
     return next((i for i in items if i.name == name and i.state == "no_overlap_printed"), None) if isinstance(name, str) else None
 
 
-def _record_side(source_id: str, quote: str, tree: Tree, clauses: list[Clause]) -> bool:
-    """The quote sits inside an active allergy record's own line or inside an active instruction clause."""
-    if any(c.source_id == source_id and quote in c.quote for c in clauses):
-        return True
+def _span(quote: str, whole: str) -> bool:
+    """`quote` is a token-bounded span of `whole`: a substring whose tokens are a run of whole's own tokens."""
+    q, w = tokens(quote), tokens(whole)
+    return bool(q) and quote in whole and any(w[i:i + len(q)] == q for i in range(len(w) - len(q) + 1))
+
+
+def _recorded_words(tree: Tree) -> set[str]:
+    """The allergen words of the person's own active allergy facts."""
+    ids = _person_allergens(tree)
+    return {w for w, i in ALLERGENS.items() if i in ids}
+
+
+def _record_words(source_id: str, quote: str, tree: Tree, clauses: list[Clause]) -> set[str]:
+    """The words an estimate may name for this record-side quote ({} when the quote is not a record line): the parsed foods
+    of an active restrict or suggest clause holding it as a token-bounded span, or the person's recorded allergen words
+    when it is a token-bounded span of one of their active allergy facts."""
+    words: set[str] = set()
+    for c in clauses:
+        if c.source_id == source_id and c.direction in ("restrict", "suggest") and _span(quote, c.quote):
+            words |= set(c.foods)
     src = tree.source(source_id)
-    return src is not None and src.branch == "allergy" and src.status not in NOT_AN_ALLERGY_NOW and         any(f.key == "allergy.substance" and f.quote.text and quote in f.quote.text for f in src.facts)
+    if src is not None and src.branch == "allergy" and src.status not in NOT_AN_ALLERGY_NOW and             any(f.key == "allergy.substance" and f.quote.text and _span(quote, f.quote.text) for f in src.facts):
+        words |= _recorded_words(tree)
+    return words
+
+
+def _guess_words(word: str) -> tuple[str, str]:
+    """(basis, next step), written here from the checked ingredient word."""
+    iga = josa_iga(word)
+    return f"메뉴 이름으로 보아 {word}{iga} 들어갈 수 있음(표시 없음, 에이전트 추정)", f"직원에게 확인: {word}{iga} 들어가나요?"
 
 
 def check_guess(g: dict, items: list[QueryItem], src: Source, tree: Tree, clauses: list[Clause]) -> list[str]:
     """Why an estimate cannot stand ([] when it can): the item is not one code left at `no_overlap_printed` (`not_open`);
-    exactly one citation is the item's own printed line (`not_item_line`); the other is a line of an active allergy
-    record or an active instruction clause (`not_record`); the ingredient is a whole token of that record-side quote
-    (`ingredient_not_in_record`)."""
+    exactly one citation is the item's own printed line (`not_item_line`); the other is a token-bounded span of an active
+    restrict or suggest clause or of the person's recorded allergy line (`not_record`); the ingredient is a whole token of
+    that quote and one of the clause's parsed foods or the person's recorded allergen words (`ingredient_not_in_record`);
+    the words code would show for it hold no glasses-banned word or banned phrase (`banned_word`). Each guess stands alone."""
     item = guess_target(g, items)
     if item is None:
         return ["not_open"]
@@ -245,25 +270,29 @@ def check_guess(g: dict, items: list[QueryItem], src: Source, tree: Tree, clause
     if len(cites) != 2 or len(own) != 1:
         return ["not_item_line"]
     other = cites[1 - cites.index(own[0])]
-    if not other[1] or not _record_side(other[0], other[1], tree, clauses):
+    allowed = _record_words(other[0], other[1], tree, clauses)
+    if not allowed:
         return ["not_record"]
     word = g.get("ingredient")
-    if not isinstance(word, str) or not word or not any(norm(t, {word}) == word for t in tokens(other[1])):
+    if not isinstance(word, str) or word not in allowed or not any(norm(t, {word}) == word for t in tokens(other[1])):
         return ["ingredient_not_in_record"]
+    shown = " ".join(_guess_words(word))
+    for q in sorted({other[1], item.name, item.citations[0].quote}, key=len, reverse=True):
+        shown = shown.replace(q, " ")
+    if any(w in shown for w in GLASSES_BANNED) or _own_words_hits(shown, [_flat(other[1]), _flat(item.name)]):
+        return ["banned_word"]
     return []
 
 
 def guess_item(item: QueryItem, g: dict) -> QueryItem:
     """The checked estimate as the item's replacement: same name, line and citations plus the record-side citation; every
     sentence is written here from the checked ingredient word."""
-    word = str(g["ingredient"])
     own = item.citations[0] if item.citations else None
     other = next(Citation(str(c["source_id"]), str(c["quote"])) for c in g["citations"]
                  if own is None or (c["source_id"], c["quote"]) != (own.source_id, own.quote))
-    return dataclasses.replace(
-        item, state="agent_guess", origin="model", citations=(*item.citations, other),
-        basis=f"메뉴 이름으로 보아 {word}{josa_iga(word)} 들어갈 수 있음(표시 없음, 에이전트 추정)",
-        next_step=f"직원에게 확인: {word}{josa_iga(word)} 들어가나요?")
+    basis, step = _guess_words(str(g["ingredient"]))
+    return dataclasses.replace(item, state="agent_guess", origin="model", citations=(*item.citations, other),
+                               basis=basis, next_step=step)
 
 
 # ---- the glasses view and the phone text, drawn from the same items ---------------------------------

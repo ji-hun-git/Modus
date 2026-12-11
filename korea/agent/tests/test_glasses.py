@@ -284,3 +284,34 @@ def test_guess_item_writes_the_sentence_in_code(tmp_path):
     assert got.citations == (*kimbap.citations, Citation(GPREP, SEAWEED))
     corn = guess_item(next(i for i in items if i.name.startswith("콘치즈")), _guess("콘치즈 떡볶이", "옥수수", "옥수수"))
     assert corn.basis.startswith("메뉴 이름으로 보아 옥수수가 ") and corn.next_step == "직원에게 확인: 옥수수가 들어가나요?"
+
+
+def test_the_ingredient_must_be_a_recorded_food_and_the_quote_a_token_span(tmp_path):
+    whole = "검사 3일 전부터 잡곡(흑미)을 섞은 밥, 깨죽, 김·미역 같은 해조류, 옥수수, 견과류"
+    for word, quote in [("해", "해"), ("같", "같"), ("같은", "같은"), ("피해", "피해 주십시오."), ("3일", "3일"), ("주십시오.", "피해 주십시오."),
+                        ("해조류", SEAWEED), ("같은", SEAWEED), ("미", "미역 같은")]:
+        got = _problems(_guess("김밥", word, quote), tmp_path)[0]
+        assert got in (["not_record"], ["ingredient_not_in_record"]), (word, quote, got)
+    assert _problems(_guess("김밥", "김", "김"), tmp_path)[0] == []          # 김 is a parsed food and a token of the clause
+    assert _problems(_guess("김밥", "미역", SEAWEED), tmp_path)[0] == []
+    assert _problems(_guess("김밥", "김", "미·역 같은"), tmp_path)[0] == ["not_record"]
+    assert whole  # the sentence the probes were taken from
+
+
+def test_a_genetics_or_device_line_is_never_the_record_side(tmp_path):
+    tree, f, src, (items, _, _) = run("bunsik_menu.json", BUNSIK_AT, tmp_path, events=("e00", "e02", "e03", "e04"))
+    clauses = active(tree, datetime.fromisoformat(BUNSIK_AT))
+    found = [*tree.sources("genetics"), *tree.sources("device")]
+    assert found
+    for s in found:
+        quote = s.text.splitlines()[0]
+        g = {"item": "김밥", "ingredient": "김", "citations": [{"source_id": src.source_id, "quote": "김밥 3,500"},
+                                                              {"source_id": s.source_id, "quote": quote}]}
+        assert check_guess(g, items, src, tree, clauses) == ["not_record"], s.source_id
+
+
+def test_a_guess_whose_shown_words_hold_a_banned_word_is_dropped_alone(tmp_path, monkeypatch):
+    import korea.agent.glasses as g
+    monkeypatch.setattr(g, "GLASSES_BANNED", (*GLASSES_BANNED, "미역"))
+    assert _problems(_guess("김밥", "미역", SEAWEED), tmp_path)[0] == ["banned_word"]
+    assert _problems(_guess("김밥", "김", SEAWEED), tmp_path)[0] == []
