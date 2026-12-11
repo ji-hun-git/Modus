@@ -1,0 +1,20 @@
+{
+  "frame_id": "hx04",
+  "ocr": {
+    "engine": "none",
+    "note": "손으로 쓴 프레임: 줄별 신뢰도는 OCR 엔진 값이 아님"
+  },
+  "lines": [
+    {
+      "text": "합성 바삭 쿠키 1,800",
+      "conf": 0.94
+    }
+  ],
+  "barcode": {
+    "code": "2000000000039",
+    "responses": [
+      "hx05.json",
+      "hx06.json"
+    ]
+  }
+}
