@@ -13,6 +13,7 @@ import json
 import queue
 import secrets
 import threading
+from datetime import datetime
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from typing import Annotated, Any, Callable, Literal
@@ -24,6 +25,7 @@ from . import prep, rules
 from .model import (AGENT_REASONS, ASK_REASONS, Citation, Episode, Event, Match, Profile, Proposal, Source, Tree,
                     UpsertResult)
 from .proposals import check_proposal
+from .windows import active
 
 # The enum offered to the model: its own reasons plus the asks it may raise (agent_link, and appointment_found with
 # the proposal propose_appointment recorded). Reasons only code writes (CODE_REASONS) are never offered.
@@ -506,3 +508,50 @@ def make_chat_tools(view: ReadOnlyTree, profile: Profile, event: Event, ctx: dic
 
     return [read_lines, upcoming_appointments, shared["recorded_prescriptions"], shared["allergy_records"],
             earlier_cards, shared["search_records"], submit_answer]
+
+
+class GuessArg(BaseModel):
+    item: str
+    citations: Annotated[list[CitationArg], Field(min_length=2, max_length=2)]
+    ingredient: Annotated[str, Field(max_length=10)]
+
+
+def make_query_tools(view: ReadOnlyTree, profile: Profile, event: Event, ctx: dict) -> list[BaseTool]:
+    """Read-only tools for a photographed menu or label. The model sees the code's item states and the printed lines
+    verbatim (no sentence of the code's own), the person's allergy records and the instruction clauses active now. The
+    only final tool records its guesses into ctx["guesses"]; check_guess judges them afterwards."""
+    view = view if isinstance(view, ReadOnlyTree) else ReadOnlyTree(view)
+    allergy_records = next(t for t in make_prep_tools(view, profile, event, ctx) if t.name == "allergy_records")
+
+    @tool
+    def query_items() -> str:
+        """사진 메뉴 항목을 코드가 정한 상태와 인쇄된 줄(글자 그대로)과 함께 돌려준다. 추정은 no_overlap_printed 항목만 할 수 있다.
+        Return the photo's items with the state code set and the printed line verbatim; only no_overlap_printed items can be guessed."""
+        answer = ctx.get("answer")
+        return untrusted_json([{"name": i.name, "line": i.line, "state": i.state, "citations": citation_dicts(i.citations)}
+                               for i in (answer.items if answer is not None else ())])
+
+    @tool
+    def instruction_clauses() -> str:
+        """지금 기간 안에 있는 안내문 문장(원문, 방향, 시작, 끝)을 돌려준다. 방향은 restrict, suggest, only.
+        Return the instruction clauses whose window holds now: source_id, verbatim quote, direction, start, end."""
+        found = active(view, datetime.fromisoformat(event.at))
+        return untrusted_json([{"source_id": c.source_id, "quote": c.quote, "direction": c.direction,
+                                "start": c.start.isoformat(), "end": c.end.isoformat()} for c in found])
+
+    @tool
+    def submit_query_items(guesses: list[GuessArg]) -> str:
+        """메뉴 이름으로 보아 들어갈 수 있는 재료의 추정을 정확히 한 번 제출한다(부작용 없음). 항목마다 item(메뉴 이름), citations
+        정확히 2개(그 메뉴의 인쇄된 줄, 그 재료 낱말이 든 이 사람의 기록 줄, 모두 글자 그대로), ingredient(10자 이하, 기록 줄 속
+        낱말)다. 문장은 쓰지 않으며 코드가 모든 인용을 검사하고 문장을 쓴다. 추정이 없으면 빈 목록을 제출한다.
+        Submit estimates exactly once (no side effect): per item the menu name, exactly two verbatim citations (the menu's
+        printed line and the person's own record line holding the ingredient word) and the ingredient word (<=10 chars)
+        as it appears in that record line. Write no sentence: code checks every citation and writes the words. Submit an
+        empty list when there is nothing to estimate."""
+        if "guesses" in ctx:
+            return _dump({"error": "already submitted; the first submission is kept"})
+        ctx["guesses"] = [{"item": g.item, "citations": citation_dicts(g.citations), "ingredient": g.ingredient}
+                          for g in guesses]
+        return _dump({"ok": True, "note": "recorded; code checks every estimate and may drop some"})
+
+    return [query_items, allergy_records, instruction_clauses, submit_query_items]

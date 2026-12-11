@@ -8,6 +8,7 @@ import json
 import re
 import unicodedata
 from dataclasses import dataclass
+import dataclasses
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -18,7 +19,7 @@ from .model import Card, Citation, QueryAnswer, QueryItem, Source, Tree
 from .rules import NOT_AN_ALLERGY_NOW
 from .sources._common import ALLERGENS, instruction_lines
 from .verify import _flat, _on_instruction_line, _own_words_hits
-from .windows import active
+from .windows import Clause, active
 
 THRESHOLD = 0.6                      # OCR confidence below this is unreadable
 PhotoKind = Literal["restaurant", "franchise_bakery", "package", "document", "unreadable"]
@@ -213,6 +214,56 @@ def code_states(f: Frame, kind: str, src: Source, tree: Tree, at: datetime) -> t
             items.append(QueryItem(m.name, m.line, state, (cite(m.line), Citation(clause.source_id, clause.quote)),
                                    f"안내문: '{clause.quote}'"))
     return items, excluded, unreadable
+
+
+# ---- agent_guess: the model's menu-name estimate (the model picks item, ingredient and two citations; code writes the words)
+def guess_target(g: dict, items: list[QueryItem]) -> QueryItem | None:
+    """The code item an estimate is about: the first item of that exact name that code left at `no_overlap_printed`."""
+    name = g.get("item")
+    return next((i for i in items if i.name == name and i.state == "no_overlap_printed"), None) if isinstance(name, str) else None
+
+
+def _record_side(source_id: str, quote: str, tree: Tree, clauses: list[Clause]) -> bool:
+    """The quote sits inside an active allergy record's own line or inside an active instruction clause."""
+    if any(c.source_id == source_id and quote in c.quote for c in clauses):
+        return True
+    src = tree.source(source_id)
+    return src is not None and src.branch == "allergy" and src.status not in NOT_AN_ALLERGY_NOW and         any(f.key == "allergy.substance" and f.quote.text and quote in f.quote.text for f in src.facts)
+
+
+def check_guess(g: dict, items: list[QueryItem], src: Source, tree: Tree, clauses: list[Clause]) -> list[str]:
+    """Why an estimate cannot stand ([] when it can): the item is not one code left at `no_overlap_printed` (`not_open`);
+    exactly one citation is the item's own printed line (`not_item_line`); the other is a line of an active allergy
+    record or an active instruction clause (`not_record`); the ingredient is a whole token of that record-side quote
+    (`ingredient_not_in_record`)."""
+    item = guess_target(g, items)
+    if item is None:
+        return ["not_open"]
+    raw = g.get("citations")
+    cites = [(str(c.get("source_id", "")), str(c.get("quote", ""))) for c in raw if isinstance(c, dict)]         if isinstance(raw, list) else []
+    own = [c for c in cites if c[0] == src.source_id and item.citations and c[1] == item.citations[0].quote]
+    if len(cites) != 2 or len(own) != 1:
+        return ["not_item_line"]
+    other = cites[1 - cites.index(own[0])]
+    if not other[1] or not _record_side(other[0], other[1], tree, clauses):
+        return ["not_record"]
+    word = g.get("ingredient")
+    if not isinstance(word, str) or not word or not any(norm(t, {word}) == word for t in tokens(other[1])):
+        return ["ingredient_not_in_record"]
+    return []
+
+
+def guess_item(item: QueryItem, g: dict) -> QueryItem:
+    """The checked estimate as the item's replacement: same name, line and citations plus the record-side citation; every
+    sentence is written here from the checked ingredient word."""
+    word = str(g["ingredient"])
+    own = item.citations[0] if item.citations else None
+    other = next(Citation(str(c["source_id"]), str(c["quote"])) for c in g["citations"]
+                 if own is None or (c["source_id"], c["quote"]) != (own.source_id, own.quote))
+    return dataclasses.replace(
+        item, state="agent_guess", origin="model", citations=(*item.citations, other),
+        basis=f"메뉴 이름으로 보아 {word}{josa_iga(word)} 들어갈 수 있음(표시 없음, 에이전트 추정)",
+        next_step=f"직원에게 확인: {word}{josa_iga(word)} 들어가나요?")
 
 
 # ---- the glasses view and the phone text, drawn from the same items ---------------------------------

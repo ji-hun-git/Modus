@@ -12,7 +12,7 @@ from korea.agent.glasses import answer_problems, hud_lines, phone_body, reply_hu
 from korea.agent.model import AnswerItem, Card, Citation, Decision, Event, QueryAnswer, QueryItem
 from korea.agent.cards import ADVICE_QUESTION, CardRenderer, render_answer
 from korea.agent.prep import check_answer
-from korea.agent.tools import ReadOnlyTree, make_chat_tools
+from korea.agent.tools import ReadOnlyTree, make_chat_tools, make_query_tools
 from korea.agent.pipeline import decision_from_dict
 from korea.agent.tests.helpers import (approval, call, names, outbox_lines, persona_pipeline, run_events, run_more,
                                        strip_fence, trace)
@@ -23,6 +23,17 @@ BUNSIK = "photos/bunsik_menu.json"
 VISIT_PHOTO = "_evals/photos/visit_record_copy_photo.json"
 ASK = "여기서 내가 먹을 수 있는 건?"
 HOLD_BASE = ("e00", "e03", "e04")
+
+
+SEAWEED = "김·미역 같은 해조류"
+FRAME = "photo:bunsik-1"
+
+
+def _guess(item, ingredient, record, line=None):
+    return {"item": item, "ingredient": ingredient, "citations": [
+        {"source_id": FRAME, "quote": line or {"김밥": "김밥 3,500", "흑미 주먹밥": "흑미 주먹밥 2,500", "콘치즈 떡볶이": "콘치즈 떡볶이 5,000",
+                                              "김치 볶음밥": "김치 볶음밥 7,000"}[item]},
+        {"source_id": "fhir:DocumentReference/prep-1110", "quote": record}]}
 
 
 def chat(eid, at, path="", *, device="glasses", text=ASK, conv="c-test"):
@@ -279,18 +290,30 @@ def test_code_answer_is_shown_before_the_model_runs(tmp_path):
 
 def test_a_guess_replaces_only_a_no_overlap_item_and_the_hud_follows(tmp_path):
     seen = []
-
     pipe = persona_pipeline(tmp_path, lambda tree, profile: _Spy(tree, profile, seen))
     run_events(pipe, list(HOLD_BASE))
     base = run_more(pipe, [chat("q0", "2026-11-18T12:30:00+09:00", BUNSIK)])[0]
     kimbap = next(i for i in base.query.items if i.name == "김밥")
-    window = next(i for i in base.query.items if i.name == "흑미 주먹밥")
-    pipe.runner.guesses = [dataclasses.replace(kimbap, state="agent_guess", origin="model", basis="추정"),
-                           dataclasses.replace(window, state="agent_guess", origin="model", basis="추정")]
+    pipe.runner.guesses = [_guess("김밥", "김", SEAWEED), _guess("흑미 주먹밥", "흑미", "잡곡(흑미)을 섞은 밥")]
     (d,) = run_more(pipe, [chat("q1", "2026-11-18T12:31:00+09:00", BUNSIK)])
     states = {i.name: i.state for i in d.query.items}
     assert states["김밥"] == "agent_guess" and states["흑미 주먹밥"] == "instruction_window"
     assert d.chat.hud[:2] == ("⏳ 흑미 주먹밥 안내문 기간", "? 김밥 추정")
+    got = next(i for i in d.query.items if i.name == "김밥")
+    assert (got.name, got.line, got.citations[:len(kimbap.citations)]) == (kimbap.name, kimbap.line, kimbap.citations)
+    assert got.citations[len(kimbap.citations):] == (Citation(PREP, SEAWEED),)
+    assert [i.name for i in d.query.items] == [i.name for i in base.query.items]
+    assert trace(tmp_path, "q1")["guesses"] == {"kept": 1, "dropped": 1}
+
+
+def test_a_second_guess_for_the_same_item_is_dropped(tmp_path):
+    seen = []
+    pipe = persona_pipeline(tmp_path, lambda tree, profile: _Spy(tree, profile, seen))
+    run_events(pipe, list(HOLD_BASE))
+    pipe.runner.guesses = [_guess("김밥", "김", SEAWEED), _guess("김밥", "미역", SEAWEED)]
+    (d,) = run_more(pipe, [chat("q1", "2026-11-18T12:30:00+09:00", BUNSIK)])
+    assert next(i for i in d.query.items if i.name == "김밥").basis.startswith("메뉴 이름으로 보아 김이 ")
+    assert trace(tmp_path, "q1")["guesses"] == {"kept": 1, "dropped": 1}
 
 
 def test_a_failing_guess_keeps_the_code_answer(tmp_path):
@@ -642,3 +665,73 @@ def test_a_turn_that_failed_mid_tool_call_leaves_no_unanswered_call_for_the_next
     calls = {tc["id"] for m in seen if m.type == "ai" for tc in m.tool_calls}
     answered = {m.tool_call_id for m in seen if m.type == "tool"}
     assert calls and calls <= answered
+
+
+# --- agent_guess through the Deep Agent (Task 17) ---
+
+def test_guesses_must_quote_the_record_word(tmp_path):
+    good = _guess("김밥", "김", SEAWEED)
+    corn = _guess("콘치즈 떡볶이", "옥수수", "옥수수")
+    rice = _guess("흑미 주먹밥", "흑미", "잡곡(흑미)을 섞은 밥")
+    kimchi = _guess("김치 볶음밥", "배추", SEAWEED)
+    pipe = deep_pipe(tmp_path, ai(("submit_query_items", {"guesses": [good, corn, rice, kimchi]})), ai(text=DONE))
+    (d,) = run_events(pipe, ["e18"])["e18"]
+    s = {i.name: (i.state, i.origin) for i in d.query.items}
+    assert s["김밥"] == ("agent_guess", "model") and s["콘치즈 떡볶이"] == ("agent_guess", "model")
+    assert s["흑미 주먹밥"] == ("instruction_window", "code") and s["김치 볶음밥"] == ("no_overlap_printed", "code")
+    assert d.query.hud == ("⏳ 흑미 주먹밥 안내문 기간", "? 김밥 추정", "휴대폰에 메뉴 8개 정리")
+    assert d.verified and d.reason_code == "query_answer"
+    t = trace(tmp_path, "e18")
+    assert t["guesses"] == {"kept": 2, "dropped": 2} and [c["name"] for c in t["tool_calls"]] == ["submit_query_items"]
+    assert "김·미역" not in json.dumps(t, ensure_ascii=False)
+
+
+def test_query_agent_error_keeps_the_code_answer(tmp_path):
+    pipe = deep_pipe(tmp_path, fails(TimeoutError))
+    (d,) = run_events(pipe, ["e18"])["e18"]
+    assert (d.decision, d.reason_code, d.verified) == ("act", "query_answer", True)
+    assert {i.state for i in d.query.items} <= {"instruction_window", "no_overlap_printed", "instruction_suggests", "unreadable"}
+    assert d.query.hud == ("⏳ 흑미 주먹밥 안내문 기간", "휴대폰에 메뉴 8개 정리")
+    t = trace(tmp_path, "e18")
+    assert t["agent_error"] == "TimeoutError" and "guesses" not in t
+
+
+def test_query_tools_show_code_states_and_quotes_only(tmp_path):
+    pipe = persona_pipeline(tmp_path)
+    (d,) = run_events(pipe, ["e00", "e03", "e04", "e18"])["e18"]
+    ev = chat("q", "2026-11-18T12:30:00+09:00", BUNSIK)
+    ctx = {"today": "2026-11-18", "answer": d.query, "tool_calls": []}
+    tools = make_query_tools(ReadOnlyTree(pipe.tree), pipe.profile, ev, ctx)
+    assert names(tools) == {"query_items", "allergy_records", "instruction_clauses", "submit_query_items"}
+    items = json.loads(strip_fence(call(tools, "query_items")))
+    assert [x["name"] for x in items] == [i.name for i in d.query.items]
+    assert all(set(x) == {"name", "line", "state", "citations"} for x in items)
+    assert next(x for x in items if x["name"] == "김밥") == {"name": "김밥", "line": 2, "state": "no_overlap_printed",
+                                                           "citations": [{"source_id": FRAME, "quote": "김밥 3,500"}]}
+    assert "표시된 내용" not in json.dumps(items, ensure_ascii=False)
+    clauses = json.loads(strip_fence(call(tools, "instruction_clauses")))
+    assert any(SEAWEED in c["quote"] and c["direction"] == "restrict" and c["source_id"] == PREP for c in clauses)
+    assert all(set(c) == {"source_id", "quote", "direction", "start", "end"} for c in clauses)
+    assert any(r["quote"] == "알레르기: 땅콩" for r in json.loads(strip_fence(call(tools, "allergy_records"))))
+    one = _guess("김밥", "김", SEAWEED)
+    with pytest.raises(ValidationError):
+        call(tools, "submit_query_items", guesses=[{**one, "citations": one["citations"][:1]}])
+    with pytest.raises(ValidationError):
+        call(tools, "submit_query_items", guesses=[{**one, "ingredient": "가" * 11}])
+    assert "ok" in call(tools, "submit_query_items", guesses=[one])
+    assert "already submitted" in call(tools, "submit_query_items", guesses=[]) and len(ctx["guesses"]) == 1
+
+
+def test_the_estimate_turn_runs_on_the_conversation_thread_without_kakao_or_planning(tmp_path):
+    pipe = deep_pipe(tmp_path, ai(("query_items", {}), ("instruction_clauses", {})),
+                     ai(("submit_query_items", {"guesses": []})), ai(text=DONE))
+    run_events(pipe, ["e18"])
+    key = "chat:c-1118"
+    assert set(pipe.runner._graphs) == {key} and pipe.runner._state_messages(key)
+    assert {"draft_kakao_memo", "write_todos", "submit_decision", "submit_answer"}.isdisjoint(
+        pipe.runner._graphs[key].nodes["tools"].bound.tools_by_name)
+    assert {"query_items", "allergy_records", "instruction_clauses", "submit_query_items"} <= set(
+        pipe.runner._graphs[key].nodes["tools"].bound.tools_by_name)
+    t = trace(tmp_path, "e18")
+    assert [c["name"] for c in t["tool_calls"]] == ["query_items", "instruction_clauses", "submit_query_items"]
+    assert t["usage"]["model_calls"] == 3

@@ -23,11 +23,12 @@ from . import kakao
 from . import prep
 from .cards import ADVICE_QUESTION, CardRenderer, render_answer
 from .gates import in_quiet_hours, post_gate, pre_gate
-from .glasses import (answer_problems, code_states, frame_source, hud_lines, load_frame, phone_body, photo_kind,
-                      reply_hud)
+from .glasses import (answer_problems, check_guess, code_states, frame_source, guess_item, guess_target, hud_lines, load_frame,
+                      phone_body, photo_kind, reply_hud)
 from .model import (AnswerItem, Card, ChatTurn, Citation, Decision, Event, NoteItem, Profile, Proposal, QueryAnswer,
                     QueryItem, Source, Tree, UpsertResult)
 from .proposals import proposal_source
+from .windows import Clause, active
 from .rules import allergy_matches, document_medication_mentions, record_links, screening_episodes
 from .sources import load_any
 from .sources._common import INSTRUCTION_PATTERN, instruction_lines  # noqa: F401  (INSTRUCTION_PATTERN: re-export)
@@ -51,10 +52,19 @@ def _ms(started: float) -> float:
     return round((time.perf_counter() - started) * 1000, 1)
 
 
-def _with_guesses(items: tuple[QueryItem, ...], guesses: list[QueryItem]) -> tuple[QueryItem, ...]:
-    """An estimate stands only for an item code found no overlap for, on the same printed line."""
-    by_line = {g.line: g for g in guesses if g.state == "agent_guess"}
-    return tuple(by_line.get(i.line, i) if i.state == "no_overlap_printed" else i for i in items)
+def _with_guesses(items: tuple[QueryItem, ...], raw: list, src: Source, tree: Tree,
+                  clauses: list[Clause]) -> tuple[tuple[QueryItem, ...], int]:
+    """Each estimate that passes check_guess replaces the code item it is about, found by name among the items code left at
+    `no_overlap_printed`; the item keeps its name, line and citations and gains the estimate's record citation. A second
+    estimate for an item already estimated, or one that fails a check, is dropped. Returns the items and the kept count."""
+    out, kept = list(items), 0
+    for g in raw:
+        if not isinstance(g, dict) or check_guess(g, out, src, tree, clauses):
+            continue
+        at = out.index(guess_target(g, out))
+        out[at] = guess_item(out[at], g)
+        kept += 1
+    return tuple(out), kept
 
 
 class _LoadFailed(Exception):
@@ -152,7 +162,7 @@ def _info(**over: Any) -> dict:
     return {"runner": "", "tool_calls": [], "verifier": [], "untrusted_instructions": [], "memo_dropped": "",
             "memo_citations": [], "agent_stop": {}, "usage": {}, "agent_error": "", "load_error": "", "citations_dropped": 0,
             "rationale_chars": 0, "votes": {}, "plan": {}, "note_items": {}, "plan_seed": "", "chat": {},
-            "glasses_ms": {}, "item_states": {}, "hook_error": "", **over}
+            "glasses_ms": {}, "item_states": {}, "hook_error": "", "guesses": {}, **over}
 
 
 def build_prep_context(tree: Tree, profile: Profile, event: Event, a: prep.Appointment, today: str) -> dict:
@@ -294,7 +304,7 @@ class Pipeline:
         untrusted = info["untrusted_instructions"]
         usage = {"usage": info["usage"]} if info["usage"] else {}
         votes = {"votes": info["votes"]} if info["votes"] else {}
-        prep_counts = {k: info[k] for k in ("plan", "note_items", "plan_seed", "chat", "glasses_ms", "item_states", "hook_error")
+        prep_counts = {k: info[k] for k in ("plan", "note_items", "plan_seed", "chat", "glasses_ms", "item_states", "hook_error", "guesses")
                        if info[k]}  # counts and timings only, never item or question text
         self._trace({**usage, **votes, **prep_counts, "event_id": subject.event_id, "at": at, "type": subject.type,
                      "trigger": trigger.event_id,
@@ -540,14 +550,16 @@ class Pipeline:
             except Exception as exc:  # noqa: BLE001 - a display failure never breaks the event
                 info["hook_error"] = type(exc).__name__
         answer = code
-        guesses = [] if problems else self._guesses(event, today, src, frame, kind, code, info)
-        if guesses:
-            merged = _with_guesses(code.items, guesses)
+        raw = [] if problems else self._guesses(event, today, src, frame, kind, code, info)
+        if raw:
+            merged, kept = _with_guesses(code.items, raw, src, self.tree, active(self.tree, datetime.fromisoformat(event.at)))
             better = dataclasses.replace(code, items=merged, hud=hud_lines(list(merged), unreadable))
             if (bad := answer_problems(better, self.tree)):
                 info["verifier"] += [f"guesses_dropped:{x}" for x in bad]  # the code answer alone is shown
+                kept = 0
             else:
                 answer = better
+            info["guesses"] = {"kept": kept, "dropped": len(raw) - kept}
         cites = list(dict.fromkeys(c for i in answer.items for c in i.citations))
         info["item_states"] = dict(Counter(i.state for i in answer.items))
         if problems:
@@ -590,8 +602,8 @@ class Pipeline:
         return self._reply(event, d, conv, device, info, started)
 
     def _guesses(self, event: Event, today: str, src: Source, frame: Any, kind: str, code: QueryAnswer,
-                 info: dict) -> list[QueryItem]:
-        """The model's estimates for the photo's items (runner.query); a failing model leaves the code answer alone."""
+                 info: dict) -> list:
+        """The model's raw estimates for the photo's items (runner.query); a failing model leaves the code answer alone."""
         query = getattr(self.runner, "query", None)
         if not callable(query):
             return []

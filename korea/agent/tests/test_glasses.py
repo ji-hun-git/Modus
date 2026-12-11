@@ -7,8 +7,10 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from korea.agent.glasses import (Frame, _PRICE, _hit, code_states, frame_source, josa_iga, load_frame, menu_items, photo_kind)
+from korea.agent.glasses import (Frame, _PRICE, _hit, check_guess, code_states, guess_item, frame_source, josa_iga, load_frame, menu_items, photo_kind)
 from korea.agent.lexicon import GLASSES_BANNED
+from korea.agent.model import Citation
+from korea.agent.windows import active
 from korea.agent.tests.helpers import EVAL_FIXTURES, PERSONA, persona_pipeline, run_events
 
 PHOTOS = PERSONA / "photos"
@@ -223,3 +225,62 @@ def test_no_basis_or_next_step_uses_a_glasses_banned_word(tmp_path):
                             ("blurry_menu.json", "2026-11-18T12:30:00+09:00", EVAL_PHOTOS)]:
         for i in run(frame, at, tmp_path, root=root)[3][0]:
             assert not any(w in i.basis.replace(c.quote, "") + i.next_step for w in GLASSES_BANNED for c in i.citations), i
+
+
+# --- agent_guess (Task 17) ---
+
+BUNSIK_AT = "2026-11-18T12:30:00+09:00"
+GPREP = "fhir:DocumentReference/prep-1110"
+SEAWEED = "김·미역 같은 해조류"
+
+
+def _guess(item, ingredient, record, *, src="photo:bunsik-1", line=None):
+    return {"item": item, "ingredient": ingredient,
+            "citations": [{"source_id": src, "quote": line or next(t for t, _ in LINES if t.startswith(item))},
+                          {"source_id": GPREP, "quote": record}]}
+
+
+LINES = load_frame(PHOTOS / "bunsik_menu.json").lines
+
+
+def _problems(g, tmp_path):
+    tree, f, src, (items, _, _) = run("bunsik_menu.json", BUNSIK_AT, tmp_path)
+    return check_guess(g, items, src, tree, active(tree, datetime.fromisoformat(BUNSIK_AT))), items
+
+
+def test_a_guess_needs_the_menu_line_and_a_record_line_holding_the_word(tmp_path):
+    assert _problems(_guess("김밥", "김", SEAWEED), tmp_path)[0] == []
+    assert _problems(_guess("콘치즈 떡볶이", "옥수수", "옥수수"), tmp_path)[0] == []
+    assert _problems(_guess("김치 볶음밥", "배추", SEAWEED), tmp_path)[0] == ["ingredient_not_in_record"]
+    assert _problems(_guess("김밥", "김", "해조류"), tmp_path)[0] == ["ingredient_not_in_record"]   # 김 is not a token of 해조류
+    assert _problems(_guess("김밥", "김", "지어낸 줄 김"), tmp_path)[0] == ["not_record"]
+    assert _problems(_guess("김밥", "김", SEAWEED, line="김밥"), tmp_path)[0] == ["not_item_line"]
+    assert _problems(_guess("김밥", "김", SEAWEED, src=GPREP), tmp_path)[0] == ["not_item_line"]
+    assert _problems(_guess("흑미 주먹밥", "흑미", "잡곡(흑미)을 섞은 밥"), tmp_path)[0] == ["not_open"]   # already instruction_window
+    assert _problems(_guess("없는 메뉴", "김", SEAWEED, line="김밥 3,500"), tmp_path)[0] == ["not_open"]
+    two = _guess("김밥", "김", SEAWEED)
+    assert _problems({**two, "citations": two["citations"][:1]}, tmp_path)[0] == ["not_item_line"]
+    assert _problems({**two, "citations": [two["citations"][0]] * 2}, tmp_path)[0] == ["not_item_line"]
+
+
+def test_a_guess_may_cite_an_allergy_record(tmp_path):
+    tree, f, src, (items, _, _) = run("bunsik_menu.json", BUNSIK_AT, tmp_path)
+    note = "file:self_allergy_note.txt#1"
+    g = {"item": "어묵", "ingredient": "땅콩", "citations": [{"source_id": src.source_id, "quote": "어묵 3,000"},
+                                                          {"source_id": note, "quote": "알레르기: 땅콩"}]}
+    assert check_guess(g, items, src, tree, []) == []
+    assert check_guess({**g, "ingredient": "새우"}, items, src, tree, []) == ["ingredient_not_in_record"]
+    assert check_guess({**g, "citations": [g["citations"][0], {"source_id": note, "quote": "땅콩이 든 과자"}]}, items, src,
+                       tree, []) == ["not_record"]                                  # a line of that record the person did not record as an allergy
+
+
+def test_guess_item_writes_the_sentence_in_code(tmp_path):
+    tree, f, src, (items, _, _) = run("bunsik_menu.json", BUNSIK_AT, tmp_path)
+    kimbap = next(i for i in items if i.name == "김밥")
+    got = guess_item(kimbap, _guess("김밥", "김", SEAWEED))
+    assert (got.name, got.line, got.state, got.origin) == ("김밥", kimbap.line, "agent_guess", "model")
+    assert got.basis == "메뉴 이름으로 보아 김이 들어갈 수 있음(표시 없음, 에이전트 추정)"
+    assert got.next_step == "직원에게 확인: 김이 들어가나요?"
+    assert got.citations == (*kimbap.citations, Citation(GPREP, SEAWEED))
+    corn = guess_item(next(i for i in items if i.name.startswith("콘치즈")), _guess("콘치즈 떡볶이", "옥수수", "옥수수"))
+    assert corn.basis.startswith("메뉴 이름으로 보아 옥수수가 ") and corn.next_step == "직원에게 확인: 옥수수가 들어가나요?"
