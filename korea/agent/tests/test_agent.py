@@ -12,7 +12,7 @@ import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from korea.agent.agent import (NUDGE, SYSTEM_PROMPT, DeepAgentRunner, NoPendingDraft, TemplateRunner, build_agent,
                                dispatchable_tool_names, make_model)
@@ -84,7 +84,8 @@ def scripted(*messages: AIMessage) -> FakeToolModel:
 
 
 def submit(**over) -> tuple[str, dict]:
-    args = {"decision": "act", "reason_code": "document_mentions_medication", "citations": CITES}
+    args = {"rationale": "근거 확인", "decision": "act", "reason_code": "document_mentions_medication",
+            "citations": CITES}
     args.update(over)
     return ("submit_decision", args)
 
@@ -263,7 +264,7 @@ def test_model_written_card_text_can_never_reach_the_card(profile, text):
     assert text not in " ".join([d.card.title, d.card.body, d.card.next_step])
     assert set(ctx["decision"]) == {"decision", "reason_code", "citations"}
     schema = next(t for t in make_tools(tree, profile, ev, ctx) if t.name == "submit_decision").args
-    assert set(schema) == {"decision", "reason_code", "citations"}
+    assert set(schema) == {"rationale", "decision", "reason_code", "citations"}
     assert "card" not in json.dumps(schema, ensure_ascii=False)
 
 
@@ -271,7 +272,7 @@ def test_submit_decision_offers_only_the_reason_code_vocabulary(profile):
     from korea.agent.model import AGENT_REASONS
     tree, ev, ctx = prep_setup(profile)
     schema = next(t for t in make_tools(tree, profile, ev, ctx) if t.name == "submit_decision").args
-    assert tuple(schema["reason_code"]["enum"]) == AGENT_REASONS
+    assert tuple(schema["reason_code"]["enum"]) == AGENT_REASONS + ("agent_link",)  # never a CODE_REASON
     assert schema["citations"].get("default") == []
 
 
@@ -597,7 +598,8 @@ def first_message(runner_model) -> str:
 def test_first_message_carries_settings_told_before_and_key_lines(profile):
     tree, ev, ctx = arrival_setup(profile, "fhir/pathology_amended.json", "e13", "2026-12-01T10:00:00+09:00",
                                   before=["fhir/colonoscopy_procedure.json"])
-    model = scripted(ai(("submit_decision", {"decision": "silent", "reason_code": "on_track", "citations": []})),
+    model = scripted(ai(("submit_decision", {"rationale": "x", "decision": "silent", "reason_code": "on_track",
+                                              "citations": []})),
                      ai(text="끝"))
     DeepAgentRunner(model, tree, profile)(ev, ctx)
     task = first_message(model)
@@ -610,13 +612,14 @@ def test_first_message_carries_settings_told_before_and_key_lines(profile):
 
 def test_first_message_tells_the_agent_to_read_freetext_itself(profile):
     tree, ev, ctx = arrival_setup(profile, "gym_notice.txt", "e28", "2026-11-30T09:00:00+09:00")
-    model = scripted(ai(("submit_decision", {"decision": "silent", "reason_code": "irrelevant_branch",
-                                              "citations": []})), ai(text="끝"))
+    model = scripted(ai(("submit_decision", {"rationale": "x", "decision": "silent",
+                                              "reason_code": "irrelevant_branch", "citations": []})), ai(text="끝"))
     DeepAgentRunner(model, tree, profile)(ev, ctx)
     task = first_message(model)
     assert "코드가 읽지 못한 글입니다. 원문을 직접 읽으세요. / Code could not parse this text; read it yourself." in task
     tree2, ev2, ctx2 = arrival_setup(profile, "fhir/pathology_amended.json", "e13", "2026-12-01T10:00:00+09:00")
-    model2 = scripted(ai(("submit_decision", {"decision": "silent", "reason_code": "on_track", "citations": []})),
+    model2 = scripted(ai(("submit_decision", {"rationale": "x", "decision": "silent", "reason_code": "on_track",
+                                               "citations": []})),
                       ai(text="끝"))
     DeepAgentRunner(model2, tree2, profile)(ev2, ctx2)
     assert "코드가 읽지 못한 글입니다" not in first_message(model2)
@@ -674,10 +677,107 @@ def test_deep_genetics_new_result_gets_the_code_rendered_comparison_card(profile
     on = dataclasses.replace(profile, notify_genetics=True)
     tree, ev, ctx = arrival_setup(on, "dtc_dna_2026.txt", "e08", "2026-11-14T10:00:00+09:00")
     cites = [{"source_id": DNA_2026, "quote": "ALDH2 rs671 GA 느린 편"}]
-    model = scripted(ai(("submit_decision", {"decision": "act", "reason_code": "new_result", "citations": cites})),
+    model = scripted(ai(("submit_decision", {"rationale": "x", "decision": "act", "reason_code": "new_result",
+                                              "citations": cites})),
                      ai(text="끝"))
     d = verify(DeepAgentRunner(model, tree, on)(ev, ctx), tree, today="2026-11-14")
     assert (d.decision, d.reason_code, d.verified) == ("act", "new_result", True)
     assert "에 'ALDH2 rs671 GA 느린 편'라고 적혀 있습니다." in d.card.body
     assert "없던 항목: ALDH2 rs671, ACTN3 rs1815739." in d.card.body and d.card.next_step.startswith("검사기관")
     assert '"notify_genetics": true' in first_message(model)
+
+
+# ---- agent_link asks and the rationale field ----------------------------------------------------------
+CAL = "file:calendar.ics#1"
+ALIM = "file:alimtalk_prep_1118.txt#1"
+ALIM_LINE = "11/20(금) 14:00 대장내시경 검사가 예정되어 있습니다"
+CAL_LINE = "일시: 2026-11-20 14:00"
+QUIET = ai(("submit_decision", {"rationale": "x", "decision": "silent", "reason_code": "on_track", "citations": []}))
+
+
+def link_script(cites, rationale="같은 예약"):
+    """Silent for the prep instructions (e04; the calendar e03 is settled by a gate), then the agent_link ask for e17."""
+    link = ("submit_decision", {"rationale": rationale, "decision": "ask", "reason_code": "agent_link",
+                                "citations": cites})
+    return [QUIET, ai(text="끝"), ai(link), ai(text="끝")]
+
+
+def test_submit_decision_takes_rationale_first_and_bounds_it(profile):
+    tree, ev, ctx = prep_setup(profile)
+    tool = next(t for t in make_tools(tree, profile, ev, ctx) if t.name == "submit_decision")
+    assert list(tool.args)[:2] == ["rationale", "decision"]
+    with pytest.raises(ValidationError):
+        tool.args_schema(rationale="x" * 201, decision="silent", reason_code="on_track", citations=[])
+    with pytest.raises(ValidationError):
+        tool.args_schema(decision="silent", reason_code="on_track", citations=[])  # the rationale comes first, always
+
+
+def test_the_model_may_ask_agent_link_but_never_submit_a_code_reason(profile):
+    from korea.agent.model import CODE_REASONS
+    tree, ev, ctx = prep_setup(profile)
+    enum = next(t for t in make_tools(tree, profile, ev, ctx) if t.name == "submit_decision").args["reason_code"]["enum"]
+    assert "agent_link" in enum and not set(CODE_REASONS) & set(enum)
+
+
+def test_rationale_is_never_stored_in_the_decision_context(profile):
+    tree, ev, ctx = prep_setup(profile)
+    runner = DeepAgentRunner(scripted(ai(submit(rationale="비밀 근거")), ai(text="끝")), tree, profile)
+    runner(ev, ctx)
+    assert "비밀 근거" not in json.dumps(ctx, ensure_ascii=False, default=str) and ctx["rationale_chars"] == 5
+
+
+def test_agent_link_card_names_it_the_agent_judgment(tmp_path):
+    from korea.agent.tests.helpers import run_deep
+    script = link_script([{"source_id": ALIM, "quote": ALIM_LINE}, {"source_id": CAL, "quote": CAL_LINE}])
+    d = run_deep(tmp_path, ["e00", "e03", "e04", "e17"], script)["e17"][0]
+    assert (d.decision, d.reason_code, d.tier, d.verified) == ("ask", "agent_link", "digest", True)
+    assert d.card.title == "기록 연결 확인 요청"
+    assert "코드 규칙으로 확인하지 않았습니다" in d.card.body and d.kakao_draft == "" and d.approval == ""
+    assert f"'{ALIM_LINE}'" in d.card.body and f"'{CAL_LINE}'" in d.card.body
+    assert d.card.next_step == ("의료진에게 물을 질문 초안: 이 두 기록이 같은 일정·같은 안내에 관한 것인지 "
+                                "확인해 주실 수 있을까요?")
+
+
+def test_agent_link_never_carries_a_kakao_draft_even_for_a_kakao_profile(tmp_path):
+    from korea.agent.tests.helpers import run_deep
+    script = link_script([{"source_id": ALIM, "quote": ALIM_LINE}, {"source_id": CAL, "quote": CAL_LINE}])
+    d = run_deep(tmp_path, ["e00", "e03", "e04", "e17"], script)["e17"][0]
+    assert d.kakao_draft == ""
+
+
+def test_agent_link_citing_one_source_is_held(tmp_path):
+    from korea.agent.tests.helpers import run_deep, trace
+    script = link_script([{"source_id": ALIM, "quote": ALIM_LINE}, {"source_id": ALIM, "quote": "준비물: 신분증"}])
+    d = run_deep(tmp_path, ["e00", "e03", "e04", "e17"], script)["e17"][0]
+    assert (d.decision, d.reason_code, d.verified, d.card, d.tier) == ("hold", "unverified_output", False, None, "")
+    assert "agent_link_needs_two_sources" in trace(tmp_path, "e17")["verifier"]
+
+
+def test_agent_link_citing_only_another_record_is_held(tmp_path):
+    from korea.agent.tests.helpers import run_deep, trace
+    script = link_script([{"source_id": CAL, "quote": CAL_LINE}, {"source_id": CAL, "quote": "장소: 합성달빛소화기내과"}])
+    d = run_deep(tmp_path, ["e00", "e03", "e04", "e17"], script)["e17"][0]
+    assert (d.decision, d.reason_code) == ("hold", "unverified_output")
+    assert "agent_link_needs_two_sources" in trace(tmp_path, "e17")["verifier"]
+
+
+def test_agent_link_with_a_paraphrased_quote_is_held(tmp_path):
+    from korea.agent.tests.helpers import run_deep
+    script = link_script([{"source_id": ALIM, "quote": ALIM_LINE}, {"source_id": CAL, "quote": "2026-11-20 오후 2시 예약"}])
+    d = run_deep(tmp_path, ["e00", "e03", "e04", "e17"], script)["e17"][0]
+    assert (d.decision, d.reason_code, d.verified) == ("hold", "unverified_output", False)
+
+
+def test_trace_keeps_rationale_length_only(tmp_path):
+    from korea.agent.tests.helpers import run_deep, trace
+    script = link_script([{"source_id": ALIM, "quote": ALIM_LINE}, {"source_id": CAL, "quote": CAL_LINE}])
+    run_deep(tmp_path, ["e00", "e03", "e04", "e17"], script)
+    line = trace(tmp_path, "e17")
+    assert line["rationale_chars"] == 5 and line["tier"] == "digest"
+    assert "같은 예약" not in (tmp_path / "trace.jsonl").read_text(encoding="utf-8")
+    assert [c["args"].get("rationale_chars") for c in line["tool_calls"] if c["name"] == "submit_decision"] == [5]
+
+
+def test_system_prompt_teaches_agent_link_and_the_rationale():
+    for needle in ("rationale", "agent_link", "에이전트의 판단"):
+        assert needle in SYSTEM_PROMPT

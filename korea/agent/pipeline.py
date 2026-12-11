@@ -24,6 +24,7 @@ from .rules import allergy_matches, document_medication_mentions, record_links, 
 from .sources import load_any
 from .sources._common import INSTRUCTION_PATTERN, instruction_lines  # noqa: F401  (INSTRUCTION_PATTERN: re-export)
 from .tools import build_context
+from .tiers import tier_of
 from .verify import explain, fingerprint, verify
 
 SOURCE_EVENTS = ("source_arrived", "device_changes", "calendar_changed")
@@ -107,7 +108,7 @@ def _cites(decision: Decision | None) -> list[dict]:
 def _info(**over: Any) -> dict:
     return {"runner": "", "tool_calls": [], "verifier": [], "untrusted_instructions": [], "memo_dropped": "",
             "memo_citations": [], "agent_stop": {}, "usage": {}, "agent_error": "", "load_error": "", "citations_dropped": 0,
-            **over}
+            "rationale_chars": 0, **over}
 
 
 class Pipeline:
@@ -193,14 +194,17 @@ class Pipeline:
         ctx = build_context(self.tree, self.profile, event, source=src, upsert=up,
                             prior=st.prior if st else None, today=today)
         raw = dataclasses.replace(self.runner(event, ctx), event_id=event.event_id)
+        subject_id = st.source_id if st else None
         info.update(runner=self.runner_label, tool_calls=list(ctx.get("tool_calls", [])),
-                    verifier=explain(raw, self.tree, today=today, lead_days=self.profile.lead_days),
+                    rationale_chars=int(ctx.get("rationale_chars") or 0),
+                    verifier=explain(raw, self.tree, today=today, lead_days=self.profile.lead_days,
+                                     subject_id=subject_id),
                     memo_dropped=str(ctx.get("memo_dropped") or ""),
                     memo_citations=[{"source_id": c["source_id"], "quote_chars": len(c["quote"])}
                                     for c in ctx.get("memo_citations") or []],
                     agent_stop=dict(ctx.get("agent_stop") or {}), agent_error=str(ctx.get("agent_error") or ""),
                     usage=dict(ctx.get("usage") or {}))
-        checked = verify(raw, self.tree, today=today, lead_days=self.profile.lead_days)
+        checked = verify(raw, self.tree, today=today, lead_days=self.profile.lead_days, subject_id=subject_id)
         info["citations_dropped"] = len(raw.citations) - len(checked.citations)  # a count only, never the text
         decision = self._settle(post_gate(checked, self.tree))
         if decision.verified and decision.decision in ("act", "ask"):
@@ -208,10 +212,12 @@ class Pipeline:
         return decision, info
 
     def _settle(self, d: Decision) -> Decision:
-        """A KakaoTalk draft survives only on a verified act for a kakao profile; it then waits for a person."""
+        """A KakaoTalk draft survives only on a verified act for a kakao profile; it then waits for a person. An ask
+        never carries one. The decision's tier is set here, from its final reason code."""
         if d.decision == "act" and d.verified and d.kakao_draft and self.profile.channel == "kakao":
-            return dataclasses.replace(d, kakao_draft=kakao.clamp_text(d.kakao_draft), approval="pending")
-        return dataclasses.replace(d, kakao_draft="", approval="")
+            return dataclasses.replace(d, kakao_draft=kakao.clamp_text(d.kakao_draft), approval="pending",
+                                       tier=tier_of(d))
+        return dataclasses.replace(d, kakao_draft="", approval="", tier=tier_of(d))
 
     def _commit(self, trigger: Event, subject: Event, decision: Decision, *, at: str, staged: list[Staged],
                 info: dict) -> Decision:
@@ -223,7 +229,8 @@ class Pipeline:
         self._trace({**usage, "event_id": subject.event_id, "at": at, "type": subject.type, "trigger": trigger.event_id,
                      "upsert": [{"state": s.upsert.state, "source_id": s.upsert.source_id,
                                  "prior_source_id": s.upsert.prior_source_id} for s in staged],
-                     "gate": decision.gate, "runner": info["runner"], "tool_calls": info["tool_calls"],
+                     "gate": decision.gate, "tier": decision.tier, "runner": info["runner"],
+                     "tool_calls": info["tool_calls"], "rationale_chars": info["rationale_chars"],
                      "decision": decision.decision, "reason_code": decision.reason_code,
                      "verified": decision.verified, "approval": decision.approval, "citations": _cites(decision),
                      "citations_dropped": info["citations_dropped"],

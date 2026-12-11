@@ -15,7 +15,7 @@ import secrets
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from typing import Any, Callable, Literal
+from typing import Annotated, Any, Callable, Literal
 
 from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, Field
@@ -23,7 +23,10 @@ from pydantic import BaseModel, Field
 from . import rules
 from .model import AGENT_REASONS, Citation, Episode, Event, Match, Profile, Source, Tree, UpsertResult
 
-ReasonCode = Literal[AGENT_REASONS]  # type: ignore[valid-type]  # the enum offered to the model
+# The enum offered to the model: its own reasons plus the one ask it may raise (agent_link). Reasons only code writes
+# (CODE_REASONS) are never offered, and appointment_found waits for the tool that carries its proposal.
+MODEL_REASONS = AGENT_REASONS + ("agent_link",)
+ReasonCode = Literal[MODEL_REASONS]  # type: ignore[valid-type]
 
 MAX_SOURCE_CHARS = 20000
 READ_TIMEOUT_S = 60.0  # a forwarded read that nobody answers fails instead of hanging the agent
@@ -260,15 +263,20 @@ def make_tools(tree: Tree, profile: Profile, event: Event, ctx: dict) -> list[Ba
                                for sid, f in hits])
 
     @tool
-    def submit_decision(decision: Literal["act", "silent", "hold", "ask"], reason_code: ReasonCode,
+    def submit_decision(rationale: Annotated[str, Field(max_length=200)],
+                        decision: Literal["act", "silent", "hold", "ask"], reason_code: ReasonCode,
                         citations: list[CitationArg] = []) -> str:  # noqa: B006 - pydantic copies the default
-        """최종 판단을 정확히 한 번 제출한다(부작용 없음). 카드 문장은 코드가 reason_code와 검증된 인용으로 만든다.
+        """최종 판단을 정확히 한 번 제출한다(부작용 없음). rationale(200자 이하)에 먼저 판단 이유를 적는다. 저장되거나
+        표시되지 않고 길이만 기록된다. 카드 문장은 코드가 reason_code와 검증된 인용으로 만든다.
         act/ask: allergy_match | document_mentions_medication | new_result | correction | deadline_near (인용 필수);
-        silent: on_track | resolved | irrelevant_branch | already_notified; hold: unverified_output.
-        Submit the final decision exactly once. No side effect; code verifies every quote verbatim and renders the
-        card from the reason code and the verified citations."""
+        ask만: agent_link (서로 다른 두 기록의 인용 필수); silent: on_track | resolved | irrelevant_branch |
+        already_notified; hold: unverified_output.
+        Submit the final decision exactly once. Write the rationale (<=200 chars) first: it is never stored or shown,
+        only its length is traced. No side effect; code verifies every quote verbatim and renders the card from the
+        reason code and the verified citations."""
         if "decision" in ctx:
             return _dump({"error": "already submitted; the first submission is kept"})
+        ctx["rationale_chars"] = len(rationale)  # the text itself is dropped here
         ctx["decision"] = {"decision": decision, "reason_code": reason_code, "citations": citation_dicts(citations)}
         return _dump({"ok": True, "note": "recorded; code verifies citations and writes the card"})
 

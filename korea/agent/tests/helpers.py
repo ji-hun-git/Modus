@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from typing import Callable
 
-from korea.agent.agent import TemplateRunner
+from korea.agent.agent import DeepAgentRunner, TemplateRunner
 from korea.agent.evals.run import FIXTURES as EVAL_FIXTURES, _event, stage
 from korea.agent.gates import load_profile
 from korea.agent.kakao import DryRunOutbox
@@ -46,6 +46,14 @@ def run_events(pipe: Pipeline, ids: list[str]) -> Replay:
         for d in pipe.process(event):
             out.setdefault(d.event_id, []).append(d)
     return out
+
+
+def run_deep(tmp_path: Path, ids: list[str], script: list) -> Replay:
+    """Replay persona events through the Deep Agent runner over a scripted fake model (no network). `script` is the
+    one message list the model answers from, in order, across every event that reaches it."""
+    from korea.agent.tests.test_agent import FakeToolModel
+    return run_events(persona_pipeline(tmp_path, lambda tree, profile: DeepAgentRunner(
+        FakeToolModel(messages=iter(script)), tree, profile)), ids)
 
 
 def run_more(pipe: Pipeline, events: list[Event]) -> list[Decision]:

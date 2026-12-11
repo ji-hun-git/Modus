@@ -13,6 +13,7 @@ from . import kakao
 from .model import Card, Citation, Decision, Episode, Event, Match, Profile, Source, Tree
 from .rules import VERSIONED, covers, deadline_due, due_episode, genetic_diff, genotype, told_before
 
+AGENT_LINK_NOTE = "이 둘을 이은 것은 에이전트의 판단이며 코드 규칙으로 확인하지 않았습니다."
 EPISODE_LINK = " 이 문서는 분변잠혈검사에서 이어진 대장검진 기록 묶음에 연결되었습니다."
 NO_SCOPE_YET = " 기록에는 아직 대장내시경 예약이나 결과가 없습니다."
 TITLE = {"document_mentions_medication": "문서가 복용 중인 약을 언급합니다",
@@ -28,6 +29,7 @@ QUESTION = {
     "correction": "담당 의사에게 물을 질문 초안: 정정본에서 바뀐 부분이 이전에 받은 안내와 어떻게 달라지는지 설명해 주실 수 있을까요?",
     "new_result_plan": "담당 의사에게 물을 질문 초안: 보고서에 적힌 결과와 '향후 계획'을 언제 어떻게 상의하면 될까요?",
     "new_result": "담당 의사에게 물을 질문 초안: 이 보고서의 결과를 언제 설명 들을 수 있을까요?",
+    "agent_link": "의료진에게 물을 질문 초안: 이 두 기록이 같은 일정·같은 안내에 관한 것인지 확인해 주실 수 있을까요?",
     "new_result_genetics": "검사기관에 물을 질문 초안: 이번 결과지의 항목과 결과 구분이 어떤 기준으로 정해졌는지 설명해 주실 수 "
                            "있을까요?",
 }
@@ -91,6 +93,8 @@ class CardRenderer:
             return self._new_result(cites, ctx)
         if reason == "deadline_near":
             return self._deadline(cites, ctx)
+        if reason == "agent_link":
+            return self._agent_link(cites, ctx)
         return None
 
     def _matches(self, reason: str, cites: list[Citation], ctx: dict) -> tuple[Card, list[str]] | None:
@@ -130,6 +134,12 @@ class CardRenderer:
         plans = {f.quote.text for f in subject.facts if f.key == "path.plan"}
         step = QUESTION["new_result_plan"] if any(c.quote in plans for c in own) else QUESTION["new_result"]
         return Card(f"새 결과 문서: {subject.title}", body, step), []
+
+    def _agent_link(self, cites: list[Citation], ctx: dict) -> tuple[Card, list[str]] | None:
+        """A link only the agent drew: each cited line attributed to its document, and the card says no code rule
+        backs it. It asks a question and carries no memo (no quotes for a template memo)."""
+        body = " ".join([self.said(c) for c in cites] + [AGENT_LINK_NOTE])
+        return Card("기록 연결 확인 요청", body, QUESTION["agent_link"]), []
 
     def _genetic_note(self, subject: Source) -> str:
         """Which items the earlier reports lack, and which they record with another genotype (code-computed)."""

@@ -270,3 +270,38 @@ def test_item_text_negation_and_domain_forms():
         assert "negation_unsupported" in item_problems(t, Q), t
     for t in ("NAVER.COM", "x.Me"):
         assert item_problems(t, Q) == ["contact_info"], t
+
+
+def _link(*cites: Citation) -> Decision:
+    return Decision(event_id="e1", decision="ask", reason_code="agent_link", citations=list(cites),
+                    card=Card("기록 연결 확인 요청", "두 문서에 각각 적혀 있습니다.", "의료진에게 물을 질문 초안"))
+
+
+def test_agent_link_needs_a_citation_in_the_event_source_and_one_in_another():
+    tree = _tree()
+    own, other = Citation("s:path", "추적 검사는 담당 의사와 상의 필요"), Citation("s:inj", "검사일 2026-12-01")
+    assert explain(_link(own, other), tree, subject_id="s:path") == []
+    assert explain(_link(other, own), tree, subject_id="s:inj") == []
+    assert "agent_link_needs_two_sources" in explain(_link(own, own), tree, subject_id="s:path")
+    assert "agent_link_needs_two_sources" in explain(_link(other, other), tree, subject_id="s:path")  # none in its own
+    assert "agent_link_needs_two_sources" in explain(_link(own), tree, subject_id="s:path")
+
+
+def test_agent_link_counts_a_retired_version_as_the_same_document():
+    tree = StubTree(_src("s:a", "첫째 줄 내용입니다"), _src("s:a@v1", "첫째 줄 이전 내용"), _src("s:b", "둘째 문서 내용"))
+    new, old = Citation("s:a", "첫째 줄 내용입니다"), Citation("s:a@v1", "첫째 줄 이전 내용")
+    assert "agent_link_needs_two_sources" in explain(_link(new, old), tree, subject_id="s:a")
+
+
+def test_agent_link_without_a_subject_needs_two_distinct_sources():
+    tree = _tree()
+    own, other = Citation("s:path", "추적 검사는 담당 의사와 상의 필요"), Citation("s:inj", "검사일 2026-12-01")
+    assert explain(_link(own, other), tree) == []
+    assert "agent_link_needs_two_sources" in explain(_link(own, own), tree)
+
+
+def test_verify_holds_a_one_source_agent_link():
+    tree = _tree()
+    own = Citation("s:path", "추적 검사는 담당 의사와 상의 필요")
+    held = verify(_link(own, own), tree, subject_id="s:path")
+    assert (held.decision, held.reason_code, held.verified, held.card) == ("hold", "unverified_output", False, None)

@@ -17,7 +17,7 @@ import json
 import re
 
 from korea.agent.model import RULE_BACKED_REASONS, Citation, Decision, Tree
-from korea.agent.rules import rule_backs
+from korea.agent.rules import VERSIONED, rule_backs
 from korea.agent.sources._common import instruction_lines
 
 # Examples every rule set must keep catching (tests assert it); the rules below are what is enforced.
@@ -142,9 +142,25 @@ def item_problems(text: str, quotes: list[str], *, max_chars: int = 120) -> list
     return out
 
 
-def explain(decision: Decision, tree: Tree, *, today: str | None = None, lead_days: int = 0) -> list[str]:
+def _same_document(source_id: str) -> str:
+    """"<id>@v<n>" -> "<id>": a retired version is the same document."""
+    return VERSIONED.sub(r"\1", source_id)
+
+
+def _two_sources(cites: list[Citation], subject_id: str | None) -> bool:
+    """An agent_link joins two records: one cited line in the event's own source, one in another source (without a
+    subject, any two different sources)."""
+    ids = {_same_document(c.source_id) for c in cites}
+    if subject_id is None:
+        return len(ids) >= 2
+    return _same_document(subject_id) in ids and len(ids) >= 2
+
+
+def explain(decision: Decision, tree: Tree, *, today: str | None = None, lead_days: int = 0,
+            subject_id: str | None = None) -> list[str]:
     """Failure reasons for the decision (deduplicated); an empty list means it passes. `today` and `lead_days` date
-    the deadline check of a deadline_near decision; without `today` no deadline is due."""
+    the deadline check of a deadline_near decision; without `today` no deadline is due. `subject_id` is the source
+    the event brought; an agent_link must cite it and one other source (agent_link_needs_two_sources)."""
     reasons: list[str] = []
     speaks = decision.decision in ("act", "ask")
     if speaks and not decision.citations:
@@ -152,6 +168,8 @@ def explain(decision: Decision, tree: Tree, *, today: str | None = None, lead_da
     if speaks and decision.reason_code in RULE_BACKED_REASONS and \
             not rule_backs(decision.reason_code, list(decision.citations), tree, today, lead_days):
         reasons.append("reason_unsupported")
+    if speaks and decision.reason_code == "agent_link" and not _two_sources(list(decision.citations), subject_id):
+        reasons.append("agent_link_needs_two_sources")
     if speaks and decision.card is None:
         reasons.append("missing_card")
     quotes: list[str] = []
@@ -188,10 +206,11 @@ def checked_citations(decision: Decision, tree: Tree) -> list[Citation]:
     return out
 
 
-def verify(decision: Decision, tree: Tree, *, today: str | None = None, lead_days: int = 0) -> Decision:
+def verify(decision: Decision, tree: Tree, *, today: str | None = None, lead_days: int = 0,
+           subject_id: str | None = None) -> Decision:
     """A verified copy of a passing act/ask; silent/hold pass unverified. Any failure holds with no card, no draft
     and only the citations that are verbatim and citable, so nothing unchecked is recorded or shown."""
-    if explain(decision, tree, today=today, lead_days=lead_days):
+    if explain(decision, tree, today=today, lead_days=lead_days, subject_id=subject_id):
         return dataclasses.replace(decision, decision="hold", reason_code="unverified_output", gate="verifier",
                                    verified=False, kakao_draft="", card=None,
                                    citations=checked_citations(decision, tree))

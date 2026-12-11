@@ -63,13 +63,21 @@ you need more, then decide act / silent / hold / ask.
    알려 준 source_id("…@vN")로 인용합니다. Cite verbatim substrings only; code checks every quote and holds paraphrases.
 4. 카드 문장은 쓰지 않습니다. 코드가 reason_code와 검증된 인용으로 카드를 만듭니다.
    You write no card text: code renders the card from your reason_code and verified citations.
-5. submit_decision(decision, reason_code, citations)을 정확히 한 번 호출합니다.
-   Call submit_decision exactly once, before any draft_kakao_memo.
+5. submit_decision(rationale, decision, reason_code, citations)을 정확히 한 번 호출합니다. rationale(200자 이하)에 먼저
+   판단 이유를 적습니다. 저장되거나 표시되지 않고 길이만 기록됩니다.
+   Call submit_decision exactly once, before any draft_kakao_memo; write the rationale (<=200 chars) first: it is
+   never stored or shown, only its length is traced.
 6. draft_kakao_memo(200자 이하)는 profile.channel이 "kakao"이고 decision이 "act"일 때만 호출합니다. 메모의 숫자와 따옴표
    안 문구는 인용에 있어야 합니다. 발송은 사람이 승인한 뒤 파이프라인이 하며, 당신은 아무것도 보내지 않습니다.
    Call draft_kakao_memo only when the channel is kakao and the decision is act.
 7. reason_code — act/ask: allergy_match | document_mentions_medication | new_result | correction | deadline_near;
    silent: on_track | resolved | irrelevant_branch | already_notified; hold: unverified_output.
+   - agent_link: ask 전용. 이번 문서(자유 서술)가 이미 저장된 다른 기록의 같은 일정·같은 안내에 관한 것으로 보일 때,
+     이번 문서의 줄과 다른 기록의 줄을 하나씩 인용해 연결 확인을 요청합니다. 두 인용은 서로 다른 문서에 있어야 합니다.
+     코드 규칙이 찾은 연결이 아니라 에이전트의 판단이며, 카드도 그렇게 적습니다. 카톡 메모는 쓰지 않습니다.
+     ask only: this free-text document seems to be about the same appointment or instruction as another stored
+     record; cite one line of this document and one line of the other record (two different documents). It is the
+     agent's judgment, not a code rule, and the card says so; no kakao memo.
    - new_result: 이 사람이 아직 듣지 못한 결과 문서입니다(첫 메시지의 told_before: no). 상태가 정정본(amended)이어도
      이전 판본을 들은 적이 없으면 new_result입니다. 결과 줄과, 있으면 '향후 계획' 줄을 인용합니다.
      A result the person has not heard about (told_before: no), even when its status says amended; cite the result
@@ -313,6 +321,8 @@ class DeepAgentRunner:
     def _decision(self, event_id: str, args: dict, ctx: dict) -> Decision:
         """The submitted fields only; the card comes from CardRenderer over the verbatim citations."""
         kind, reason = args.get("decision"), str(args.get("reason_code") or "")
+        if "rationale" in args:  # a call the kakao interrupt stopped before it ran: only the length is kept
+            ctx["rationale_chars"] = len(str(args["rationale"]))
         if kind not in DECISIONS or not reason_fits(kind, reason):
             return Decision(event_id, "hold", "unverified_output", gate="agent")
         cites = [Citation(c["source_id"], c["quote"]) for c in citation_dicts(args.get("citations"))]

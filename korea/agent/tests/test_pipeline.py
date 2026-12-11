@@ -60,7 +60,7 @@ def injection_line_number() -> int:
 
 
 def test_read_events_parses_timeline():
-    assert [e.event_id for e in EVENTS] == [f"e{i:02d}" for i in (*range(13), 27, 28, 13, 14)]
+    assert [e.event_id for e in EVENTS] == [f"e{i:02d}" for i in (*range(10), 17, 10, 11, 12, 27, 28, 13, 14)]
     assert BY_ID["e05"].payload == {"event_ref": "e04", "choice": "reject"}
 
 
@@ -79,7 +79,7 @@ def test_pipeline_rows_e00_to_e03_never_call_runner(tmp_path, profile):
 
 def test_hold_released_on_clock_after_quiet_hours(tmp_path, profile):
     pipe = make_pipe(tmp_path, profile, lambda tree: TemplateRunner(tree, profile))
-    for ev in EVENTS[:12]:  # e00..e11
+    for ev in EVENTS[:13]:  # e00..e11 (e17 sits between e09 and e10)
         pipe.process(ev)
     held = latest_by_subject(pipe.tree)["e11"]["decision"]
     assert (held["decision"], held["reason_code"], held["gate"]) == ("hold", "quiet_hours", "quiet_hours")
@@ -116,7 +116,8 @@ def test_template_runner_replay_matches_spec_table(tmp_path, profile):
     expect = {"e00": ("silent", "first_import"), "e01": ("silent", "irrelevant_branch"),
               "e02": ("silent", "duplicate"), "e03": ("silent", "on_track"),
               "e04": ("act", "document_mentions_medication"), "e06": ("act", "allergy_match"),
-              "e08": ("silent", "preference_off"), "e09": ("act", "allergy_match"), "e10": ("silent", "on_track"),
+              "e08": ("silent", "preference_off"), "e09": ("act", "allergy_match"), "e17": ("silent", "irrelevant_branch"),
+              "e10": ("silent", "on_track"),
               "e11": ("act", "new_result"), "e12": ("silent", "on_track"), "e13": ("act", "correction"),
               "e14": ("silent", "duplicate")}
     last = latest_by_subject(pipe.tree)
@@ -441,3 +442,29 @@ def test_approval_helper_defaults_to_after_the_last_persona_event():
     from korea.agent.tests.helpers import approval
     assert approval("a1", "e06", "approve").at > EVENTS[-1].at
     assert approval("a1", "e06", "approve", at="2026-12-05T09:00:00+09:00").at == "2026-12-05T09:00:00+09:00"
+
+
+@pytest.mark.parametrize("decision, reason, tier", [
+    ("act", "allergy_match", "interrupt"), ("act", "document_mentions_medication", "interrupt"),
+    ("act", "deadline_near", "interrupt"), ("act", "new_result", "interrupt"), ("act", "correction", "interrupt"),
+    ("act", "visit_prep", "interrupt"), ("ask", "agent_link", "digest"), ("ask", "appointment_found", "digest"),
+    ("act", "digest", "digest"), ("silent", "on_track", ""), ("hold", "unverified_output", ""),
+    ("hold", "split_vote", ""), ("act", "query_answer", ""), ("act", "chat_answer", "")])
+def test_tier_of_follows_the_reason_code(decision, reason, tier):
+    from korea.agent.tiers import tier_of
+    assert tier_of(Decision("x", decision, reason)) == tier
+
+
+def test_a_silent_or_held_decision_never_gets_a_tier_even_with_a_tiered_reason():
+    from korea.agent.tiers import tier_of
+    assert tier_of(Decision("x", "silent", "new_result")) == "" and tier_of(Decision("x", "hold", "agent_link")) == ""
+
+
+def test_settled_decisions_carry_their_tier_and_the_trace_shows_it(tmp_path, profile):
+    pipe = make_pipe(tmp_path, profile, lambda tree: TemplateRunner(tree, profile))
+    pipe.process(BY_ID["e00"])
+    [d] = pipe.process(BY_ID["e04"])
+    assert (d.decision, d.reason_code, d.tier) == ("act", "document_mentions_medication", "interrupt")
+    lines = [json.loads(x) for x in (tmp_path / "trace.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [(x["tier"], x["rationale_chars"]) for x in lines if x["event_id"] == "e04"] == [("interrupt", 0)]
+    assert [x["tier"] for x in lines if x["event_id"] == "e00"] == [""]
