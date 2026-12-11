@@ -669,14 +669,19 @@ class DeepAgentRunner:
 
     def resume(self, event_id: str, choice: str, edited_text: str = "") -> Decision:
         """Answer the pending draft. The person's answer stands even if the model's follow-up turn fails: the
-        failure's type is kept in the context as agent_error / resume_error for the trace."""
+        failure's type is kept in the context as agent_error / resume_error for the trace. R104: approving code's memo
+        that took the place of the model's dropped one (R85) answers the model's draft with an edit carrying code's
+        memo, so the model's thread records the memo that is sent; the approval stays the person's approve."""
         if choice not in APPROVAL:
             raise ValueError(f"unknown approval choice: {choice!r}")
         draft, base = self.pending_draft(event_id), self._decisions.get(event_id)
         if draft is None or base is None or base.approval != "pending":
             raise NoPendingDraft(f"no pending draft for {event_id}")
+        sent = kakao.clamp_text(base.kakao_draft)  # what the pipeline sends on approve
         if choice == "edit":
             answer = {"type": "edit", "edited_action": {"name": KAKAO_TOOL, "args": {**draft, "text": edited_text}}}
+        elif choice == "approve" and base.memo_origin == "code" and draft.get("text") != sent:
+            answer = {"type": "edit", "edited_action": {"name": KAKAO_TOOL, "args": {**draft, "text": sent}}}
         elif choice == "reject":
             answer = {"type": "reject", "message": "사용자가 발송을 거절했습니다. 아무것도 보내지 않았습니다. "
                                                    "The person rejected sending; nothing was sent."}

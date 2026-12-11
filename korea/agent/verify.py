@@ -167,6 +167,8 @@ _COPULA = ("이에요", "입니다", "이다", "예요", "임")
 _REPORTING = ("적혀", "기록되어", "기록돼", "쓰여", "나와")
 _REPORTED = ("이라고", "라고", "으로", "로")
 _TOPIC = ("은", "는", "이", "가")
+# R103: the bound noun a verb's 는 stands before (드시는 것이, 피하는 게 좋습니다).
+_BOUND = ("것", "게", "걸", "거")
 # R87: the brackets a label is printed in ([주성분] 아스피린, 【주성분】 아스피린).
 _LABEL_BRACKETS = {"[": "]", "【": "】"}
 # The order support_problems reports its R80 codes in.
@@ -318,12 +320,14 @@ def _result_printed(word: str, quotes: list[str]) -> bool:
 class _Clause:
     """One clause read for R80: its text with moments, clock times and numbers blanked, its words, and what it states
     or prints: number triples, clock times (HH:MM) and dated moments (day, HH:MM or "", the marks of the particles
-    written after it, "start"/"end" when it opens or closes a range; R84)."""
+    written after it, "start"/"end" when it opens or closes a range; R84). `raw` is the clause as written, each
+    character where it is in `text` (R103 reads a reported value there)."""
     text: str
     words: list[Word]
     triples: set
     times: set
     moments: list
+    raw: str = ""
 
 
 def _moment_tail(text: str, spans) -> tuple[frozenset, str, tuple[int, int]]:
@@ -348,7 +352,7 @@ def _read_clause(s: str) -> _Clause:
     rest = _blank(rest, [(a, b) for a, b, *_ in times])
     triples = set(_triples(rest))
     rest = _blank_all(_WRITTEN_HAS, _blank_all(_NUMBER, rest))
-    return _Clause(rest, read_words(rest), triples, {at for _, _, at, *_ in times}, moments)
+    return _Clause(rest, read_words(rest), triples, {at for _, _, at, *_ in times}, moments, s)
 
 
 def _base(w: Word) -> str:
@@ -385,14 +389,18 @@ def _nouns_of(word: str) -> list[str]:
                               if s.endswith("하") and len(s) >= 3))
 
 
-def _copula(words: list[Word]) -> tuple[str | None, list[str]] | None:
-    """R80.7: (X, the Y-phrase) of a clause that says "X … Y" with a copula (Y입니다, Y이다, Y임, Y이에요, Y예요) or
-    reports it (Y라고/Y이라고/Y로/Y으로 적혀 있습니다); X is the nearest word before the phrase carrying 은, 는, 이 or 가,
-    else the word right before Y (None when there is none); the phrase holds the words after X up to Y, Y without
-    its ending. None when the clause says no such thing."""
+def _copula(c: _Clause) -> tuple[str | None, list[str], str] | None:
+    """R80.7: (X, the Y-phrase, how Y is said) of a clause that says "X … Y" with a copula (Y입니다, Y이다, Y임, Y이에요,
+    Y예요: "copula") or reports it (Y이라고/Y로/Y으로 적혀 있습니다: "reported"; Y라고: "라고", a noun or, R103, a verb's
+    reported instruction, as 드시라고); X is the nearest word before the phrase carrying 은, 는, 이 or 가, else the word
+    right before Y (None when there is none); the phrase holds the words after X up to Y, Y without its ending. R103:
+    a reported word that starts with a digit as written (3시라고, 2026-11-20 14:00로) is always a copula claim on a value,
+    "value": the phrase is then the one text written from X up to the ending (오후 3시). None when the clause says no
+    such thing."""
+    words = c.words
     if not words:
         return None
-    at, y = None, ""
+    at, y, how = None, "", "copula"
     last = words[-1].text
     for e in _COPULA:
         if last.endswith(e) and len(last) > len(e):
@@ -400,22 +408,82 @@ def _copula(words: list[Word]) -> tuple[str | None, list[str]] | None:
             break
     if at is None:
         i = next((i for i, w in enumerate(words) if i and w.text in _REPORTING), 0)
-        e = next((e for e in _REPORTED if i and words[i - 1].text.endswith(e) and len(words[i - 1].text) > len(e)), "")
+        e = next((e for e in _REPORTED if i and words[i - 1].text.endswith(e)), "")
         if not e:
             return None
+        written = re.search(r"\S*$", c.raw[:words[i - 1].end]).group()  # the word as written: 3시라고, not 라고
+        if written[:1].isdigit():
+            return _reported_value(c, i - 1, len(e))
+        if len(words[i - 1].text) <= len(e):
+            return None
         at, y = i - 1, words[i - 1].text[:-len(e)]
+        how = "라고" if e == "라고" else "reported"
     x_at = next((j for j in range(at - 1, -1, -1) if len(words[j].text) > 1 and words[j].text.endswith(_TOPIC)), None)
     if x_at is not None:
-        return words[x_at].text[:-1], [w.text for w in words[x_at + 1:at]] + [y]
-    return (words[at - 1].text if at else None), [y]
+        return words[x_at].text[:-1], [w.text for w in words[x_at + 1:at]] + [y], how
+    return (words[at - 1].text if at else None), [y], how
 
 
-def _copula_holds(copula: tuple[str | None, list[str]], unit: _Unit) -> bool:
+def _reported_value(c: _Clause, at: int, ending: int) -> tuple[str | None, list[str], str]:
+    """R103: (X, [the value phrase as written], "value") for the reported word at `at`, whose last `ending` characters
+    are the reporting ending (이라고, 라고, 으로, 로)."""
+    words = c.words
+    end = words[at].end - ending
+    x_at = next((j for j in range(at - 1, -1, -1) if len(words[j].text) > 1 and words[j].text.endswith(_TOPIC)), None)
+    if x_at is not None:
+        return words[x_at].text[:-1], [c.raw[words[x_at].end:end].strip()], "value"
+    start = words[at - 1].end if at else 0
+    return (words[at - 1].text if at else None), [c.raw[start:end].strip()], "value"
+
+
+def _printed_as_noun(y: str, unit: _Unit) -> bool:
+    """R103: the unit prints Y as a noun: as a word of its own or with particles after it (오후, 오후에, 오후는 휴진,
+    항응고제를); Y는 before 것 (드시는 것이, 피하는 게: a verb's 는, _BOUND) and a reported Y라고 or Y라는 show no noun."""
+    y = y.lower()
+    for c in unit.clauses:
+        ws = c.words
+        for k, w in enumerate(ws):
+            t = _base(w).lower()
+            if w.negator or y not in _bare(t):
+                continue
+            rest = t[len(y):]
+            if rest.startswith("라") or (rest == "는" and k + 1 < len(ws) and ws[k + 1].text.startswith(_BOUND)):
+                continue
+            return True
+    return False
+
+
+def _value_holds(x: str | None, phrase: str, unit: _Unit) -> bool:
+    """R103: a reported value (3시라고) holds where a clause of the unit has the value phrase as written (spaces aside;
+    never inside a longer number) with X printed as its label right before it (_printed_as_label: 검사: 3시, 검사는 3시,
+    [검사] 3시; a space is no label, R87), or, when X is no word of the unit in any form, where the phrase ends a clause
+    of the unit."""
+    if not phrase:
+        return True
+    rx = re.compile(r"(?<!\d)" + r"\s+".join(re.escape(p) for p in phrase.split()) + r"(?!\d)")
+    has_x = x is not None and any(_same_word(x, w.text) for c in unit.clauses for w in c.words)
+    for c in unit.clauses:
+        for m in rx.finditer(c.raw):
+            before = [w for w in c.words if w.end <= m.start()]
+            if not has_x and not any(ch.isalnum() for ch in c.raw[m.end():]):
+                return True
+            if has_x and before and _printed_as_label(c.raw, before[-1], str(x), m.start()):
+                return True
+    return False
+
+
+def _copula_holds(copula: tuple[str | None, list[str], str], unit: _Unit) -> bool:
     """R87: the unit prints X as a label right before the Y-phrase (_printed_as_label: X: Y, X은 Y, [X] Y), or, when X
     is no word of the unit in any form, a clause of the unit ends with the phrase. True when Y is no word of the unit
-    (no copula on a content noun of the quote)."""
-    x, phrase = copula
+    (no copula on a content noun of the quote), and (R103) for Y라고 when the unit prints Y only as a verb (드시는 for
+    드시라고): an instruction report answers to the support and polarity checks alone. A reported value is held to its
+    label as written (_value_holds)."""
+    x, phrase, how = copula
+    if how == "value":
+        return _value_holds(x, phrase[-1], unit)
     if not phrase[-1] or phrase[-1].lower() not in unit.bare:
+        return True
+    if how == "라고" and not _printed_as_noun(phrase[-1], unit):
         return True
     has_x = x is not None and any(_same_word(x, w.text) for c in unit.clauses for w in c.words)  # X in any form
     for c in unit.clauses:
@@ -532,7 +600,7 @@ def _clause_verdict(sentence: _Clause, units: list[_Unit], every: list[_Unit], f
              + [("moment", m) for m in sentence.moments if printed("moment", m)])
     if not (content or negators or items):
         return []
-    copula = _copula(sentence.words)
+    copula = _copula(sentence)
     best = None
     for unit in units:
         missing, probs = _judge(unit, content, negators, items, copula)

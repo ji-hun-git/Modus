@@ -323,7 +323,10 @@ def make_tools(tree: Tree, profile: Profile, event: Event, ctx: dict) -> list[Ba
     def draft_kakao_memo(text: str, citations: list[CitationArg]) -> str:
         """카카오톡 '나에게 보내기' 메모 초안(200자 이하)을 사람 승인에 올린다. 이 도구는 아무것도 보내지 않는다.
         Put a <=200-char KakaoTalk memo draft up for human approval. It sends nothing; the pipeline sends after approval."""
-        return _dump({"ok": True, "note": "a person answered this draft; only the pipeline sends, the model never does"})
+        # It runs only once a person has approved: `text` is the memo approved (R104: code's memo when it took the
+        # place of the model's, or the person's own edit), so the result the model reads names what is sent.
+        return _dump({"ok": True, "text": text,
+                      "note": "a person approved this memo text; only the pipeline sends it, the model never does"})
 
     offered: list[BaseTool] = [read_event, read_source, query_tree, previous_state, screening_status,
                                allergy_matches, medication_mentions, search_records, propose_appointment,

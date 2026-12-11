@@ -171,7 +171,12 @@ _HA, _DOE = "하한할함합해했", "되된될됨됩돼됐"
 # 말다 as the auxiliary after …지: 마십시오, 마세요, 마시고, 말라고, 말고, 말아야, 맙시다, 말 (것) …
 _MAL = re.compile(r"마(?:십시오|십시요|세요|시고|시며|시기|시길|시오|시면|셔야|셔요|라|라고|요)?"
                   r"|말(?:고|라|라고|아|아야|아요|자|기|도록|게)?|맙시다")
-_JI_TAIL = re.compile(r"지(?:는|도)?(않|못[하한할함합해했]|아니)")
+# R102: the 지 forms a negating auxiliary follows. 지, 지는 and 지도 take 않, 마/말, 못하 or 아니; 지를, 질 (지를), 진
+# (지는) and 지만 take 않, 마/말 or 못하 only. The auxiliary is the guard: no noun is followed by one (검진, 품질), and 지만
+# without one is "but" (드시지만 식사는). Plain grammar, no K source.
+_JI_MORE = ("지를", "질", "진", "지만")
+_JI_FORM = re.compile(r"지(?:는|도|를|만)?|질|진")
+_JI_TAIL = re.compile(r"(?:지(?:는|도|를|만)?|질|진)(않|못[하한할함합해했])|지(?:는|도)?(아니)")
 
 
 def _neg_start(s: str) -> str:
@@ -181,25 +186,27 @@ def _neg_start(s: str) -> str:
     return next((n for n in _NEG_STARTS if s.startswith(n)), "")
 
 
-def _ji_aux(s: str) -> str:
+def _ji_aux(s: str, more: bool = False) -> str:
     """The negating auxiliary a word after …지 is: 않 (않습니다), 마 (마십시오, 말라고), 못 (못합니다), 아니
-    (아니합니다); else ""."""
+    (아니합니다); else "". After 지를, 질, 진 or 지만 (`more`, R102) never 아니."""
     if s.startswith("않"):
         return "않"
     if _MAL.fullmatch(s):
         return "마"
     if s[:1] == "못" and s[1:2] and s[1] in _HA:
         return "못"
-    return "아니" if _neg_start(s) == "아니" else ""
+    return "아니" if not more and _neg_start(s) == "아니" else ""
 
 
 def _ji_tail(s: str) -> str:
-    """The negator of a tail written together with …지: 지않는, 지마십시오, 지못해요, 지도아니…; else ""."""
+    """The negator of a tail written together with …지: 지않는, 지마십시오, 지못해요, 지도아니…, and (R102) 지를마십시오,
+    질않습니다, 진못합니다, 지만않으면; else ""."""
     m = _JI_TAIL.match(s)
     if m:
-        return {"않": "않", "아니": "아니"}.get(m.group(1), "못")
-    rest = re.sub(r"^지(?:는|도)?", "", s)
-    return "마" if s.startswith("지") and rest and _MAL.fullmatch(rest) else ""
+        return "않" if m.group(1) == "않" else "아니" if m.group(2) else "못"
+    form = _JI_FORM.match(s)
+    rest = s[form.end():] if form else ""
+    return "마" if rest and _MAL.fullmatch(rest) else ""
 
 
 def negating(rest: str) -> bool:
@@ -209,6 +216,23 @@ def negating(rest: str) -> bool:
 
 def _ends_ji(word: str) -> bool:
     return word.endswith(("지", "지는", "지도")) and not word.endswith(("까지", "까지는", "까지도"))
+
+
+def _ends_ji_more(word: str) -> bool:
+    """R102: the word ends in 지를, 질, 진 or 지만 after something (never 까지를, 까질, 까진, 까지만)."""
+    return any(word.endswith(e) and len(word) > len(e) for e in _JI_MORE) and \
+        not word.endswith(("까지를", "까질", "까진", "까지만"))
+
+
+def _ji_negator(prev: str, w: str, nxt: str = "") -> str:
+    """The negating auxiliary the word `w` is after the word `prev`, `nxt` being the word after it: after 지, 지는 or
+    지도, 않…, 마…/말…, 못하… or 아니…; after 지를, 질, 진 or 지만 (R102), 않…, 마…/말… or 못하…; after any of them, 못
+    standing before a word that starts with 하 (못 합니다, R102); else ""."""
+    if not (_ends_ji(prev) or _ends_ji_more(prev)):
+        return ""
+    if w == "못":
+        return "못" if nxt[:1] and nxt[0] in _HA else ""
+    return _ji_aux(w, more=not _ends_ji(prev))
 
 
 # ---- R86: prohibitions written after the verb, and the avoidance verbs -----------------------------------------------
@@ -347,10 +371,13 @@ class Word:
 
 def read_words(text: str) -> list[Word]:
     """The words of a clause, each with its negation (R80.4). A word is negated when it ends in 지 (지는, 지도; not
-    까지) and the next word is 않…, 마…/말… (the auxiliary 말다), 못하… or 아니…; when the word before it is a
+    까지) and the next word is 않…, 마…/말… (the auxiliary 말다), 못하… or 아니…; when it ends in 지를, 질, 진 or 지만
+    and the next word is 않…, 마…/말… or 못하… (R102; 지만 alone is "but"); when, after any of those, the next words
+    are 못 and a word starting with 하 (못 합니다: both are negators, R102); when the word before it is a
     standalone 안 or 못; when the next word starts with 없, 아니, 금지, 금물, 불가 or 제외, or is 말고 (and, through a
     bound noun, the word before 수 or 것: 드실 수 없습니다); or when its own tail is one of those (필요없음, 복용금지,
-    드시지마십시오). 안되…/안하… and 못하… on their own are negators that turn nothing over; 못지않… is no negation.
+    드시지마십시오, 드시진않습니다). 안되…/안하… and 못하… on their own are negators that turn nothing over; 못지않… is no
+    negation.
     R86: a conditional (…면, …면은, …서는) before 안/못 되…, 안되…, 곤란 or 어렵 is negated (복용하면 안 됩니다), so is
     the predicate before 필요 없 (받으실 필요가 없습니다), and what an avoidance verb that is not turned over itself
     governs (음주를 삼가세요; _governed). Each word carries the marks of its particles (R84, particle_marks)."""
@@ -359,12 +386,14 @@ def read_words(text: str) -> list[Word]:
     words: list[Word] = []
     turns: list[int] = []  # -1: the word before, 1: the word after, 0: none
     for i, w in enumerate(raw):
-        after_ji = i > 0 and _ends_ji(raw[i - 1])
+        aux = _ji_negator(raw[i - 1] if i else "", w, raw[i + 1] if i + 1 < len(raw) else "")
         negator, turn, tail, head = "", 0, "", w
-        if w in ("안", "못"):
+        if aux:
+            negator, turn = aux, -1
+        elif i >= 2 and raw[i - 1] == "못" and _ji_negator(raw[i - 2], "못", w):  # R102: the 하 of 드시지 못 합니다
+            negator = "못"
+        elif w in ("안", "못"):
             negator, turn = w, 1
-        elif after_ji and _ji_aux(w):
-            negator, turn = _ji_aux(w), -1
         elif w == "말고" or _neg_start(w):
             negator, turn = _neg_start(w) or "마", -1
         elif w.startswith("않"):
@@ -407,10 +436,11 @@ def read_words(text: str) -> list[Word]:
 def clauses(text: str, keep: Iterable[tuple[int, int]] = ()) -> list[list[tuple[int, int]]]:
     """R80.1: the clauses of a text, each as the (start, end) ranges it is made of, in text order. A clause ends at . ?
     ! ; or a line break (not a point between digits: 0.1g), at a parenthesis left unmatched, and after a word ending in
-    a connective ending (CONNECTIVES; never after a quotative, QUOTATIVES, nor after 까지만, two particles). What a
-    matched pair of parentheses holds is a clause of its own, taken out of the clause around it (잡곡(흑미)을 섞은 밥:
-    잡곡을 섞은 밥 and 흑미). Nothing inside a `keep` range (a quoted span) ends a clause or opens a parenthesis; a
-    clause without a letter or digit is left out."""
+    a connective ending (CONNECTIVES; never after a quotative, QUOTATIVES, nor after 까지만, two particles, nor after
+    a 지만 that a negating auxiliary follows, R102: 드시지만 않으면). What a matched pair of parentheses holds is a
+    clause of its own, taken out of the clause around it (잡곡(흑미)을 섞은 밥: 잡곡을 섞은 밥 and 흑미). Nothing inside
+    a `keep` range (a quoted span) ends a clause or opens a parenthesis; a clause without a letter or digit is left
+    out."""
     n = len(text)
     kept = [False] * n
     for a, b in keep:
@@ -454,8 +484,12 @@ def clauses(text: str, keep: Iterable[tuple[int, int]] = ()) -> list[list[tuple[
             if p in stray or (ch in _STOPS and not (ch == "." and 0 < p < n - 1 and text[p - 1].isdigit()
                                                     and text[p + 1].isdigit())):
                 drop.add(j)
-        for m in _WORD.finditer(s):
+        found = list(_WORD.finditer(s))
+        for k, m in enumerate(found):
             w, last = m.group(), m.end() - 1
+            nxt = [f.group() for f in found[k + 1:k + 3]] + ["", ""]
+            if w.endswith("지만") and _ji_negator(w, nxt[0], nxt[1]):  # R102: 드시지만 않으면 is one clause
+                continue
             if w.endswith(CONNECTIVES) and not w.endswith(QUOTATIVES + ("까지만",)) and not kept[positions[last]]:
                 cut_after.add(last)
         run: list[int] = []

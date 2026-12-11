@@ -790,3 +790,94 @@ def test_a_street_address_is_taken_out_whole():
     assert without_contacts("합성병원 강남대로 123-4 3층") == "합성병원 3층"
     for text in ("경구로 1일 3회", "경구로 1-2정", "하루로 2번 복용"):
         assert not CONTACT.search(text) and without_contacts(text) == text, text
+
+
+# ---- R102: more negation forms after the verb ----------------------------------------------------------------------
+R102_ROWS = [  # fix 2a round 3: the first three were kept before, the dangerous direction
+    ("물을 드신다고 적혀 있습니다", "물을 드시지를 마십시오", ["negation_dropped"]),
+    ("물을 드신다고 적혀 있습니다", "물은 드시질 않습니다", ["negation_dropped"]),
+    ("물을 드신다고 적혀 있습니다", "물은 드시진 않습니다", ["negation_dropped"]),
+    ("물을 드신다고 적혀 있습니다", "물을 드시지 못합니다", ["negation_dropped"]),
+    ("물을 드시지 말라고 적혀 있습니다", "물을 드시지를 마십시오", []),
+    ("검진을 받으라고 적혀 있습니다", "검진을 받으십시오", []),
+    ("물은 드시지만 식사는 하지 말라고 적혀 있습니다", "물은 드시지만 식사는 하지 마십시오", []),
+]
+
+
+@pytest.mark.parametrize("text, quote, expected", R102_ROWS)
+def test_a_negation_written_after_any_ji_form_is_read_on_both_sides(text, quote, expected):
+    assert support_problems(text, [quote]) == expected
+
+
+def test_every_ji_form_is_turned_over_by_a_negating_auxiliary_after_it_and_by_nothing_else():
+    """R102: a verb ending in 지를, 질, 진 or 지만 is turned over by 않, 마, 말 or 못하 after it, with or without a space;
+    so is one ending in 지, 지는 or 지도 by 못하, written 못합니다 or 못 합니다. The following word is the guard: a noun is
+    never followed by those (검진, 품질), and 지만 alone is "but"."""
+    def negated(text):
+        return [w.text for w in read_words(text) if w.negated]
+
+    for text, verb in (("물을 드시지를 마십시오", "드시지를"), ("물은 드시질 않습니다", "드시질"), ("물은 드시진 않습니다", "드시진"),
+                       ("물은 드시지만 않으면 됩니다", "드시지만"), ("물을 드시지를 말고", "드시지를"), ("물은 드시질 말라고", "드시질"),
+                       ("물은 드시진 못합니다", "드시진"), ("물은 드시지만 마십시오", "드시지만"), ("물을 드시지 못합니다", "드시지"),
+                       ("물을 드시지는 못합니다", "드시지는"), ("물을 드시지도 못합니다", "드시지도"),
+                       ("물을 드시지 못 합니다", "드시지"), ("물은 드시진 못 합니다", "드시진")):
+        assert negated(text) == [verb], text
+    for text in ("물을 드시지를마십시오", "물은 드시질않습니다", "물은 드시진않습니다", "물은 드시지만않으면", "물을 드시지를말고",
+                 "물은 드시진못합니다", "물을 드시지못합니다", "물을 드시지는못합니다"):
+        [water, verb] = read_words(text)
+        assert (water.negated, verb.negated, verb.head) == (False, True, "드시"), text
+    assert [w.negator for w in read_words("물은 드시진 못 합니다")] == ["", "", "못", "못"]
+    for text in ("물은 드시지만 식사는 하지 마십시오", "검진 결과를 받으십시오", "품질 관리 기준", "검진을 받으십시오",
+                 "체질 개선", "어렵지만 마스크는 쓰십시오", "그렇지만 말씀하신 대로", "검진 일정은 오전입니다"):
+        assert negated(text) == (["하지"] if "하지" in text else []), text
+    assert _clause_texts("물은 드시지만 않으면 됩니다") == ["물은 드시지만 않으면 됩니다"]
+    assert _clause_texts("물은 드시지만 마십시오") == ["물은 드시지만 마십시오"]
+    assert _clause_texts("물은 드시지만 식사는 하지 마십시오") == ["물은 드시지만", "식사는 하지 마십시오"]
+
+
+# ---- R103: an instruction report is not a category claim -----------------------------------------------------------
+R103_KEPT = [
+    ("물을 드시라고 적혀 있습니다", "물을 드시는 것이 좋습니다"),
+    ("견과류를 피하라고 적혀 있습니다", "견과류는 피하는 것이 좋습니다"),
+    ("견과류는 피하라고 적혀 있습니다", "견과류는 피하는 것이 좋습니다"),
+    ("흰죽이나 미음으로 드시라고 적혀 있습니다", "흰죽이나 미음으로 드시는 것이 좋습니다"),
+    ("충분히 쉬라고 적혀 있습니다", "충분히 쉬십시오"),
+    ("금식하라고 적혀 있습니다", "검사 전날 밤 9시 이후 금식하십시오"),
+]
+R103_REFUSED = [
+    ("검사는 3시라고 적혀 있습니다", "검사 2시 수납 3시"),
+    ("채혈은 오후라고 적혀 있습니다", "채혈 오전 진료 오후"),
+    ("결과는 음성이라고 적혀 있습니다", "결과 음성"),
+]
+
+
+@pytest.mark.parametrize("text, quote", R103_KEPT)
+def test_an_instruction_report_is_no_copula_claim(text, quote):
+    assert support_problems(text, [quote]) == []
+
+
+@pytest.mark.parametrize("text, quote", R103_REFUSED)
+def test_a_reported_noun_or_value_is_still_a_copula_claim(text, quote):
+    assert support_problems(text, [quote]) == ["copula_claim"]
+
+
+def test_an_instruction_report_is_still_held_to_its_words_and_their_negation():
+    """R103: a reported instruction (Y라고 after a verb: its line prints Y only as a verb, never as a noun) answers to
+    the support and polarity checks, not the copula check; Y이라고, a Y the line prints as a noun (오후, 항응고제를) and a
+    word before 라고 or 로 that starts with a digit (3시라고) stay copula claims. A value is held to X printed as its
+    label right before it, the value as written (spaces aside); a space is no label (R87), even where the pairing
+    reads right (검사 2시 수납 3시)."""
+    assert support_problems("물을 드시라고 적혀 있습니다", ["물을 드시지 마십시오"]) == ["negation_dropped"]
+    assert support_problems("우유를 드시라고 적혀 있습니다", ["물을 드시는 것이 좋습니다"]) == ["unsupported_word"]
+    assert support_problems("물을 드시라고 적혀 있습니다", ["물을 드시는 시간은 오전입니다"]) == ["copula_claim"]
+    assert "copula_claim" in support_problems("아스피린은 항응고제라고 적혀 있습니다", [ASA])
+    assert support_problems("채혈은 오후라고 적혀 있습니다", ["채혈: 오후"]) == []
+    assert support_problems("채혈은 오전이라고 적혀 있습니다", ["채혈: 오전, 진료: 오후"]) == []
+    for quote in ("검사: 3시", "검사는 3시", "[검사] 3시"):
+        assert support_problems("검사는 3시라고 적혀 있습니다", [quote]) == [], quote
+    assert support_problems("검사는 오후 3시라고 적혀 있습니다", ["검사는 오후 3시"]) == []
+    assert support_problems("검사 시간은 오후 2시로 적혀 있습니다", ["검사 시간: 오후 2시"]) == []
+    for text, quote in (("검사는 3시라고 적혀 있습니다", "검사 3시"), ("수납은 3시라고 적혀 있습니다", "검사 2시 수납 3시"),
+                        ("검사는 3시라고 적혀 있습니다", "검사: 13시"), ("검사는 3시로 적혀 있습니다", "검사: 2시, 수납: 3시"),
+                        ("용법은 1일 2회라고 적혀 있습니다", "용법: 1일 3회")):
+        assert support_problems(text, [quote]) == ["copula_claim"], quote

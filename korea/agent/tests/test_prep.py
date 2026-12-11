@@ -618,7 +618,12 @@ PROBE_LINES = ("검사는 불가능합니다", "금식은 불필요합니다", "
                "아스피린은 복용하면 안 됩니다", "물을 마셔서는 안 됩니다", "검사를 받으실 필요가 없습니다",
                "우유는 드시는 것을 삼가십시오", "우유는 드시면 곤란합니다", "음주를 삼가세요", "흡연을 피하십시오",
                "격한 운동은 피하십시오", "아스피린과 항응고제를 복용 중이면", "아스피린이나 항응고제", "아스피린 항응고제",
-               "주성분은 아스피린 100밀리그램", "[주성분] 아스피린 100밀리그램")
+               "주성분은 아스피린 100밀리그램", "[주성분] 아스피린 100밀리그램",
+               # R102 and R103: negations after 지를, 질, 진 and 지만, instruction lines and category lines
+               "물을 드시지를 마십시오", "물은 드시질 않습니다", "물은 드시진 않습니다", "물을 드시지 못합니다",
+               "검진을 받으십시오", "물은 드시지만 식사는 하지 마십시오", "물을 드시는 것이 좋습니다",
+               "견과류는 피하는 것이 좋습니다", "흰죽이나 미음으로 드시는 것이 좋습니다", "충분히 쉬십시오",
+               "검사 전날 밤 9시 이후 금식하십시오", "검사 2시 수납 3시", "채혈 오전 진료 오후", "결과 음성")
 MILK = "물이나 맑은 음료는 드실 수 있지만 우유는 드시지 마십시오"
 R80_REFUSED = [
     # review 2a-1, finding 1: the eight table rows, then the four sentences on the real aspirin line
@@ -833,3 +838,80 @@ def test_a_category_claim_on_a_label_form_is_kept_everywhere(probe, text, cites)
     kept, dropped = check_answer([{"citations": _cited(cites), "text": text}], tree)
     assert ([i.text for i in kept], dropped) == ([text], [])
     assert _memo(tree, text, cites) == []
+
+
+# ---- R102: more negation forms after the verb; R103: an instruction report is not a category claim -----------------
+R102_REFUSED = [
+    ("물을 드신다고 적혀 있습니다", [(P, "물을 드시지를 마십시오")]),
+    ("물을 드신다고 적혀 있습니다", [(P, "물은 드시질 않습니다")]),
+    ("물을 드신다고 적혀 있습니다", [(P, "물은 드시진 않습니다")]),
+    ("물을 드신다고 적혀 있습니다", [(P, "물을 드시지 못합니다")]),
+]
+R102_KEPT = [  # (text, cites, the unchanged banned phrase still refuses its 지 말라고 outside the support check)
+    ("물을 드시지 말라고 적혀 있습니다", [(P, "물을 드시지를 마십시오")], True),
+    ("검진을 받으라고 적혀 있습니다", [(P, "검진을 받으십시오")], False),
+    ("물은 드시지만 식사는 하지 말라고 적혀 있습니다", [(P, "물은 드시지만 식사는 하지 마십시오")], True),
+]
+R103_KEPT = [
+    ("물을 드시라고 적혀 있습니다", [(P, "물을 드시는 것이 좋습니다")]),
+    ("견과류를 피하라고 적혀 있습니다", [(P, "견과류는 피하는 것이 좋습니다")]),
+    ("견과류는 피하라고 적혀 있습니다", [(P, "견과류는 피하는 것이 좋습니다")]),
+    ("흰죽이나 미음으로 드시라고 적혀 있습니다", [(P, "흰죽이나 미음으로 드시는 것이 좋습니다")]),
+    ("충분히 쉬라고 적혀 있습니다", [(P, "충분히 쉬십시오")]),
+    ("금식하라고 적혀 있습니다", [(P, "검사 전날 밤 9시 이후 금식하십시오")]),
+]
+R103_REFUSED = [
+    ("검사는 3시라고 적혀 있습니다", [(P, "검사 2시 수납 3시")]),
+    ("채혈은 오후라고 적혀 있습니다", [(P, "채혈 오전 진료 오후")]),
+    ("결과는 음성이라고 적혀 있습니다", [(P, "결과 음성")]),
+]
+
+
+@pytest.mark.parametrize("text, cites", R102_REFUSED)
+def test_a_sentence_dropping_a_negation_written_after_a_ji_form_is_dropped_everywhere(probe, text, cites):
+    tree, a = probe
+    assert all(q in tree.source(s).text for s, q in cites)  # every citation is verbatim: only the sentence is wrong
+    assert support_problems(text, [q for _, q in cites]) == ["negation_dropped"]
+    kept, dropped = check_note([{"section": "check", "citations": _cited(cites), "text": text}], tree, a)
+    assert [i for i in kept if i.origin == "model"] == [] and "item:0:negation_dropped" in dropped
+    assert "item:0:negation_dropped" in check_answer([{"citations": _cited(cites), "text": text}], tree)[1]
+    assert "negation_dropped" in _memo(tree, text, cites)
+
+
+@pytest.mark.parametrize("text, cites, prohibition", R102_KEPT)
+def test_a_sentence_keeping_a_negation_written_after_a_ji_form_passes_the_support_check_everywhere(
+        probe, text, cites, prohibition):
+    """R102's kept rows: the support check keeps each on its line in notes, answers and memos. A row that says 지 말라고
+    is still refused by the unchanged prohibition rule (R83), and by nothing else."""
+    tree, a = probe
+    assert all(q in tree.source(s).text for s, q in cites)
+    assert support_problems(text, [q for _, q in cites]) == []
+    expected = (["item:0:banned_phrase:prohibition"], []) if prohibition else ([], [text])
+    kept, dropped = check_note([{"section": "check", "citations": _cited(cites), "text": text}], tree, a)
+    assert (dropped, [i.text for i in kept if i.origin == "model"]) == expected
+    kept, dropped = check_answer([{"citations": _cited(cites), "text": text}], tree)
+    assert (dropped, [i.text for i in kept]) == expected
+    assert _memo(tree, text, cites) == (["banned_phrase:prohibition"] if prohibition else [])
+
+
+@pytest.mark.parametrize("text, cites", R103_KEPT)
+def test_an_instruction_report_on_its_line_is_kept_everywhere(probe, text, cites):
+    tree, a = probe
+    assert all(q in tree.source(s).text for s, q in cites)
+    assert support_problems(text, [q for _, q in cites]) == []
+    kept, dropped = check_note([{"section": "check", "citations": _cited(cites), "text": text}], tree, a)
+    assert ([i.text for i in kept if i.origin == "model"], dropped) == ([text], [])
+    kept, dropped = check_answer([{"citations": _cited(cites), "text": text}], tree)
+    assert ([i.text for i in kept], dropped) == ([text], [])
+    assert _memo(tree, text, cites) == []
+
+
+@pytest.mark.parametrize("text, cites", R103_REFUSED)
+def test_a_reported_noun_or_value_without_its_label_is_dropped_everywhere(probe, text, cites):
+    tree, a = probe
+    assert all(q in tree.source(s).text for s, q in cites)  # every citation is verbatim: only the sentence is wrong
+    assert support_problems(text, [q for _, q in cites]) == ["copula_claim"]
+    kept, dropped = check_note([{"section": "check", "citations": _cited(cites), "text": text}], tree, a)
+    assert [i for i in kept if i.origin == "model"] == [] and "item:0:copula_claim" in dropped
+    assert "item:0:copula_claim" in check_answer([{"citations": _cited(cites), "text": text}], tree)[1]
+    assert "copula_claim" in _memo(tree, text, cites)

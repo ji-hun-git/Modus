@@ -536,6 +536,67 @@ def test_a_dropped_model_memo_falls_back_to_the_code_memo_and_waits_for_approval
     assert pipe.process(again) == [] and len(outbox_lines(outbox)) == 1
 
 
+def _draft_turn(runner, event_id: str = "e04"):
+    """The model's draft_kakao_memo call in the thread, the tool result the model sees for it, and the call that ran
+    (langchain's record of a reviewer's edit, keyed by the call's id; None when the call ran as the model wrote it)."""
+    messages = runner.messages(event_id)
+    [call] = [tc for m in messages if isinstance(m, AIMessage) for tc in m.tool_calls
+              if tc["name"] == "draft_kakao_memo"]
+    [result] = [m for m in messages if isinstance(m, ToolMessage) and m.tool_call_id == call["id"]]
+    edits = runner._graphs[event_id].get_state(runner._config(event_id)).values.get("hitl_edited_tool_calls") or {}
+    return call, result, edits.get(call["id"])
+
+
+def test_an_approved_code_memo_is_the_memo_the_model_thread_records(tmp_path, profile):
+    """R104: code's memo took the place of the model's dropped memo (R85) and the person approves. The runner resumes
+    the model's interrupted draft with an edit carrying code's memo, never a plain approve, so the call that runs has
+    code's memo as its text and the tool result the model sees says so. langchain keeps the call the model wrote in its
+    own message and records the call that ran beside it; the model's words are never rewritten. The outbox, the
+    stored row and the trace are as before: code's memo, approved, still code's and never the person's edit."""
+    memo = "대장내시경 안내문에 임의로 중단하지 말라고 적혀 있습니다."
+    pipe, runner, outbox, events = deep_pipeline(
+        tmp_path, profile, ai(submit(), ("draft_kakao_memo", {"text": memo, "citations": CITES})), ai(text="끝"))
+    [d] = pipe.process(events["e04"])
+    code = code_memo(runner, d)
+    assert (d.kakao_draft, d.memo_origin, d.approval) == (code, "code", "pending")
+    ev = Event("a1", "2026-11-10T09:20:00+09:00", "approval", {"event_ref": "e04", "choice": "approve"})
+    [r] = pipe.process(ev)
+    assert (r.approval, r.kakao_draft, r.memo_origin) == ("approved", code, "code")
+    call, result, ran = _draft_turn(runner)
+    assert call["args"]["text"] == memo  # what the model wrote stays its own
+    assert ran == {"name": "draft_kakao_memo", "args": {**call["args"], "text": code}}  # the call that ran
+    notice, _, response = result.content.partition("\n\nTool response:\n")
+    shown = json.loads(notice.split("Executed instead: draft_kakao_memo with arguments ", 1)[1].removesuffix("."))
+    assert result.status == "success" and shown["text"] == code and json.loads(response)["text"] == code
+    assert memo not in result.content
+    assert outbox_lines(outbox) == [{"at": ev.at, "event_ref": "e04", "text": code}]
+    stored = latest(pipe.tree, "e04")
+    assert (stored["event_id"], stored["decision"]["kakao_draft"], stored["decision"]["approval"],
+            stored["decision"]["memo_origin"]) == ("a1", code, "approved", "code")
+    line = [x for x in trace_lines(tmp_path / "trace.jsonl") if x["event_id"] == "a1"][-1]
+    assert (line["approval"], line["sent"], line["edited_by_person"], line["edit_verifier"]) == (
+        "approved", True, False, [])
+    assert [x["text_chars"] for c in line["tool_calls"] if c["name"] == "draft_kakao_memo" for x in [c["args"]]] == [
+        len(memo)]  # the trace lists the calls the model made, as before; it never holds memo text
+    traced = (tmp_path / "trace.jsonl").read_text(encoding="utf-8")
+    assert code not in traced and memo not in traced
+
+
+def test_a_rejected_code_memo_is_still_answered_with_a_reject(tmp_path, profile):
+    """R104: a reject still resumes with a reject: the draft never runs and nothing is sent."""
+    memo = "대장내시경 안내문에 임의로 중단하지 말라고 적혀 있습니다."
+    pipe, runner, outbox, events = deep_pipeline(
+        tmp_path, profile, ai(submit(), ("draft_kakao_memo", {"text": memo, "citations": CITES})), ai(text="끝"))
+    [d] = pipe.process(events["e04"])
+    assert (d.memo_origin, d.approval) == ("code", "pending")
+    [r] = pipe.process(events["e05"])
+    assert (r.event_id, r.approval, r.memo_origin) == ("e04", "rejected", "code")
+    call, result, ran = _draft_turn(runner)
+    assert ran is None and result.status == "error" and "Executed instead" not in result.content
+    assert "거절" in result.content and call["args"]["text"] == memo
+    assert outbox_lines(outbox) == []
+
+
 def test_a_model_that_drafts_no_memo_still_gets_none(tmp_path, profile):
     """R85 leaves this alone: code's memo replaces only a model memo that was drafted and dropped; with no draft
     nothing waits for approval. (A memo with a character that is not shown still holds the decision, R44: see
