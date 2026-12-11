@@ -478,3 +478,75 @@ test("resetting the chat panel forgets what this page remembered",async()=>{
   assert.equal(byClass(panel.node,"agent-bubble").length,0);
   assert.equal(byClass(panel.node,"agent-chat-announce")[0].textContent,"");
 });
+
+// ---- page-local chat state belongs to the workspace it was made under (R108) ------------------------------------
+function sessionBoard(){
+  const board=doc.createElement("section"),nav=doc.createElement("button");
+  nav.setAttribute("aria-current","page");board.hidden=true;
+  const page={createElement:doc.createElement,getElementById:id=>({agentBoard:board,healthNav:nav})[id],activeElement:null};
+  const device={session:1,pending:[],request:async(path,options)=>{
+    if(path==="/agent/chat"){
+      const body=JSON.parse(options.body);
+      return {ok:true,status:200,json:async()=>({event_id:"chat-a1",at:"2026-12-11T09:05:00+09:00",decision:"act",reason_code:"chat_answer",
+        card:{title:"A의 답변 제목",body:"",next_step:""},query:null,chat:{conversation_id:body.conversation_id,device:"phone",hud:[],answer:[]}})};
+    }
+    if(device.locked)return new Promise(resolve=>device.pending.push(resolve));
+    return {ok:true,status:200,json:async()=>({...state,decisions:[]})};
+  }};
+  let observed=()=>{};
+  global.MutationObserver=class{constructor(cb){observed=cb;}observe(){}};
+  global.Device=device;
+  const go=on=>{nav.setAttribute("aria-current",on?"page":"");observed();};
+  const settle=()=>new Promise(resolve=>setImmediate(resolve));
+  return {board,page,device,go,settle};
+}
+const askAsA=async(board,settle)=>{
+  const [form]=all(board,n=>n.tagName==="FORM"),[text]=all(board,n=>n.tagName==="TEXTAREA");
+  text.value="A의 비밀 질문";
+  await form.listeners.submit({preventDefault(){}});await settle();
+  assert.match(flat(board),/A의 비밀 질문/);assert.match(flat(board),/A의 답변 제목/);
+};
+const noTraceOfA=board=>{
+  assert.doesNotMatch(flat(board),/A의 비밀 질문|A의 답변 제목/);
+  assert.equal(byClass(board,"agent-bubble").length,0);
+  assert.equal(all(byClass(board,"agent-conversations")[0],n=>n.tagName==="BUTTON").length,0);
+  assert.equal(byClass(board,"agent-chat-announce")[0].textContent,"");
+};
+
+test("another workspace opened after a lock never sees the last workspace's page-local questions, even for one frame",async()=>{
+  const {board,page,device,go,settle}=sessionBoard();
+  try{
+    Board.start(page);await settle();
+    await askAsA(board,settle);
+    device.session=2;go(false);             // A locks
+    device.session=3;go(true);              // B unlocks and opens 내 건강: the read is not back yet
+    noTraceOfA(board);
+    await settle();                         // B's own state arrives (200)
+    noTraceOfA(board);
+  }finally{delete global.MutationObserver;delete global.Device;}
+});
+
+test("reopening while locked draws none of the last workspace's content before the 401 returns",async()=>{
+  const {board,page,device,go,settle}=sessionBoard();
+  try{
+    Board.start(page);await settle();
+    await askAsA(board,settle);
+    device.session=2;device.locked=true;go(false);
+    go(true);                               // the 401 has not returned yet
+    noTraceOfA(board);
+    device.pending.shift()({ok:false,status:401});await settle();
+    noTraceOfA(board);
+    assert.match(flat(board),/내 작업 공간을 먼저 열어 주세요/);
+  }finally{delete global.MutationObserver;delete global.Device;}
+});
+
+test("under one workspace, leaving and reopening 내 건강 keeps the page-local turns",async()=>{
+  const {board,page,go,settle}=sessionBoard();
+  try{
+    Board.start(page);await settle();
+    await askAsA(board,settle);
+    go(false);go(true);await settle();
+    assert.match(flat(board),/A의 비밀 질문/);assert.match(flat(board),/A의 답변 제목/);
+    assert.equal(flat(board).includes("token"),false);
+  }finally{delete global.MutationObserver;delete global.Device;}
+});

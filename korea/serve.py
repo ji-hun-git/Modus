@@ -61,8 +61,10 @@ def configure_tracing(trace):
         for name in ("LANGSMITH_TRACING", "LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING"):
             if name == "LANGSMITH_TRACING" or name in os.environ:
                 os.environ[name] = "false"
-    flags = [os.environ[n].strip().lower() for n in ("LANGSMITH_TRACING", "LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING") if n in os.environ]
-    if not flags or any(f != "true" for f in flags):  # any off switch wins
+    names = [n for n in ("LANGSMITH_TRACING", "LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING") if n in os.environ]
+    if not names or any(os.environ[n].strip().lower() != "true" for n in names):  # any off switch wins
+        for n in ("LANGSMITH_TRACING", *names):  # and the environment says so too
+            os.environ[n] = "false"
         return "LangSmith tracing: off"
     hidden = all(os.environ.get(n, "").strip().lower() == "true" for n in ("LANGSMITH_HIDE_INPUTS", "LANGSMITH_HIDE_OUTPUTS"))
     return "LangSmith tracing: on (inputs and outputs %s)" % ("hidden" if hidden else "shown")

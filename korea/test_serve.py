@@ -565,6 +565,7 @@ class ServeBoundaryTest(unittest.TestCase):
                 os.environ.pop(name, None)
             self.assertEqual(serve.configure_tracing(True), "LangSmith tracing: off")
             self.assertEqual(os.environ["LANGCHAIN_TRACING_V2"], "false")
+            self.assertEqual(os.environ["LANGSMITH_TRACING"], "false")  # the environment agrees with the status line
 
 
 if __name__ == "__main__":

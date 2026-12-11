@@ -434,13 +434,25 @@ const AgentBoard=(()=>{
     const chat=chatPanel(doc,{send:sendChat,onSent:()=>load()});
     board.replaceChildren(status,chat.node,body);
     let shown=false,request=0;
+    // Page-local chat state (this page's replies and the questions asked) belongs to the workspace it was made under.
+    // Device.session changes with every unlock and lock; the token itself never leaves Device.
+    const sessionNow=()=>typeof Device!=="undefined"&&typeof Device.session==="number"?Device.session:0;
+    let made=sessionNow();
+    function owned() {
+      const now=sessionNow();
+      if(now===made)return true;
+      made=now;chat.reset();
+      return false;
+    }
     async function load() {
-      const seq=++request,refocus=board.contains(doc.activeElement);
+      owned();
+      const seq=++request,at=made,refocus=board.contains(doc.activeElement);
       body.setAttribute("aria-busy","true");
       status.textContent="에이전트 기록을 읽는 중입니다.";
       try{
         // The record is as closed as the workspace: the request adds the token, and a locked workspace gets no state.
         const response=typeof Device==="undefined"?{ok:false,status:401}:await Device.request("/agent/state",{method:"GET"});
+        if(at!==sessionNow()){owned();return load();}  // the workspace changed while reading: that answer is not for this one
         if(response.status===401){
           if(seq===request){chat.reset();message(body,LOCKED,load);status.textContent=LOCKED;}
           return;
@@ -459,6 +471,7 @@ const AgentBoard=(()=>{
     }
     function sync() {
       const on=nav.getAttribute("aria-current")==="page";
+      if(on)owned();  // before anything of the last workspace can be drawn
       board.hidden=!on;
       if(on&&!shown)load();
       shown=on;
