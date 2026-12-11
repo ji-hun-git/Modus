@@ -221,12 +221,27 @@ def covers(side: Citation, cites: list[Citation]) -> bool:
                for c in cites)
 
 
+# Code dictionary (R98), no K source: the hydrate and salt suffixes a printed drug name carries after its active substance
+# (아목시실린수화물, 아목시실린나트륨, 암로디핀베실산염). One of them, the longest that fits, is taken off a name before two
+# names are compared, and only when at least two syllables stay, so a bare 칼슘 or 나트륨 never matches everything.
+SALT_SUFFIXES = tuple(sorted((
+    "수화물", "일수화물", "이수화물", "삼수화물",
+    "염산염", "황산염", "인산염", "질산염", "베실산염", "말레산염", "메실산염", "푸마르산염", "타르타르산염", "시트르산염", "숙신산염",
+    "아세트산염", "브롬화수소산염",
+    "나트륨", "칼륨", "칼슘"), key=len, reverse=True))
+
+
 def _substance(name: str) -> str:
-    """A substance name as compared: NFKC, no spacing, one trailing particle taken off (아스피린을 -> 아스피린)."""
+    """A substance name as compared: NFKC, no spacing, one trailing particle taken off (아스피린을 -> 아스피린), then one
+    salt or hydrate suffix (SALT_SUFFIXES) taken off."""
     text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", name))
     for particle in PARTICLES:
         if text.endswith(particle) and len(text) - len(particle) >= 2:
-            return text[: -len(particle)]
+            text = text[: -len(particle)]
+            break
+    for suffix in SALT_SUFFIXES:
+        if text.endswith(suffix) and len(text) - len(suffix) >= 2:
+            return text[: -len(suffix)]
     return text
 
 

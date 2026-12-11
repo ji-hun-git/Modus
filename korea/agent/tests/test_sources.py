@@ -382,3 +382,13 @@ def test_allergy_words_are_coded_from_the_table_in_every_reader(tmp_path):
     (label,) = load_any(tmp_path / "f.txt")
     assert [(f.value, f.code) for f in facts(label, "food.allergen")] == [
         ("소고기", "ALLERGEN:beef"), ("메추리알", "ALLERGEN:egg"), ("키위", "")]
+
+
+def test_fhir_allergy_without_atc_coding_uses_the_ingredient_fallback(tmp_path):
+    history = json.loads((PERSONA / "fhir/history_bundle.json").read_text(encoding="utf-8"))
+    allergy = next(e for e in history["entry"] if e["resource"]["resourceType"] == "AllergyIntolerance")["resource"]
+    allergy["code"] = {"text": "아목시실린"}
+    bundle = {**history, "entry": [{"fullUrl": "x", "resource": allergy, "search": {"mode": "match"}}], "total": 1}
+    (tmp_path / "a.json").write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
+    (source,) = load_any(tmp_path / "a.json")
+    assert [(f.value, f.code) for f in facts(source, "allergy.substance")] == [("아목시실린", "ATC:J01CA04")]

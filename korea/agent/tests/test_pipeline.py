@@ -985,11 +985,11 @@ def test_a_may_contain_label_is_an_allergy_match_interrupt(tmp_path):
     from korea.agent.tests.helpers import persona_pipeline, run_more
     pipe = persona_pipeline(tmp_path)
     (pipe.persona_dir / "walnut_note.txt").write_text("[합성] 본인 메모\n작성일: 2026-10-20\n알레르기: 호두\n", encoding="utf-8")
-    label = (PERSONA / "food_label_snack.txt").read_text(encoding="utf-8").replace("제조시설", "제조 시설")
+    label = (PERSONA / "food_label_snack.txt").read_text(encoding="utf-8")      # as it is: 제조시설 without a space
     (pipe.persona_dir / "spaced_label.txt").write_text(label, encoding="utf-8")
     run_more(pipe, [Event("w0", "2026-11-10T09:00:00+09:00", "source_arrived", {"path": "walnut_note.txt"})])
     [d] = run_more(pipe, [Event("w1", "2026-11-16T13:00:00+09:00", "source_arrived", {"path": "spaced_label.txt"})])
     assert (d.decision, d.reason_code, d.tier, d.verified) == ("act", "allergy_match", "interrupt", True)
     assert d.card.title == "식품 표시의 혼입 문구가 알레르기 기록과 연결됩니다"
-    assert "이 제품은 우유, 메밀, 호두를 사용한 제품과 같은 제조 시설에서 제조하고 있습니다." in d.card.body
+    assert "이 제품은 우유, 메밀, 호두를 사용한 제품과 같은 제조시설에서 제조하고 있습니다." in d.card.body
     assert "ALLERGEN walnut (혼입 표시)" in d.card.body

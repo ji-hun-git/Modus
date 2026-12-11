@@ -238,6 +238,8 @@ def _allergy(r, doc, issuer, number):
     doc.field("확인 상태", f"{VERIFICATION.get(verification, verification)} ({verification})" if verification else "")
     # every record keeps its fact with the text as written; the code is "" when no table word is in the text (갑각류(새우, 게) codes as 게 and 새우)
     code = f"ATC:{atc['code']}" if atc else allergen_code(substance)
+    if not code and substance and (ingredient := ingredient_atc(substance)):    # a drug named in the text, as parse_note reads it
+        code = f"ATC:{ingredient}"
     if substance:
         doc.fact(span, "allergy.substance", "allergen", substance, code=code, day=day)
     # refuted / entered-in-error records are not allergies at all; otherwise the clinical status (active, inactive,

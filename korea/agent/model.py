@@ -84,7 +84,8 @@ class Fact:
     kind: FactKind
     value: str
     quote: Quote             # where the value is printed in Source.text
-    code: str = ""           # "LOINC:2335-8", "EDI:D0319", "ATC:J01CA04", "KD:...", "rs762551", "ALLERGEN:peanut"
+    code: str = ""           # "LOINC:2335-8", "EDI:D0319", "ATC:J01CA04", "KD:...", "rs762551", "ALLERGEN:peanut";
+    #                          an allergen text naming several allergens joins their ids: "ALLERGEN:crab,shrimp" (갑각류(새우, 게))
     day: str = ""            # YYYY-MM-DD when the fact happened, if printed
     unit: str = ""
 
