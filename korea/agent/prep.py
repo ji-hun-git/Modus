@@ -15,7 +15,7 @@ from datetime import date, timedelta
 
 from .cards import QUESTION, CardRenderer
 from .model import Card, Citation, Decision, Fact, NoteItem, Profile, Source, Tree
-from .rules import CURRENT_PRESCRIPTION, NOT_AN_ALLERGY_NOW, deadline_due, document_medication_mentions, \
+from .rules import CURRENT_PRESCRIPTION, NOT_AN_ALLERGY_NOW, document_medication_mentions, \
     screening_episodes
 from .verify import fingerprint
 
@@ -99,7 +99,9 @@ def code_items(tree: Tree, a: Appointment) -> list[NoteItem]:
     items = [NoteItem("schedule", tuple(cites), f"{a.title}, {a.day} {a.time}".strip(), "code")]
     for s in tree.sources("medication"):
         if s.status in CURRENT_PRESCRIPTION and (c := _fact_cite(s, "med.ingredient", "med.product")) is not None:
-            items.append(NoteItem("check", (c,), f"기록된 처방: {s.title} (발행일 {s.recorded_day})", "code"))
+            name = next((f.value for f in s.facts if f.quote.text == c.quote and f.value), "") or s.title
+            issued = f" (발행일 {s.recorded_day})" if s.recorded_day else ""
+            items.append(NoteItem("check", (c,), f"기록된 처방: {name}{issued}", "code"))
     for s in tree.sources("allergy"):
         if s.status in NOT_AN_ALLERGY_NOW:
             continue
@@ -179,7 +181,8 @@ def template_note(tree: Tree, a: Appointment, ctx: dict) -> list[NoteItem]:
             continue
         fit = tree.source(ep.source_ids[0])
         positive = [f for f in (fit.facts if fit is not None else ()) if f.key == "fit.result" and "양성" in f.value]
-        cites = ([Citation(fit.source_id, positive[0].quote.text)] if fit is not None and positive else [])             + [ep.rule_citation]
+        cites = ([Citation(fit.source_id, positive[0].quote.text)] if fit is not None and positive else []) \
+            + [ep.rule_citation]
         if cards.deadline_values(cites, ctx):  # empty unless this episode's deadline is due today
             items.append(NoteItem("schedule", tuple(cites), f"대장검진 2단계 기한: {ep.deadline}", "code"))
             break

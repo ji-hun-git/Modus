@@ -53,7 +53,7 @@ def test_note_says_recorded_prescription_with_its_issue_day_and_never_current_me
     out = run_events(persona_pipeline(tmp_path), UNTIL_E15)
     (note,) = notes(out[SUBJECT])
     texts = [i.text for i in note.note if i.section == "check"]
-    assert "기록된 처방: 처방 기록 (발행일 2026-09-01)" in texts and "알레르기 기록: 땅콩" in texts
+    assert "기록된 처방: 아스피린 (발행일 2026-09-01)" in texts and "알레르기 기록: 땅콩" in texts
     assert "복용 중" not in " ".join(texts) and "현재 복용" not in note.card.body
 
 
@@ -169,8 +169,8 @@ def test_code_items_and_related_sources_follow_the_record(tmp_path):
     assert [i.section for i in items] == ["schedule", "check", "check", "check", "check"]
     assert items[0].text == "대장내시경 예약, 2026-11-20 14:00"
     assert Citation(CAL, "일정: 대장내시경 예약 (합성달빛소화기내과)") in items[0].citations
-    assert [i.text for i in items[1:]] == ["기록된 처방: 처방 기록 (발행일 2026-09-01)",
-                                           "기록된 처방: 처방 기록 (발행일 2026-11-12)",
+    assert [i.text for i in items[1:]] == ["기록된 처방: 아스피린 (발행일 2026-09-01)",
+                                           "기록된 처방: 아목시실린수화물 (발행일 2026-11-12)",
                                            "알레르기 기록: 페니실린계 항생제", "알레르기 기록: 땅콩"]
     related = {s.source_id for s in related_sources(pipe.tree, a, "2026-11-18")}
     # same issuer (the guide) or same screening case (the FIT result); the unsigned alimtalk and the rest are not
@@ -207,3 +207,65 @@ def test_deep_runner_builds_the_same_code_only_note_without_a_model_call(tmp_pat
     assert len(deep) == 1
     assert deep[0].card == template.card and deep[0].note == template.note
     assert trace(tmp_path / "d", SUBJECT, "visit_prep")["runner"].startswith("deep_agent:")
+
+
+def test_prescription_items_name_the_medicine_and_omit_an_empty_issue_day(tmp_path):
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, ["e00", "e03", "e06"])
+    (a,) = upcoming_appointments(pipe.tree, "2026-11-17", 3)
+    texts = [i.text for i in code_items(pipe.tree, a) if i.text.startswith("기록된 처방")]
+    assert texts == ["기록된 처방: 아스피린 (발행일 2026-09-01)", "기록된 처방: 아목시실린수화물 (발행일 2026-11-12)"]
+    src = pipe.tree.source("fhir:MedicationRequest/rx-0901")
+    pipe.tree.upsert(dataclasses.replace(src, recorded_day="", text=src.text + "\n"), "2026-11-13T09:00:00+09:00")
+    texts = [i.text for i in code_items(pipe.tree, a) if i.text.startswith("기록된 처방")]
+    assert "기록된 처방: 아스피린" in texts and not any("()" in t or "발행일 )" in t for t in texts)
+
+
+def test_a_due_screening_deadline_becomes_a_verified_schedule_item(tmp_path):
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, ["e00"])  # a positive FIT, no colonoscopy booked: the deadline stays open
+    text = (pipe.persona_dir / "calendar.ics").read_text(encoding="utf-8")
+    for old, new in (("20261120T140000", "20270119T100000"), ("20261120T150000", "20270119T110000"),
+                     ("대장내시경 예약", "내과 진료 예약"), ("scope-20261120-0208", "visit-20270119-0001")):
+        assert old in text
+        text = text.replace(old, new)
+    (pipe.persona_dir / "visit.ics").write_text(text, encoding="utf-8")
+    run_more(pipe, [Event("v1", "2027-01-10T09:00:00+09:00", "calendar_changed", {"path": "visit.ics"})])
+    out = run_more(pipe, [clock("c1", "2027-01-17T09:00:00+09:00")])
+    (note,) = notes(out)
+    assert note.verified and note.card.title == "진료 준비 노트: 내과 진료 예약 (1/19)"
+    (item,) = [i for i in note.note if i.text.startswith("대장검진 2단계 기한")]
+    assert item.section == "schedule" and item.text == "대장검진 2단계 기한: 2027-01-31"
+    assert note.citations[0].source_id == "file:visit.ics#1"  # the appointment is always the first citation
+    assert "근거: " in note.card.body and "분변잠혈검사 결과: 양성" in note.card.body
+
+
+class RaisingPrep:
+    """A runner whose prep fails; everything else is the template's."""
+
+    def __init__(self, tree, profile):
+        from korea.agent.cards import TemplateRunner
+        self.inner = TemplateRunner(tree, profile)
+        self.label = "raising"
+
+    def __call__(self, event, ctx):
+        return self.inner(event, ctx)
+
+    def prep(self, event, ctx):
+        raise RuntimeError("scripted prep failure with 땅콩")
+
+
+def test_a_failing_prep_holds_that_booking_and_the_clock_still_sends_its_digest(tmp_path):
+    pipe = persona_pipeline(tmp_path, RaisingPrep, max_interrupts_per_day=0)  # the e04 act waits for the digest
+    run_events(pipe, ["e00", "e02", "e03", "e04"])
+    out = run_more(pipe, [clock("c1", "2026-11-17T20:30:00+09:00")])
+    (hold,) = [d for d in out if d.event_id == f"c1:prep:{CAL}"]
+    assert (hold.decision, hold.reason_code, hold.gate, hold.trace_id) == ("hold", "agent_error", "agent", hold.event_id)
+    assert [d.event_id for d in out if d.reason_code == "digest"] == ["c1:digest"]
+    line = trace(tmp_path, hold.event_id)
+    assert line["agent_error"] == "RuntimeError" and "땅콩" not in (tmp_path / "trace.jsonl").read_text(encoding="utf-8")
+    assert not pipe.tree.was_notified(prep_fingerprint(upcoming_appointments(pipe.tree, "2026-11-17", 3)[0]))
+    from korea.agent.cards import TemplateRunner
+    pipe.runner = TemplateRunner(pipe.tree, pipe.profile)
+    (note,) = notes(run_more(pipe, [clock("c2", "2026-11-17T21:00:00+09:00")]))
+    assert note.verified and note.event_id == f"c2:prep:{CAL}"

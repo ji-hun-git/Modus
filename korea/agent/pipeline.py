@@ -345,7 +345,14 @@ class Pipeline:
                 out.append(self._commit(event, subject, hold, at=event.at, staged=[], info=_info()))
                 continue
             ctx = build_prep_context(self.tree, self.profile, event, a, today)
-            raw = dataclasses.replace(self.runner.prep(subject, ctx), event_id=subject.event_id)  # type: ignore[attr-defined]
+            try:
+                raw = dataclasses.replace(self.runner.prep(subject, ctx),  # type: ignore[attr-defined]
+                                          event_id=subject.event_id)
+            except Exception as exc:  # noqa: BLE001 - this booking holds, nothing is fingerprinted, the others go on
+                hold = Decision(subject.event_id, "hold", "agent_error", gate="agent", trace_id=subject.event_id)
+                out.append(self._commit(event, subject, hold, at=event.at, staged=[],
+                                        info=_info(runner=self.runner_label, agent_error=type(exc).__name__)))
+                continue
             info = _info(runner=self.runner_label, tool_calls=list(ctx.get("tool_calls", [])),
                          verifier=explain(raw, self.tree, today=today, lead_days=self.profile.lead_days))
             checked = verify(raw, self.tree, today=today, lead_days=self.profile.lead_days)
