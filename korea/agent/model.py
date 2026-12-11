@@ -195,6 +195,7 @@ class QueryAnswer:
     hud: tuple[str, ...]             # glasses display lines
     excluded_instruction_lines: int = 0
     unreadable_lines: int = 0
+    barcode_note: bool = False       # a barcode response's raw-material line was joined to an item's printed lines
 
 
 @dataclass(frozen=True)

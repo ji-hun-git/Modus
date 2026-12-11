@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal
 
 from .cards import CardRenderer
+from .sources.foodsafety import LEAD, NOTE
 from .lexicon import CROSS_CONTACT, GLASSES_BANNED, LABEL_FOOD_WORDS, norm, tokens
 from .model import Card, Citation, QueryAnswer, QueryItem, Source, Tree
 from .rules import NOT_AN_ALLERGY_NOW
@@ -39,6 +40,7 @@ class Frame:
     place: str
     ocr: dict
     lines: tuple[tuple[str, float | None], ...]
+    barcode: tuple[str, tuple[str, ...]] | None = None    # (13-digit code, response file names beside the frame file)
 
 
 @dataclass(frozen=True)
@@ -52,7 +54,9 @@ def load_frame(path: Path) -> Frame:
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     lines = tuple((unicodedata.normalize("NFC", str(x["text"])).strip(), None if x.get("conf") is None else float(x["conf"]))
                   for x in raw["lines"])
-    return Frame(str(raw["frame_id"]), str(raw.get("place", "")), dict(raw.get("ocr", {})), lines)
+    code = raw.get("barcode")
+    barcode = (str(code["code"]), tuple(str(r) for r in code["responses"])) if isinstance(code, dict) else None
+    return Frame(str(raw["frame_id"]), str(raw.get("place", "")), dict(raw.get("ocr", {})), lines, barcode)
 
 
 def _readable(conf: float | None) -> bool:
@@ -170,7 +174,23 @@ def _origin_start(f: Frame) -> int | None:
     return next((i for i, (t, _) in enumerate(f.lines, 1) if t and not _is_instruction(t) and t.startswith("원산지")), None)
 
 
-def code_states(f: Frame, kind: str, src: Source, tree: Tree, at: datetime) -> tuple[list[QueryItem], int, int]:
+def barcode_lines(sources: tuple[Source, ...] | list[Source]) -> list[Citation]:
+    """The `원재료:` line of each C002 response source, each cited from its own source. Instruction-like lines are data."""
+    out = []
+    for s in sources:
+        line = next((l for l in s.text.split("\n") if l.startswith(LEAD)), "") if s.raw_format == "foodsafety-c002" else ""
+        if line and not _is_instruction(line):
+            out.append(Citation(s.source_id, line))
+    return out
+
+
+def uses_barcode(f: Frame, kind: str, items: list[QueryItem], extra: list[Citation]) -> bool:
+    """Whether a C002 line was joined to an item's printed lines (a package item whose own line was read)."""
+    return bool(extra) and kind == "package" and any(i.line in set(_good(f)) for i in items)
+
+
+def code_states(f: Frame, kind: str, src: Source, tree: Tree, at: datetime,
+                barcode: tuple[Source, ...] | list[Source] = ()) -> tuple[list[QueryItem], int, int]:
     """(items, excluded instruction lines, unreadable lines). Per item the first match wins: record_match, may_contain,
     label_interaction (a menu drink or milk word against the person's own drug-label wording), instruction_window, instruction_suggests, else no_overlap_printed. An item whose own
     line was read below the threshold is `unreadable` first: its text cannot be quoted, so nothing can be matched on it."""
@@ -187,7 +207,11 @@ def code_states(f: Frame, kind: str, src: Source, tree: Tree, at: datetime) -> t
     header = _origin_start(f)
     lost_origin = [i for i in lost if header is not None and i > header and not _PRICE.search(f.lines[i - 1][0])]
 
+    extra = barcode_lines(barcode) if kind == "package" else []      # printed lines of the package that sit in a response source
+
     def cite(n: int) -> Citation | None:
+        if n < 0:
+            return extra[-n - 1]
         text = f.lines[n - 1][0]
         return Citation(src.source_id, text) if n in good and text in src.text else None
 
@@ -196,8 +220,8 @@ def code_states(f: Frame, kind: str, src: Source, tree: Tree, at: datetime) -> t
         if m.line not in good:
             items.append(QueryItem(m.name, m.line, "unreadable", (), "사진에서 이 줄을 읽지 못했습니다"))
             continue
-        own = [m.line, *(n for n in m.printed if n != m.line)]
-        texts = {n: f.lines[n - 1][0] for n in own}
+        own = [m.line, *(n for n in m.printed if n != m.line), *(-k for k in range(1, len(extra) + 1) if kind == "package")]
+        texts = {n: (extra[-n - 1].quote if n < 0 else f.lines[n - 1][0]) for n in own}
         crossing = {n: next((p.search(t) for p in CROSS_CONTACT if p.search(t)), None) for n, t in texts.items()}
         found = next(((n, h) for n in own if crossing[n] is None and (h := _hit(texts[n], allergens))), None)
         if found:
@@ -361,7 +385,7 @@ def phone_body(answer: QueryAnswer, cards: CardRenderer) -> str:
     for i in answer.items:
         parts = [f"{STATE_LABEL[i.state]} {i.name}: {i.basis}", *(cards.said(c) for c in i.citations)]
         paragraphs.append(" ".join(parts + ([i.next_step] if i.next_step else [])))
-    notes = ([f"지시문으로 보이는 줄 {answer.excluded_instruction_lines}개 제외"] if answer.excluded_instruction_lines else []) + \
+    notes = ([NOTE] if answer.barcode_note else []) + ([f"지시문으로 보이는 줄 {answer.excluded_instruction_lines}개 제외"] if answer.excluded_instruction_lines else []) + \
             ([f"읽을 수 없는 줄 {answer.unreadable_lines}개"] if answer.unreadable_lines else [])
     return "\n\n".join(paragraphs) + ("\n" if paragraphs and notes else "") + "\n".join(notes)
 

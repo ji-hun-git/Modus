@@ -1,0 +1,17 @@
+{
+  "C002": {
+    "total_count": "1",
+    "row": [
+      {
+        "PRDLST_REPORT_NO": "200000000001",
+        "PRDLST_NM": "합성 고소한 쌀과자",
+        "RAWMTRL_NM": "쌀(국산), 설탕, 식물성유지, 정제소금",
+        "RAWMTRL_ORDNO": "1"
+      }
+    ],
+    "RESULT": {
+      "MSG": "정상 처리되었습니다. (합성 응답)",
+      "CODE": "INFO-000"
+    }
+  }
+}

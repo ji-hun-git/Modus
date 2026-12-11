@@ -21,5 +21,12 @@
       "text": "이 제품은 땅콩을 사용한 제품과 같은 제조 시설에서 제조하고 있습니다.",
       "conf": 0.92
     }
-  ]
+  ],
+  "barcode": {
+    "code": "2000000000014",
+    "responses": [
+      "barcode_c005.json",
+      "barcode_c002.json"
+    ]
+  }
 }

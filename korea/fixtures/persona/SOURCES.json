@@ -296,6 +296,40 @@
       ],
       "synthetic": true,
       "notes": "Cross-contact wording copies the K1 form \"…을 사용한 제품과 같은 제조 시설에서 제조하고 있습니다\". The product name is synthetic. Frame written by hand: ocr.engine is \"none\" because tesserocr and tessdata are not installed in this environment, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is reported as not_verified against a real engine."
+    },
+    "photos/barcode_c005.json": {
+      "imitates": "식품안전나라 C005 바코드연계제품정보 response ({\"C005\": {total_count, row, RESULT}}) for one barcode",
+      "urls": [
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C005",
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C002"
+      ],
+      "opened": [
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C005",
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C002"
+      ],
+      "retrieved": "2026-12-11",
+      "spec_ref": [
+        "K4"
+      ],
+      "synthetic": true,
+      "notes": "Field names BAR_CD, PRDLST_REPORT_NO, PRDLST_NM, PRDLST_DCNM, BSSH_NM, POG_DAYCNT as listed in K4; the field values are authored. Synthetic values only (합성 product, barcode 2000000000014 in the GS1 in-store range, never a company prefix); read from a file, no network call and no API key. The response carries no allergy box and no cross-contact wording."
+    },
+    "photos/barcode_c002.json": {
+      "imitates": "식품안전나라 C002 품목제조보고(원재료) response ({\"C002\": {total_count, row, RESULT}}) for one product report number",
+      "urls": [
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C005",
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C002"
+      ],
+      "opened": [
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C005",
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C002"
+      ],
+      "retrieved": "2026-12-11",
+      "spec_ref": [
+        "K4"
+      ],
+      "synthetic": true,
+      "notes": "Field names PRDLST_REPORT_NO, PRDLST_NM, RAWMTRL_NM (one comma-joined line), RAWMTRL_ORDNO as listed in K4; the field values are authored. Synthetic values only (합성 product, barcode 2000000000014 in the GS1 in-store range, never a company prefix); read from a file, no network call and no API key. The response carries no allergy box and no cross-contact wording."
     }
   }
 }

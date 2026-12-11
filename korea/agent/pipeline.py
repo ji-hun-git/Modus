@@ -21,10 +21,11 @@ from typing import Any, Callable
 
 from . import kakao
 from . import prep
+from .sources import foodsafety
 from .cards import ADVICE_QUESTION, CardRenderer, render_answer
 from .gates import in_quiet_hours, post_gate, pre_gate
-from .glasses import (answer_problems, check_guess, code_states, frame_source, guess_item, guess_target, hud_lines, load_frame,
-                      phone_body, photo_kind, reply_hud)
+from .glasses import (answer_problems, barcode_lines, check_guess, code_states, frame_source, guess_item, guess_target, hud_lines,
+                      load_frame, phone_body, photo_kind, reply_hud, uses_barcode)
 from .model import (AnswerItem, Card, ChatTurn, Citation, Decision, Event, NoteItem, Profile, Proposal, QueryAnswer,
                     QueryItem, Source, Tree, UpsertResult)
 from .proposals import proposal_source
@@ -109,7 +110,8 @@ def _query_item(q: dict) -> QueryItem:
 
 def _query(q: dict) -> QueryAnswer:
     return QueryAnswer(q["place"], q["place_type"], tuple(_query_item(i) for i in q.get("items", ())),
-                       tuple(q.get("hud", ())), q.get("excluded_instruction_lines", 0), q.get("unreadable_lines", 0))
+                       tuple(q.get("hud", ())), q.get("excluded_instruction_lines", 0), q.get("unreadable_lines", 0),
+                       bool(q.get("barcode_note", False)))
 
 
 def _answer_item(a: dict) -> AnswerItem:
@@ -539,8 +541,10 @@ class Pipeline:
                 d = dataclasses.replace(d, card=_sentence(FILED_NOTHING_NEW))
             return [self._reply(event, d, conv, device, {**info, "chat": meta}, started, staged=[st])]
         self.tree.upsert(src, event.at)
-        items, excluded, unreadable = code_states(frame, kind, src, self.tree, datetime.fromisoformat(event.at))
-        code = QueryAnswer(frame.place, kind, tuple(items), hud_lines(items, unreadable), excluded, unreadable)
+        barcode = self._barcode(event, frame, paths[0], meta) if kind == "package" else []
+        items, excluded, unreadable = code_states(frame, kind, src, self.tree, datetime.fromisoformat(event.at), barcode)
+        code = QueryAnswer(frame.place, kind, tuple(items), hud_lines(items, unreadable), excluded, unreadable,
+                           uses_barcode(frame, kind, items, barcode_lines(barcode)))
         code_ms = _ms(started)
         info = _info(chat=meta)
         problems = answer_problems(code, self.tree)  # the code items are the ones that must hold
@@ -572,6 +576,33 @@ class Pipeline:
             d = Decision(event.event_id, "act", "query_answer", gate="query", citations=cites, card=card, query=answer,
                          verified=True)
         return [self._reply(event, d, conv, device, info, started, code_ms=code_ms)]
+
+    def _barcode(self, event: Event, frame: Any, frame_path: Path, meta: dict) -> list[Source]:
+        """The synthetic 식품안전나라 responses a package frame names (files beside it, never a network call), upserted at the
+        event's own time. C002 rows count only for a report number that a C005 row of the frame's barcode names. A file that
+        does not parse is skipped: only its error type is traced and no note is added."""
+        if frame.barcode is None:
+            return []
+        code, names = frame.barcode
+        parsed: list[tuple[str, dict]] = []
+        errors: list[str] = []
+        for name in names:
+            try:
+                path = (frame_path.parent / name).resolve()
+                if not path.is_relative_to(self.persona_dir):
+                    raise ValueError("response path outside the persona directory")
+                data = json.loads(path.read_text(encoding="utf-8"))
+                kind = "c005" if "C005" in data else "c002"
+                parsed += [(kind, r) for r in (foodsafety.parse_c005 if kind == "c005" else foodsafety.parse_c002)(data)]
+            except Exception as exc:  # noqa: BLE001 - the type only; the answer goes on without this response
+                errors.append(type(exc).__name__)
+        numbers = {r["PRDLST_REPORT_NO"] for k, r in parsed if k == "c005" and r["BAR_CD"] == code}
+        out = [foodsafety.response_source(k, r, frame.frame_id) for k, r in parsed if r["PRDLST_REPORT_NO"] in numbers]
+        for s in out:
+            self.tree.upsert(s, event.at)
+        if errors:
+            meta["barcode_errors"] = errors
+        return out
 
     def _text_answer(self, event: Event, conv: str, device: str, meta: dict, started: float) -> Decision:
         """A text question: the runner's cited items, every one checked by code, the card and any question draft written

@@ -7,11 +7,14 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from korea.agent.glasses import (Frame, _PRICE, _hit, check_guess, code_states, guess_item, frame_source, josa_iga, load_frame, menu_items, photo_kind)
 from korea.agent.lexicon import GLASSES_BANNED
 from korea.agent.model import Citation
 from korea.agent.windows import active
-from korea.agent.tests.helpers import EVAL_FIXTURES, PERSONA, persona_pipeline, run_events
+from korea.agent.sources.foodsafety import parse_c002, parse_c005, response_source
+from korea.agent.tests.helpers import EVAL_FIXTURES, PERSONA, persona_pipeline, run_events, trace
 
 PHOTOS = PERSONA / "photos"
 EVAL_PHOTOS = EVAL_FIXTURES / "photos"
@@ -158,7 +161,7 @@ def test_josa_iga():
 def test_photo_fixtures_are_synthetic_and_documented():
     for root, sources in [(PHOTOS, PERSONA / "SOURCES.json"), (EVAL_PHOTOS, EVAL_FIXTURES / "SOURCES.json")]:
         entries = json.loads(sources.read_text(encoding="utf-8"))["files"]
-        for path in sorted(root.glob("*.json")):
+        for path in sorted(p for p in root.glob("*.json") if not p.name.startswith("barcode_")):   # K4 response files: no frame
             raw = json.loads(path.read_text(encoding="utf-8"))
             assert "합성" in path.read_text(encoding="utf-8") and raw["ocr"]["engine"] == "none" and "손으로 쓴 프레임" in raw["ocr"]["note"]
             e = entries[f"photos/{path.name}"]
@@ -384,3 +387,68 @@ def test_tylenol_record_copies_the_real_label_paragraphs_verbatim():
     for key in ("intrcQesitm", "atpnWarnQesitm", "atpnQesitm"):
         assert item[key].split(chr(10)) == real["sections"][key]
     assert item["itemName"] == real["name"] and item["entpName"] == real["maker"]
+
+
+def test_barcode_raw_materials_join_the_package_item(tmp_path):
+    (d,) = run_events(persona_pipeline(tmp_path), ["e00", "e26"])["e26"]
+    assert d.query.items[0].state == "may_contain"
+    assert "알레르기 표시란과 혼입 문구가 없습니다" in d.card.body
+    with pytest.raises(ValueError):
+        parse_c002({"C002": {"total_count": "0", "row": [], "RESULT": {"MSG": "x", "CODE": "INFO-200"}}})
+
+
+def _barcode_pipe(tmp_path, c002=None):
+    pipe = persona_pipeline(tmp_path)
+    if c002 is not None:
+        (pipe.persona_dir / "photos" / "barcode_c002.json").write_text(c002, encoding="utf-8")
+    return pipe
+
+
+def test_barcode_sources_are_available_from_the_event_and_keep_the_response_line(tmp_path):
+    pipe = _barcode_pipe(tmp_path)
+    run_events(pipe, ["e00", "e03", "e04", "e26"])
+    raw = pipe.tree.source("barcode:snack-1:c002:200000000001")
+    assert raw.raw_format == "foodsafety-c002" and raw.branch == "food"
+    assert raw.text.split("\n")[2] == "원재료: 쌀(국산), 설탕, 식물성유지, 정제소금"
+    assert pipe.tree.source("barcode:snack-1:c005:200000000001").raw_format == "foodsafety-c005"
+    stamps = {r["source_id"]: (r["available_at"], r["recorded_day"]) for r in pipe.tree._db.execute("SELECT source_id, available_at, recorded_day FROM source")}
+    assert stamps["barcode:snack-1:c002:200000000001"] == ("2026-11-23T10:00:00+09:00", "")
+
+
+def test_c002_line_is_cited_from_its_own_source_when_it_names_a_recorded_allergen(tmp_path):
+    c002 = json.loads((PHOTOS / "barcode_c002.json").read_text(encoding="utf-8"))
+    c002["C002"]["row"][0]["RAWMTRL_NM"] = "쌀(국산), 땅콩분말, 설탕"
+    pipe = _barcode_pipe(tmp_path, json.dumps(c002, ensure_ascii=False))
+    (d,) = run_events(pipe, ["e00", "e03", "e04", "e26"])["e26"]
+    item = d.query.items[0]
+    assert item.state == "record_match" and item.citations[1].quote == "원재료: 쌀(국산), 땅콩분말, 설탕"
+    assert item.citations[1].source_id == "barcode:snack-1:c002:200000000001"
+    assert d.verified and "알레르기 표시란과 혼입 문구가 없습니다" in d.card.body
+
+
+def test_unparsable_response_is_skipped_without_a_note(tmp_path):
+    pipe = _barcode_pipe(tmp_path, '{"C002": {"total_count": "0", "row": [], "RESULT": {"MSG": "x", "CODE": "INFO-200"}}}')
+    (d,) = run_events(pipe, ["e00", "e03", "e04", "e26"])["e26"]
+    assert d.query.items[0].state == "may_contain" and "혼입 문구가 없습니다" not in d.card.body
+    assert pipe.tree.source("barcode:snack-1:c002:200000000001") is None
+    assert trace(tmp_path, "e26")["chat"]["barcode_errors"] == ["ValueError"]
+    assert "INFO-200" not in json.dumps(trace(tmp_path, "e26"), ensure_ascii=False)
+
+
+def test_response_for_another_barcode_is_not_joined(tmp_path):
+    c005 = json.loads((PHOTOS / "barcode_c005.json").read_text(encoding="utf-8"))
+    c005["C005"]["row"][0]["BAR_CD"] = "2000000000021"
+    pipe = _barcode_pipe(tmp_path)
+    (pipe.persona_dir / "photos" / "barcode_c005.json").write_text(json.dumps(c005, ensure_ascii=False), encoding="utf-8")
+    (d,) = run_events(pipe, ["e00", "e03", "e04", "e26"])["e26"]
+    assert "혼입 문구가 없습니다" not in d.card.body and pipe.tree.source("barcode:snack-1:c002:200000000001") is None
+
+
+def test_response_parsers_and_sources():
+    c005 = json.loads((PHOTOS / "barcode_c005.json").read_text(encoding="utf-8"))
+    [row] = parse_c005(c005)
+    assert row["BAR_CD"] == "2000000000014" and len(row["BAR_CD"]) == 13
+    s = response_source("c005", row, "x")
+    assert s.text == "제품명: 합성 고소한 쌀과자\n품목보고번호: 200000000001" and s.raw_format == "foodsafety-c005" and s.recorded_day == ""
+    with pytest.raises(ValueError):
+        parse_c005({"C005": {"row": [{"BAR_CD": "2000000000014"}], "RESULT": {"CODE": "INFO-000"}}})
