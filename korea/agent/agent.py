@@ -380,9 +380,12 @@ class DeepAgentRunner:
         config = self._config(eid)
         seeded = True
         try:
-            graph.update_state(config, {"todos": SEED_TODOS})
-        except Exception:  # noqa: BLE001 - this version refuses the seed: the first message lists the steps instead
-            seeded = False
+            # as_node is required: without it this version accepts the write but stores nothing
+            graph.update_state(config, {"todos": SEED_TODOS}, as_node="tools")
+            if not graph.get_state(config).values.get("todos"):
+                raise LookupError("seed not stored")
+        except Exception as exc:  # noqa: BLE001 - refused seed: the first message lists the steps; the type is traced
+            seeded, ctx["plan_seed"] = False, f"refused:{type(exc).__name__}"
         state, step_limit, error = None, False, ""
         try:
             state, step_limit = self._run(eid, {"messages": [HumanMessage(_prep_task(event, ctx))]})

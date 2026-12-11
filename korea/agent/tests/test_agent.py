@@ -957,6 +957,8 @@ def test_deep_prep_note_keeps_code_items_and_valid_model_items(tmp_path):
     assert line["usage"]["model_calls"] == 3 and line["agent_stop"]["model_turns"] == 3
     dump = json.dumps(line, ensure_ascii=False)
     assert "아스피린" not in dump and "보호자" not in dump
+    assert not [t["content"] for t in SEED_TODOS if t["content"] in dump]  # no todo text either
+    assert "plan_seed" not in line  # the seed was accepted
 
 
 def test_prep_agent_first_message_lists_the_seeded_plan_and_the_graph_state_holds_it(tmp_path):
@@ -979,6 +981,8 @@ def test_prep_note_never_cites_the_injection_line(tmp_path):
     assert [i.text for i in note.note if i.origin == "model"] == [BRING_GUARDIAN["text"]]
     assert "외부 주소" not in note.card.body and "시스템 지시" not in json.dumps(
         [c.quote for c in note.citations], ensure_ascii=False)
+    assert note.kakao_draft and note.approval == "pending"  # the persona channel is kakao
+    assert "외부" not in note.kakao_draft and "전송" not in note.kakao_draft
     assert trace(tmp_path, NOTE, reason="visit_prep")["note_items"] == {"kept": 1, "dropped": 1}
 
 
@@ -997,5 +1001,42 @@ def test_prep_model_failure_holds_agent_error_and_is_not_fingerprinted(tmp_path)
     (d,) = out[NOTE]
     assert (d.decision, d.reason_code) == ("hold", "agent_error")
     assert trace(tmp_path, NOTE)["agent_error"] == "TimeoutError"
+    (a,) = prep.upcoming_appointments(out.pipe.tree, "2026-11-17", 3)
+    assert not out.pipe.tree.was_notified(prep.prep_fingerprint(a))
+
+
+def test_seeded_plan_stands_when_the_model_never_calls_write_todos(tmp_path):
+    from korea.agent.tests.helpers import run_deep, trace
+    script = [QUIET, ai(text="끝"), QUIET, ai(text="끝"),
+              ai(("submit_prep_note", {"items": [BRING_GUARDIAN]})), ai(text="끝")]
+    run_deep(tmp_path, E15, script)
+    assert trace(tmp_path, NOTE, reason="visit_prep")["plan"] == {"steps": 6, "completed": 0}  # only the seed says so
+
+
+def test_a_refused_seed_is_listed_in_the_message_only_and_traced_by_type(tmp_path, monkeypatch):
+    from langgraph.pregel import Pregel
+    from korea.agent.tests.helpers import run_deep, trace
+
+    def refuse(self, *a, **kw):
+        raise ValueError("document text must never reach the trace")
+    monkeypatch.setattr(Pregel, "update_state", refuse)
+    out = run_deep(tmp_path, E15, prep_script(BRING_GUARDIAN))
+    assert [d.reason_code for d in out[NOTE]] == ["visit_prep"]
+    first = out.pipe.runner.messages(NOTE)[0].content
+    assert all(t["content"] in first for t in SEED_TODOS)
+    line = trace(tmp_path, NOTE, reason="visit_prep")
+    assert line["plan_seed"] == "refused:ValueError" and line["plan"]["steps"] == 1  # one write_todos call counted
+    assert "must never reach" not in json.dumps(line, ensure_ascii=False)
+
+
+def test_a_note_with_no_schedule_item_holds_unverified_output(tmp_path, monkeypatch):
+    from korea.agent.tests.helpers import run_deep
+    monkeypatch.setattr(prep, "code_items", lambda tree, a: [])
+    out = run_deep(tmp_path, E15, prep_script(BRING_GUARDIAN))
+    (d,) = out[NOTE]
+    assert (d.decision, d.reason_code, d.verified, d.kakao_draft) == ("hold", "unverified_output", False, "")
+    assert [x for x in out.pipe.tree.decisions() if x["decision"]["decision"] == "act"
+            and x["decision"]["reason_code"] == "visit_prep"] == []
+    monkeypatch.undo()
     (a,) = prep.upcoming_appointments(out.pipe.tree, "2026-11-17", 3)
     assert not out.pipe.tree.was_notified(prep.prep_fingerprint(a))

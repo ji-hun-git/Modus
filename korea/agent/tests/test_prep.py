@@ -217,6 +217,7 @@ def test_deep_runner_with_an_empty_submission_keeps_exactly_the_code_items(tmp_p
     deep = notes(run_deep(tmp_path / "d", ids, script=script)[SUBJECT])
     assert len(deep) == 1
     assert list(deep[0].note) == code_items(pipe.tree, a)
+    assert deep[0].card == render_note(a, code_items(pipe.tree, a), as_of(pipe.tree), CardRenderer(pipe.tree))
     assert trace(tmp_path / "d", SUBJECT, "visit_prep")["runner"].startswith("deep_agent:")
 
 
