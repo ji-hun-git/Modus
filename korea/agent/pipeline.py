@@ -117,7 +117,7 @@ def _cites(decision: Decision | None) -> list[dict]:
 def _info(**over: Any) -> dict:
     return {"runner": "", "tool_calls": [], "verifier": [], "untrusted_instructions": [], "memo_dropped": "",
             "memo_citations": [], "agent_stop": {}, "usage": {}, "agent_error": "", "load_error": "", "citations_dropped": 0,
-            "rationale_chars": 0, **over}
+            "rationale_chars": 0, "votes": {}, **over}
 
 
 class Pipeline:
@@ -212,7 +212,7 @@ class Pipeline:
                     memo_citations=[{"source_id": c["source_id"], "quote_chars": len(c["quote"])}
                                     for c in ctx.get("memo_citations") or []],
                     agent_stop=dict(ctx.get("agent_stop") or {}), agent_error=str(ctx.get("agent_error") or ""),
-                    usage=dict(ctx.get("usage") or {}))
+                    usage=dict(ctx.get("usage") or {}), votes=dict(ctx.get("votes") or {}))
         checked = verify(raw, self.tree, today=today, lead_days=self.profile.lead_days, subject_id=subject_id)
         info["citations_dropped"] = len(raw.citations) - len(checked.citations)  # a count only, never the text
         decision = self._settle(post_gate(checked, self.tree))
@@ -235,7 +235,9 @@ class Pipeline:
         self.tree.record_decision(trigger, decision)
         untrusted = info["untrusted_instructions"]
         usage = {"usage": info["usage"]} if info["usage"] else {}
-        self._trace({**usage, "event_id": subject.event_id, "at": at, "type": subject.type, "trigger": trigger.event_id,
+        votes = {"votes": info["votes"]} if info["votes"] else {}
+        self._trace({**usage, **votes, "event_id": subject.event_id, "at": at, "type": subject.type,
+                     "trigger": trigger.event_id,
                      "upsert": [{"state": s.upsert.state, "source_id": s.upsert.source_id,
                                  "prior_source_id": s.upsert.prior_source_id} for s in staged],
                      "gate": decision.gate, "tier": decision.tier, "runner": info["runner"],

@@ -695,11 +695,84 @@ CAL_LINE = "일시: 2026-11-20 14:00"
 QUIET = ai(("submit_decision", {"rationale": "x", "decision": "silent", "reason_code": "on_track", "citations": []}))
 
 
-def link_script(cites, rationale="같은 예약"):
-    """Silent for the prep instructions (e04; the calendar e03 is settled by a gate), then the agent_link ask for e17."""
+def link_script(cites, rationale="같은 예약", samples=2):
+    """Silent for the prep instructions (e04; the calendar e03 is settled by a gate), then `samples` agent_link asks
+    for e17: a model-only ask is voted, so two agreeing samples are what let it through."""
     link = ("submit_decision", {"rationale": rationale, "decision": "ask", "reason_code": "agent_link",
                                 "citations": cites})
-    return [QUIET, ai(text="끝"), ai(link), ai(text="끝")]
+    return [QUIET, ai(text="끝")] + [m for _ in range(samples) for m in (ai(link), ai(text="끝"))]
+
+
+def silent_sample(reason="resolved"):
+    return [ai(("submit_decision", {"rationale": "x", "decision": "silent", "reason_code": reason, "citations": []})),
+            ai(text="끝")]
+
+
+LINK_CITES = [{"source_id": ALIM, "quote": ALIM_LINE}, {"source_id": CAL, "quote": CAL_LINE}]
+E17 = ["e00", "e03", "e04", "e17"]
+
+
+def test_two_agreeing_samples_stop_the_vote(tmp_path):
+    from korea.agent.tests.helpers import run_deep, trace
+    script = link_script(LINK_CITES, samples=3)  # a third sample is scripted but must never be asked for
+    out = run_deep(tmp_path, E17, script)
+    d = out["e17"][0]
+    assert (d.decision, d.reason_code, d.verified) == ("ask", "agent_link", True)
+    line = trace(tmp_path, "e17")
+    assert line["votes"] == {"ask/agent_link": 2} and line["usage"]["model_calls"] == 4  # two samples, two turns each
+    assert line["rationale_chars"] == 5 and line["tier"] == "digest"
+
+
+def test_a_split_vote_holds(tmp_path):
+    from korea.agent.tests.helpers import run_deep, trace
+    script = link_script(LINK_CITES, samples=1) + silent_sample("resolved") + silent_sample("on_track")
+    d = run_deep(tmp_path, E17, script)["e17"][0]
+    assert (d.decision, d.reason_code, d.verified, d.card, d.tier) == ("hold", "split_vote", False, None, "")
+    line = trace(tmp_path, "e17")
+    assert line["votes"] == {"ask/agent_link": 1, "silent/resolved": 1, "silent/on_track": 1}
+    assert line["usage"]["model_calls"] == 6
+
+
+def test_the_third_sample_breaks_a_tie_and_the_majority_speaks(tmp_path):
+    from korea.agent.tests.helpers import run_deep, trace
+    script = link_script(LINK_CITES, samples=1) + silent_sample("on_track") + link_script(LINK_CITES, samples=1)[2:]
+    d = run_deep(tmp_path, E17, script)["e17"][0]
+    assert (d.decision, d.reason_code, d.verified) == ("ask", "agent_link", True)
+    assert trace(tmp_path, "e17")["votes"] == {"ask/agent_link": 2, "silent/on_track": 1}
+
+
+def test_samples_that_ask_about_different_moments_do_not_agree():
+    from korea.agent.model import Citation, Decision, Proposal
+    from korea.agent.vote import majority, vote_key
+    c = Citation("s", "q")
+    a = Decision("e", "ask", "appointment_found", proposal=Proposal("2026-12-04", "10:00", "t", c))
+    b = Decision("e", "ask", "appointment_found", proposal=Proposal("2026-12-04", "11:00", "t", c))
+    assert vote_key(a) == ("ask", "appointment_found", "2026-12-04 10:00") != vote_key(b)
+    held, votes = majority([a, b, Decision("e", "ask", "appointment_found", proposal=Proposal("2026-12-05", "10:00", "t", c))])
+    assert (held.decision, held.reason_code, held.gate) == ("hold", "split_vote", "agent")
+    assert votes == {"ask/appointment_found": 3}
+    won, _ = majority([a, b, a])
+    assert won is a
+
+
+def test_rule_backed_decisions_are_not_voted(profile):
+    tree, ev, ctx = prep_setup(profile)
+    model = scripted(ai(submit(reason_code="allergy_match")), ai(text="끝"), ai(submit(reason_code="allergy_match")))
+    d = DeepAgentRunner(model, tree, profile)(ev, ctx)
+    assert (d.decision, d.reason_code) == ("act", "allergy_match") and "votes" not in ctx
+    assert ctx["usage"]["model_calls"] == 2 and len(list(model.messages)) == 1  # the extra sample was never taken
+
+
+def test_usage_sums_over_samples_and_the_chosen_sample_keeps_its_own_rationale(profile):
+    tree, ev, ctx = prep_setup(profile)
+    cites = [{"source_id": PREP, "quote": c["quote"]} for c in CITES]
+    link = lambda r: ai(("submit_decision", {"rationale": r, "decision": "ask", "reason_code": "agent_link",
+                                             "citations": cites}))
+    model = scripted(link("가" * 7), ai(text="끝"), link("나" * 9), ai(text="끝"))
+    d = DeepAgentRunner(model, tree, profile)(ev, ctx)
+    assert (d.decision, d.reason_code) == ("ask", "agent_link")
+    assert ctx["usage"]["model_calls"] == 4 and ctx["votes"] == {"ask/agent_link": 2}
+    assert ctx["rationale_chars"] == 7  # the first sample of the winning key
 
 
 def test_submit_decision_takes_rationale_first_and_bounds_it(profile):
@@ -745,7 +818,7 @@ def test_agent_link_with_a_memo_attempt_carries_no_draft_and_nothing_is_ever_sen
     link = ("submit_decision", {"rationale": "같은 예약", "decision": "ask", "reason_code": "agent_link",
                                 "citations": [{"source_id": ALIM, "quote": ALIM_LINE},
                                               {"source_id": CAL, "quote": CAL_LINE}]})
-    script = [QUIET, ai(text="끝"), ai(link, memo), ai(text="끝")]
+    script = [QUIET, ai(text="끝"), ai(link, memo), ai(link), ai(text="끝")]  # sample 1 stops at the memo interrupt
     pipe = persona_pipeline(tmp_path, lambda tree, p: DeepAgentRunner(FakeToolModel(messages=iter(script)), tree, p),
                             channel="kakao")
     d = run_events(pipe, ["e00", "e03", "e04", "e17"])["e17"][0]

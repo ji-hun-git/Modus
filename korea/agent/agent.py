@@ -27,8 +27,9 @@ from langgraph.types import Command
 from . import kakao
 from .cards import CardRenderer, TemplateRunner  # noqa: F401  (TemplateRunner: public import path)
 from .kakao import NoPendingDraft
-from .model import Citation, Decision, Event, Profile, Source, Tree, reason_fits
+from .model import Citation, Decision, Event, Profile, Source, Tree, VOTED_REASONS, reason_fits
 from .verify import memo_unverified  # noqa: F401  (also the public import path)
+from .vote import majority, vote_key
 from .tools import (ReadOnlyTree, citation_dicts, make_tools, match_dict, episode_dict, redact_args, untrusted_block,
                     untrusted_json, valid_submit_args)
 
@@ -42,6 +43,8 @@ KAKAO_TOOL = "draft_kakao_memo"
 DECISIONS = ("act", "silent", "hold", "ask")
 APPROVAL = {"approve": "approved", "edit": "edited", "reject": "rejected"}
 RECURSION_LIMIT = 40
+MAX_SAMPLES = 3  # a model-only ask is sampled up to this many times
+SAMPLE_FIELDS = ("tool_calls", "agent_stop", "agent_error", "rationale_chars")  # taken from the chosen sample
 MODEL_TIMEOUT_S = 120
 OLLAMA_NUM_PREDICT = 1024
 MAX_KEY_LINES = 20  # code-extracted facts listed in the first message
@@ -222,6 +225,12 @@ def usage(messages: list) -> dict:
             "turns_without_usage": sum(not u for u in meta)}
 
 
+def sum_usage(parts: list[dict]) -> dict:
+    """Usage over every sample taken, so the cost of voting stays visible."""
+    return {k: sum(int(p.get(k) or 0) for p in parts) for k in ("model_calls", "input_tokens", "output_tokens",
+                                                                "turns_without_usage")}
+
+
 def _task(event: Event, ctx: dict) -> str:
     """First user message: the event, its own source text, rule matches and screening status, so one turn can decide.
 
@@ -294,31 +303,56 @@ class DeepAgentRunner:
 
     def __call__(self, event: Event, ctx: dict) -> Decision:
         eid = event.event_id
-        view = self._views[eid] = ReadOnlyTree(self.tree)
-        self._graphs[eid] = build_agent(self.model, make_tools(view, self.profile, event, ctx), self.checkpointer)
-        self.contexts[eid] = ctx
+        fresh = dict(ctx)  # what every later sample starts from: sample 1 writes its results into ctx itself
+        first = self._sample(event, ctx, 1)
+        decision = first
+        if first.decision == "ask" and first.reason_code in VOTED_REASONS:
+            samples, ctxs = [first], [ctx]
+            for n in range(2, MAX_SAMPLES + 1):
+                sub = dict(fresh)
+                samples.append(self._sample(event, sub, n))
+                ctxs.append(sub)
+                if n == 2 and vote_key(samples[1]) == vote_key(first):
+                    break  # the first two agree: no third sample
+            decision, ctx["votes"] = majority(samples)
+            chosen = next((c for d, c in zip(samples, ctxs) if d is decision), ctx)
+            if chosen is not ctx:  # the chosen sample's own trace fields; a split vote keeps sample 1's
+                ctx.update({k: chosen[k] for k in SAMPLE_FIELDS if k in chosen})
+            ctx["usage"] = sum_usage([c.get("usage") or {} for c in ctxs])
+            for n in range(2, len(samples) + 1):
+                self._graphs.pop(f"{eid}#{n}", None), self._views.pop(f"{eid}#{n}", None)
+        self._decisions[eid] = decision  # a draft on any other decision stays unanswered and unsent
+        return decision
+
+    def _sample(self, event: Event, ctx: dict, n: int) -> Decision:
+        """One fresh agent run on its own graph and thread (`<event id>#<n>` after the first) over the given context.
+        Only sample 1 can carry a KakaoTalk memo draft: it is the one the pipeline resumes after an approval."""
+        eid = event.event_id
+        key = eid if n == 1 else f"{eid}#{n}"
+        view = self._views[key] = ReadOnlyTree(self.tree)
+        self._graphs[key] = build_agent(self.model, make_tools(view, self.profile, event, ctx), self.checkpointer)
+        if n == 1:
+            self.contexts[eid] = ctx
         ctx["memo_dropped"], ctx["memo_citations"] = "", []
         state, step_limit, nudged, error = None, False, False, ""
         try:
-            state, step_limit = self._run(eid, {"messages": [HumanMessage(_task(event, ctx))]})
+            state, step_limit = self._run(key, {"messages": [HumanMessage(_task(event, ctx))]})
             if not step_limit and self._submitted(state, ctx) is None and _pending_draft(state) is None:
                 nudged = True  # once, on the same thread, before giving up with no_decision
-                state, step_limit = self._run(eid, {"messages": [HumanMessage(NUDGE)]})
+                state, step_limit = self._run(key, {"messages": [HumanMessage(NUDGE)]})
         except Exception as exc:  # noqa: BLE001 - model/server failure: a hold, never an aborted replay
             error = ctx["agent_error"] = type(exc).__name__  # the type only; messages may echo document text
-        messages = self._state_messages(eid)
+        messages = self._state_messages(key)
         ctx["tool_calls"] = _tool_log(messages)
         ctx["agent_stop"] = agent_stop(messages, step_limit_hit=step_limit, error_type=error, nudged=nudged)
         ctx["usage"] = usage(messages)
         if error:
-            decision = Decision(eid, "hold", "agent_error", gate="agent")
-        else:
-            args = self._submitted(state, ctx)
-            decision = self._decision(eid, args, ctx) if args else Decision(eid, "hold", "no_decision", gate="agent")
-            draft = _pending_draft(state)
-            if draft is not None and decision.decision == "act" and self.profile.channel == "kakao":
-                decision = self._with_memo(decision, draft, ctx)
-        self._decisions[eid] = decision  # a draft on any other decision stays unanswered and unsent
+            return Decision(eid, "hold", "agent_error", gate="agent")
+        args = self._submitted(state, ctx)
+        decision = self._decision(eid, args, ctx) if args else Decision(eid, "hold", "no_decision", gate="agent")
+        draft = _pending_draft(state)
+        if n == 1 and draft is not None and decision.decision == "act" and self.profile.channel == "kakao":
+            decision = self._with_memo(decision, draft, ctx)
         return decision
 
     @staticmethod
