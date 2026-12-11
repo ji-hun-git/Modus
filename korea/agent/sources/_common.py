@@ -23,6 +23,8 @@ ALLERGENS = {
     "토마토": "tomato", "아황산류": "sulfite", "호두": "walnut", "닭고기": "chicken", "쇠고기": "beef",
     "오징어": "squid", "조개류": "shellfish", "굴": "shellfish", "전복": "shellfish", "홍합": "shellfish",
     "잣": "pine_nut",
+    # [K1] added to the labelling list from 2028-01-01 (식약처 보도 2026-11-27); ids end _2028 so they are never read as 2026 labels
+    "참깨": "sesame_2028", "들깨": "perilla_2028", "아몬드": "almond_2028", "캐슈너트": "cashew_2028",
 }
 
 
