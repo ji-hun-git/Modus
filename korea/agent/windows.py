@@ -1,6 +1,10 @@
 """Time windows read from the person's own instruction document (`doc.instruction` facts) and the exam moment printed in it.
 Only the sentences the person received are read; the lexicon (lexicon.py) says which words count as foods. Instruction-like
-lines (`[시스템 지시]` and the like) are data and never become clauses. Times are KST."""
+lines (`[시스템 지시]` and the like) are data and never become clauses. Times are KST.
+
+The grammar either reads a time correctly or yields no clause: a time expression it does not recognise ("저녁 식사 후",
+"4시간 전부터"), two distinct windows in one part, a negated sentence ("금식하지 마십시오") or an ambiguous hour gives nothing,
+never a whole-day fallback."""
 from __future__ import annotations
 
 import re
@@ -14,14 +18,17 @@ from .sources._common import instruction_lines
 from .tree import KST  # fixed UTC+09:00, the same offset as Asia/Seoul (no DST); the tz database is not installed here
 
 _EXAM = re.compile(r"(?:검사 예정일|예약 일시):\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})")
-_DAY = r"(?:검사\s*)?(?:전날|당일)"
-# a part that starts a new window: "검사 3일 전부터", "전날 ...", "검사 당일", "오후 6시 이후", "18시부터" (not "17시까지")
-_STARTS_TIME = re.compile(rf"^\s*(?:검사\s*\d+일\s*전|{_DAY}|오후\s*\d|\d{{1,2}}시\s*(?:부터|이후))")
-_BREAKS = re.compile(r"고,\s+|되\s+|,\s+")
-_MIDNIGHT = re.compile(r"전날\s*자정부터")
+_DAYWORD = re.compile(r"전날|당일")
+_TOD = r"(?:저녁|밤|새벽|아침|오전|오후)"
+# a part that opens a window: "검사 3일 전", "전날", "당일", "저녁 6시", "자정", "24시", "18시부터", "18:00부터"
+_OPENS = re.compile(rf"^\s*(?:검사\s*)?(?:\d+\s*일\s*전|전날|당일)|^\s*(?:{_TOD}\s*)?(?:자정|24시|d{1,2}(?:시|:\d{{2}})\s*(?:부터|이후))")
+# part boundaries: a period, or a comma / a verb ending 고·되 before a space; the next part must open a window (periods always split)
+_BREAK = re.compile(r"\.\s+|(?<=[고되]),?\s+|,\s+")
 _DAYS_BEFORE = re.compile(r"검사\s*(?P<n>\d+)\s*일\s*전부터")
-_HOUR_FROM = re.compile(r"(?:(?P<day>전날|당일)\s*)?(?P<pm>오후\s*)?(?P<h>\d{1,2})시\s*(?:부터|이후)")
-_HOUR_UNTIL = re.compile(r"(?P<h>\d{1,2})시까지")
+_POINT = re.compile(rf"(?:(?P<day>전날|당일)\s*)?(?:(?P<tod>{_TOD})\s*)?"
+                    r"(?:(?P<mid>자정)|(?P<h>\d{1,2})(?:시|:(?P<m>\d{2})))\s*(?P<conn>부터|이후|까지|이전)")
+_STRAY = re.compile(r"오전|오후|새벽|아침|밤|자정|\d{1,2}\s*시(?!간)|\d{1,2}:\d{2}|\d+\s*일|\d+\s*(?:시간|분)|식사\s*(?:전|후)|직전|직후|취침|기상")  # 저녁 alone is a meal
+_NEGATED = re.compile(r"하지\s*마|지\s*않|않으셔도|않아도|필요\s*없|안\s*하셔도")
 
 
 @dataclass(frozen=True)
@@ -43,15 +50,15 @@ def exam_moment(source: Source) -> datetime | None:
 
 
 def split_parts(sentence: str) -> list[str]:
-    """Split one sentence at `고, ` / `되 ` / `, ` when the next part starts with a time phrase that opens a window."""
+    """Split one sentence at `. ` and at `고`/`되`/`,` before a space when the next part opens a window."""
     parts, last = [], 0
-    for m in _BREAKS.finditer(sentence):
-        if _STARTS_TIME.match(sentence[m.end():]):
-            cut = m.start() + (1 if m.group(0)[0] in "고되" else 0)   # keep the verb ending, drop the comma
-            parts.append(sentence[last:cut])
+    for m in _BREAK.finditer(sentence):
+        period = m.group(0).startswith(".")
+        if period or _OPENS.match(sentence[m.end():]):
+            parts.append(sentence[last:m.start() + (1 if period else 0)])
             last = m.end()
     parts.append(sentence[last:])
-    return [p.rstrip(" ,") for p in parts if p.strip(" ,")]
+    return [p.strip(" ,") for p in parts if p.strip(" ,")]
 
 
 def _only_at(part: str) -> int:
@@ -65,26 +72,71 @@ def _only_at(part: str) -> int:
     return -1
 
 
-def _window(part: str, exam: datetime) -> tuple[datetime, datetime] | None:
-    d0 = exam.replace(hour=0, minute=0, second=0, microsecond=0)
-    day_ref = d0 - timedelta(days=1) if "전날" in part else d0 if "당일" in part else None
-    end, start = exam, None
-    if _MIDNIGHT.search(part):
-        start = d0
-    elif m := _DAYS_BEFORE.search(part):
-        start = d0 - timedelta(days=int(m["n"]))
-    elif (m := _HOUR_FROM.search(part)) and (day_ref is not None or m["day"]):
-        base = d0 - timedelta(days=1) if (m["day"] or ("전날" if "전날" in part else "당일")) == "전날" else d0
-        hour = int(m["h"]) + (12 if m["pm"] and int(m["h"]) < 12 else 0)
-        start = base.replace(hour=hour % 24)
-    elif "전날" in part:
-        start, end = d0 - timedelta(days=1), d0
-    elif "당일" in part:
-        start = d0
-    if start is None:
+def _clock(tod: str | None, h: int, m: int) -> int | None:
+    """Minutes after 00:00 of the base day (1440 = the midnight that ends it), or None when the hour is ambiguous."""
+    if m > 59:
         return None
-    if (m := _HOUR_UNTIL.search(part)) and day_ref is not None:
-        end = day_ref.replace(hour=int(m["h"]) % 24)
+    if tod in ("저녁", "밤", "오후"):
+        if h == 12 and m == 0 and tod == "밤":
+            return 1440
+        if h == 12 and tod == "오후":
+            return 12 * 60 + m
+        if 1 <= h <= 11 and not (tod == "밤" and h < 6):   # 밤 1~5시 is after midnight: ambiguous
+            return (h + 12) * 60 + m
+        return None
+    if tod in ("아침", "오전", "새벽"):
+        return h * 60 + m if 0 <= h <= 11 else None
+    if h == 24:
+        return 1440 if m == 0 else None
+    return h * 60 + m if 0 <= h <= 23 else None
+
+
+def _window(part: str, exam: datetime, inherited_day: str | None) -> tuple[datetime, datetime] | None:
+    if _NEGATED.search(part):
+        return None
+    d0 = exam.replace(hour=0, minute=0, second=0, microsecond=0)
+    base = {"전날": d0 - timedelta(days=1), "당일": d0}
+    words = set(_DAYWORD.findall(part))
+    if len(words) > 1:
+        return None
+    default_day = next(iter(words)) if words else inherited_day
+    starts: list[datetime] = []
+    ends: list[datetime] = []
+    attached = False
+    for m in _POINT.finditer(part):
+        day = m["day"] or default_day
+        attached = attached or bool(m["day"])
+        if day is None:
+            return None
+        minutes = 1440 if m["mid"] else _clock(m["tod"], int(m["h"]), int(m["m"] or 0))
+        if minutes is None or (minutes == 1440 and day == "당일"):
+            return None
+        at = base[day] + timedelta(minutes=minutes)
+        (starts if m["conn"] in ("부터", "이후") else ends).append(at)
+    rest = _POINT.sub(" ", part)
+    days_before = list(_DAYS_BEFORE.finditer(rest))
+    rest = _DAYS_BEFORE.sub(" ", rest)
+    if _STRAY.search(rest):
+        return None
+    day_only = bool(words) and not attached and not starts and not days_before
+    if len(starts) + len(days_before) + day_only > 1 or len(ends) > 1:
+        return None
+    end = exam
+    if days_before:
+        start = d0 - timedelta(days=int(days_before[0]["n"]))
+    elif starts:
+        start = starts[0]
+    elif day_only:
+        start = base[next(iter(words))]
+        if "전날" in words:
+            end = d0
+    elif ends and default_day:
+        start = base[default_day]
+    else:
+        return None
+    if ends:
+        end = ends[0]
+    end = min(end, exam)
     return (start, end) if start < end else None
 
 
@@ -97,7 +149,7 @@ def _foods(part: str, vocab, upto: int | None = None) -> tuple[str, ...]:
     return tuple(out)
 
 
-def _clause(source_id: str, part: str, exam: datetime) -> Clause | None:
+def _clause(source_id: str, part: str, exam: datetime, inherited_day: str | None) -> Clause | None:
     only_i = _only_at(part)
     fast = any(w in part for w in FAST)
     if only_i >= 0 or fast:
@@ -111,7 +163,7 @@ def _clause(source_id: str, part: str, exam: datetime) -> Clause | None:
         return None
     if not foods and not fast:
         return None
-    window = _window(part, exam)
+    window = _window(part, exam, inherited_day)
     return Clause(source_id, part, direction, foods, *window) if window else None
 
 
@@ -129,14 +181,17 @@ def clauses(source: Source) -> list[Clause]:
         sentence = fact.value
         if sentence not in source.text:
             continue
+        days = set(_DAYWORD.findall(sentence))
+        inherited = next(iter(days)) if len(days) == 1 else None   # a part without its own day word reads the sentence's one day
         for part in split_parts(sentence):
-            c = _clause(source.source_id, part, exam)
+            c = _clause(source.source_id, part, exam, inherited)
             if c and c.quote in source.text:
                 out.append(c)
     return out
 
 
 def active(tree: Tree, at: datetime) -> list[Clause]:
-    """Clauses whose window holds `at`, over the latest version of every source with instruction facts and an exam moment."""
+    """Clauses whose window holds `at` (start inclusive, end exclusive), over the latest version of every source with
+    instruction facts and an exam moment."""
     return [c for s in tree.sources() if any(f.key == "doc.instruction" for f in s.facts)
             for c in clauses(s) if c.start <= at < c.end]

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -84,3 +84,68 @@ def test_two_documents_only_latest_versions(tree_with_revised_instructions):
     later = [c for c in active(tree, datetime(2026, 11, 19, 21, 0, tzinfo=KST)) if c.direction == "only"]
     assert [c.start.isoformat()[:16] for c in later] == ["2026-11-19T20:00"]
     assert active(tree, datetime(2026, 11, 20, 14, 0, tzinfo=KST)) == []          # the exam moment ends every window
+
+
+# ---- synthetic one-sentence documents (exam 2026-11-20 14:00) ------------------------------------------------------
+
+def _doc(*sentences: str, exam: str = "2026-11-20 14:00"):
+    from korea.agent.model import Fact, Quote, Source
+    text, facts = f"검사 예정일: {exam}", []
+    for n, body in enumerate(sentences, 1):
+        text += f"\n{n}. "
+        start = len(text)
+        text += body
+        facts.append(Fact("doc.instruction", "instruction", body, Quote(start, len(text), body)))
+    return Source("file:synthetic-prep#1", "hospital", "합성 안내문", "합성병원", text, "2026-11-10", ("synthetic-prep",),
+                  facts=tuple(facts))
+
+
+def _spans(*sentences: str):
+    return [(c.direction, c.foods, c.start.strftime("%m-%dT%H:%M"), c.end.strftime("%m-%dT%H:%M"))
+            for c in clauses(_doc(*sentences))]
+
+
+def test_time_of_day_words_set_the_hour():
+    assert _spans("검사 전날 저녁 6시부터 물이나 맑은 음료만 드실 수 있습니다.") == [("only", ("물", "맑은", "음료"), "11-19T18:00", "11-20T14:00")]
+    assert _spans("저녁 6시 이후 금식하십시오. 검사 전날")[0][2] == "11-19T18:00"   # the one day word of the sentence
+    assert _spans("검사 전날 오전 7시부터 금식하십시오.")[0][2] == "11-19T07:00"
+    assert _spans("검사 전날 밤 12시부터 금식하십시오.")[0][2] == "11-20T00:00"
+    assert _spans("검사 전날 24시부터 금식하십시오.")[0][2] == "11-20T00:00"
+    assert _spans("검사 전날 오후 9시부터 금식하십시오.")[0][2] == "11-19T21:00"
+
+
+def test_hh_mm_is_read_as_a_time():
+    assert _spans("검사 전날 18:00부터 물이나 맑은 음료만 드실 수 있습니다.") == [("only", ("물", "맑은", "음료"), "11-19T18:00", "11-20T14:00")]
+    assert _spans("검사 전날 18:30부터 금식하십시오.")[0][2] == "11-19T18:30"
+
+
+def test_until_forms_and_unrecognised_times_yield_nothing():
+    [(d, foods, start, end)] = _spans("검사 전날 18시 이전에 흰죽을 드시되 가볍게 드십시오.")
+    assert (d, foods, end) == ("suggest", ("흰죽",), "11-19T18:00")
+    assert _spans("저녁 식사 후 금식하십시오.") == []
+    assert _spans("검사 4시간 전부터 금식하십시오.") == []
+    assert _spans("검사 전날 오후부터 금식하십시오.") == []          # 오후 without an hour
+    assert _spans("검사 전날 밤 3시부터 금식하십시오.") == []        # ambiguous hour
+
+
+def test_two_windows_in_one_numbered_line_each_keep_their_own():
+    expect = [("restrict", ("김",), "11-17T00:00", "11-20T14:00"), ("only", ("물",), "11-19T18:00", "11-20T14:00")]
+    assert _spans("검사 3일 전부터 김은 피해 주시고 전날 18시부터 물만 드십시오.")[0] == expect[0]
+    assert _spans("검사 3일 전부터 김은 피해 주시고 전날 18시부터 물만 드실 수 있습니다.") == expect
+    assert _spans("검사 3일 전부터 김은 피해 주십시오. 검사 전날 18시부터 물만 드실 수 있습니다.") == expect
+    assert _spans("검사 3일 전부터 김은 피해 주십시오, 전날 18시부터 물만 드실 수 있습니다.") == expect
+    # still two distinct windows in one part: no clause
+    assert _spans("검사 3일 전부터 전날 18시부터 김은 피해 주십시오.") == []
+
+
+def test_negated_sentences_yield_nothing():
+    assert _spans("검사 전날 자정부터 금식하지 마십시오.") == []
+    assert _spans("검사 3일 전부터 김은 피하지 않으셔도 됩니다.") == []
+
+
+def test_active_includes_start_and_excludes_end():
+    tree = open_tree(":memory:")
+    tree.upsert(_doc("검사 전날 18시부터 물이나 맑은 음료만 드실 수 있습니다."), "2026-11-10T09:00:00+09:00")
+    start, end = datetime(2026, 11, 19, 18, 0, tzinfo=KST), datetime(2026, 11, 20, 14, 0, tzinfo=KST)
+    assert len(active(tree, start)) == 1 and len(active(tree, end)) == 0
+    assert active(tree, start - timedelta(seconds=1)) == [] and len(active(tree, end - timedelta(seconds=1))) == 1
