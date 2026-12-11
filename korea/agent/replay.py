@@ -175,7 +175,7 @@ def run_replay(persona: Path, db: Path, out: Path, runner: str = "template", mod
     finally:
         tree.close()
     counts = dict(collections.Counter(r["decision"] for r in rows if r["type"] != "approval"))
-    approval_resolutions = {k: resolutions.get(k, 0) for k in ("approved", "edited", "rejected", "send_unknown")}
+    approval_resolutions = {k: resolutions.get(k, 0) for k in ("approved", "edited", "rejected", "send_unknown", "superseded")}
     _json(out / "decisions.json", decisions)
     _json(out / "tree.json", graph)
     summary = {"runner": pipe.runner_label if runner == "deep" else "template", "model": model if runner == "deep" else "",

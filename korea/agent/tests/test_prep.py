@@ -159,12 +159,12 @@ def test_trace_keeps_no_note_text(tmp_path):
     assert "진료 준비 노트" not in text and "땅콩" not in text
 
 
-def test_fingerprint_is_the_appointment_and_its_quote_only(tmp_path):
+def test_fingerprint_is_the_visit_not_the_file(tmp_path):
     pipe = persona_pipeline(tmp_path)
     run_events(pipe, ["e00", "e02", "e03"])
     (a,) = upcoming_appointments(pipe.tree, "2026-11-17", 3)
     import hashlib
-    assert prep_fingerprint(a) == hashlib.sha256(f"visit_prep|{CAL}|{a.quote}".encode()).hexdigest()
+    assert prep_fingerprint(a) == hashlib.sha256("visit_prep|2026-11-20|14:00|합성달빛소화기내과".encode()).hexdigest()
     assert (a.day, a.time, a.title, a.issuer) == ("2026-11-20", "14:00", "대장내시경 예약", "합성달빛소화기내과")
     assert not pipe.tree.was_notified(prep_fingerprint(a))
 
@@ -443,3 +443,68 @@ def test_an_approved_proposal_for_a_booked_moment_gets_no_second_prep_note(tmp_p
     assert a.source_id == CAL  # the calendar booking is preferred over the agent's proposal
     got = notes(run_more(pipe, [clock("c2", "2026-11-17T09:00:00+09:00")]))
     assert [d.event_id for d in got] == [f"c2:prep:{CAL}"]
+
+
+def _booking(pipe, sid, day, time, title, issuer):
+    """A calendar source printing its moment, stored directly (an identity of its own)."""
+    from korea.agent.model import Fact, Quote
+    base = pipe.tree.source(CAL)
+    text = f"일시: {day} {time}".strip()
+    fact = Fact("calendar.appointment", "appointment", title, Quote(0, len(text), text), day=day)
+    src = dataclasses.replace(base, source_id=sid, title=title, issuer=issuer, text=text, recorded_day=day, status="confirmed",
+                              identity=("file", "calendar", issuer, sid), facts=(fact,))
+    pipe.tree.upsert(src, "2026-11-16T09:00:00+09:00")
+    return src
+
+
+def test_a_booking_re_exported_under_its_old_id_after_a_move_stays_listed(tmp_path):
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, ["e00", "e02", "e03"])
+    a = pipe.tree.source(CAL)
+    pipe.tree.upsert(dataclasses.replace(a, source_id="file:other.ics#1", text=a.text + " A"), "2026-11-17T08:00:00+09:00")
+    assert [s.source_id for s in pipe.tree.sources("calendar")] == ["file:other.ics#1"]
+    pipe.tree.upsert(dataclasses.replace(a, text=a.text + " B"), "2026-11-17T09:00:00+09:00")
+    assert [s.source_id for s in pipe.tree.sources("calendar")] == [CAL]
+    assert pipe.tree.is_current(CAL) and not pipe.tree.is_current("file:other.ics#1") and not pipe.tree.is_current("nope")
+
+
+def test_two_untimed_visits_on_one_day_both_get_notes(tmp_path):
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, ["e00", "e03"])
+    _booking(pipe, "file:a.ics#1", "2026-11-19", "", "진료 가", "합성의원")
+    _booking(pipe, "file:b.ics#1", "2026-11-19", "", "진료 나", "합성의원")
+    assert sorted(a.source_id for a in upcoming_appointments(pipe.tree, "2026-11-17", 3)) == [
+        "file:a.ics#1", "file:b.ics#1", CAL]
+    got = notes(run_more(pipe, [clock("c1", "2026-11-17T09:00:00+09:00")]))
+    assert sorted(d.event_id for d in got) == ["c1:prep:file:a.ics#1", "c1:prep:file:b.ics#1", f"c1:prep:{CAL}"]
+
+
+def test_two_calendar_bookings_at_the_same_time_from_different_issuers_are_both_listed(tmp_path):
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, ["e00", "e03"])
+    _booking(pipe, "file:a.ics#1", "2026-11-19", "15:00", "진료 가", "합성의원 가")
+    _booking(pipe, "file:b.ics#1", "2026-11-19", "15:00", "진료 나", "합성의원 나")
+    _booking(pipe, "file:c.ics#1", "2026-11-19", "15:00", "진료 다", "합성의원 나")
+    listed = {a.source_id for a in upcoming_appointments(pipe.tree, "2026-11-17", 3)}
+    assert listed == {"file:a.ics#1", "file:b.ics#1", "file:c.ics#1", CAL}  # a calendar booking never merges with another
+
+
+def test_a_calendar_twin_arriving_after_a_proposal_note_issues_no_second_note(tmp_path):
+    from korea.agent.model import Decision, Proposal
+    from korea.agent.proposals import proposal_source
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, ["e00", "e03"])
+    from korea.agent.tests.helpers import PERSONA, load_one
+    cal = load_one(PERSONA / "calendar.ics")
+    origin = dataclasses.replace(cal, source_id="file:origin.txt#1", branch="note", identity=("file", "note", "x", "o"),
+                                 facts=(), text="후속 외래 안내")
+    pipe.tree.upsert(origin, "2026-11-16T09:00:00+09:00")
+    cite = Citation("file:origin.txt#1", "다음 외래 2026.11.19(목) 10:00")
+    d = Decision("p1", "ask", "appointment_found", proposal=Proposal("2026-11-19", "10:00", "외래", cite))
+    pipe.tree.upsert(proposal_source(d, origin, "2026-11-16"), "2026-11-16T09:30:00+09:00")
+    first = notes(run_more(pipe, [clock("c1", "2026-11-17T09:00:00+09:00")]))
+    assert sorted(n.event_id for n in first) == ["c1:prep:agent-proposal:p1", f"c1:prep:{CAL}"]
+    _booking(pipe, "file:twin.ics#1", "2026-11-19", "10:00", "외래", cal.issuer)  # the calendar twin arrives later
+    assert "file:twin.ics#1" in {a.source_id for a in upcoming_appointments(pipe.tree, "2026-11-17", 3)}
+    assert "agent-proposal:p1" not in {a.source_id for a in upcoming_appointments(pipe.tree, "2026-11-17", 3)}
+    assert notes(run_more(pipe, [clock("c3", "2026-11-17T11:00:00+09:00")])) == []

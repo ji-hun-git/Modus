@@ -29,7 +29,7 @@ def test_template_replay_writes_all_outputs(tmp_path):
         assert (out / name).exists(), name
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
     assert run["counts"] == {"act": 14, "silent": 15, "hold": 1}   # eight of the acts are the chat answers e18..e26, e30, e31
-    assert run["approval_resolutions"] == {"approved": 2, "edited": 0, "rejected": 1, "send_unknown": 0}
+    assert run["approval_resolutions"] == {"approved": 2, "edited": 0, "rejected": 1, "send_unknown": 0, "superseded": 0}
     assert run["model"] == ""
     assert run["runner"] == "template" and run["events"] == "events.jsonl" and run["langsmith"] is False
     assert run["started"] and run["finished"] and "deepagents" in run
@@ -168,7 +168,7 @@ def test_deep_replay_survives_a_model_server_that_went_away(tmp_path, monkeypatc
 
 def test_approval_resolutions_count_ambiguous_sends(tmp_path):
     run = run_replay(PERSONA, tmp_path / "a.sqlite3", tmp_path / "o")
-    assert run["approval_resolutions"] == {"approved": 2, "edited": 0, "rejected": 1, "send_unknown": 0}
+    assert run["approval_resolutions"] == {"approved": 2, "edited": 0, "rejected": 1, "send_unknown": 0, "superseded": 0}
 
 
 @pytest.mark.parametrize("env, on, project", [

@@ -3,12 +3,13 @@
 Code finds the appointments (a calendar fact of a source that is not cancelled, from today up to `prep_days` ahead),
 builds the schedule item and one `check` item per recorded prescription (status active/on-hold, with its issue day)
 and per allergy that still counts, and renders the card and the Kakao memo. The note says "기록된 처방", never "현재
-복용약": a prescription record is not what the person takes now. One note per appointment: its fingerprint is
-`visit_prep` + the appointment's source id + its quote, and the quote is the line that prints the moment, so a booking
-that moves gets a new note and a cancelled one gets none. Nothing here interprets a record or advises.
+복용약": a prescription record is not what the person takes now. One note per visit: its fingerprint is
+`visit_prep` + the day, the time and who the visit is with (not the file), so a booking that moves gets a new note, a
+calendar twin of a proposal already noted gets none, and a cancelled one gets none. Nothing here interprets a record or advises.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -40,6 +41,7 @@ class Appointment:
     time: str
     title: str
     issuer: str
+    where: str = ""  # who the visit is with, spacing removed: the issuer, or for a proposal the issuer of its document
 
 
 def _squash(text: str) -> str:
@@ -54,7 +56,16 @@ def _title(value: str, issuer: str) -> str:
     return value.strip()
 
 
-def _appointment(source: Source, fact: Fact) -> Appointment | None:
+def _visit_with(source: Source, tree: Tree) -> str:
+    """The issuer a visit is with, spacing removed. A proposal's own issuer is the person's confirmation, so it is the
+    issuer of the document it was found in (when that is still stored)."""
+    if source.raw_format == "agent-proposal":
+        origin = tree.source(source.identity[1]) if len(source.identity) > 1 else None
+        return _squash(origin.issuer) if origin is not None else ""
+    return _squash(source.issuer)
+
+
+def _appointment(source: Source, fact: Fact, tree: Tree) -> Appointment | None:
     day = fact.day or source.recorded_day
     try:
         date.fromisoformat(day)
@@ -66,7 +77,7 @@ def _appointment(source: Source, fact: Fact) -> Appointment | None:
     if not time and source.raw_format == "agent-proposal" and len(source.identity) > 3:
         time = source.identity[3]  # a confirmed proposal keeps its moment in its identity
     return Appointment(source.source_id, moment.group(0) if moment else fact.quote.text, day, time,
-                       _title(fact.value, source.issuer), source.issuer)
+                       _title(fact.value, source.issuer), source.issuer, _visit_with(source, tree))
 
 
 def upcoming_appointments(tree: Tree, today: str, prep_days: int) -> list[Appointment]:
@@ -79,25 +90,41 @@ def upcoming_appointments(tree: Tree, today: str, prep_days: int) -> list[Appoin
         if s.status == "cancelled":
             continue
         for f in s.facts:
-            if f.key == "calendar.appointment" and (a := _appointment(s, f)) is not None and today <= a.day <= last:
-                at = next((i for i, o in enumerate(out) if (o.day, o.time) == (a.day, a.time)), None)
-                if at is None:
+            if f.key == "calendar.appointment" and (a := _appointment(s, f, tree)) is not None and today <= a.day <= last:
+                twin = next((i for i, o in enumerate(out) if _twins(o, a)), None)
+                if twin is None:
                     out.append(a)
-                elif out[at].source_id.startswith(PROPOSAL_PREFIX) and not a.source_id.startswith(PROPOSAL_PREFIX):
-                    out[at] = a
+                elif out[twin].source_id.startswith(PROPOSAL_PREFIX):
+                    out[twin] = a  # the calendar booking stands in for the proposal
                 break
     return out
+
+
+def _twins(x: Appointment, y: Appointment) -> bool:
+    """One agent-proposal booking and one calendar booking of the same visit: the same day, the same (printed) time and,
+    when both carry one, the same issuer. Two calendar bookings, two proposals or untimed entries are never merged."""
+    proposals = (x.source_id.startswith(PROPOSAL_PREFIX), y.source_id.startswith(PROPOSAL_PREFIX))
+    return (proposals.count(True) == 1 and x.day == y.day and bool(x.time) and x.time == y.time
+            and (not x.where or not y.where or x.where == y.where))
 
 
 def appointment_day(tree: Tree, d: Decision) -> str:
     """The day of the booking a visit-prep decision is about (its first citation), or "" when it is not found."""
     source = tree.source(d.citations[0].source_id) if d.citations else None
     return next((a.day for f in source.facts if f.key == "calendar.appointment"
-                 and (a := _appointment(source, f)) is not None), "") if source is not None else ""
+                 and (a := _appointment(source, f, tree)) is not None), "") if source is not None else ""
+
+
+def source_fingerprint(a: Appointment) -> str:
+    """The fingerprint older rows were marked with: the appointment's source id and its quote."""
+    return fingerprint(Decision(a.source_id, "act", "visit_prep", citations=[Citation(a.source_id, a.quote)]))
 
 
 def prep_fingerprint(a: Appointment) -> str:
-    return fingerprint(Decision(a.source_id, "act", "visit_prep", citations=[Citation(a.source_id, a.quote)]))
+    """One note per visit: its day, time and who it is with, not the file it came from, so a calendar twin of a visit
+    already noted issues no second note and a moved visit is a new one. An untimed visit also names its source."""
+    key = f"visit_prep|{a.day}|{a.time}|{a.where}" + ("" if a.time else f"|{a.source_id}|{a.quote}")
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
 def _fact_cite(source: Source, *keys: str) -> Citation | None:

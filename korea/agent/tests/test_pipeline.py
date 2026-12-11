@@ -928,3 +928,29 @@ def test_a_deadline_due_today_is_never_demoted_by_the_cap(tmp_path, profile):
                                   Decision("x1", "act", "new_result", verified=True, tier="interrupt", approval="pending"))
         [d] = [d for d in pipe.process(Event("nb9", f"{day}T09:00:00+09:00", "clock", {})) if d.reason_code == "deadline_near"]
         assert d.tier == tier, day
+
+
+def test_approving_after_an_amended_copy_arrives_under_a_new_name_sends_nothing(tmp_path):
+    from korea.agent.tests.helpers import approval, outbox_lines, persona_pipeline, run_events, run_more
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, ["e00", "e03", "e06"])
+    pending = latest_by_subject(pipe.tree)["e06"]["decision"]
+    assert pending["approval"] == "pending"
+    cited = pipe.tree.source(pending["citations"][0]["source_id"])
+    renamed = dataclasses.replace(cited, source_id="file:renamed_copy#1", text=cited.text + " 정정본")
+    pipe.tree.upsert(renamed, "2026-11-30T09:00:00+09:00")  # same identity under a new id: the old id is no longer current
+    assert not pipe.tree.is_current(cited.source_id)
+    out = run_more(pipe, [approval("a1", "e06", "approve")])
+    assert [d.approval for d in out if d.event_id == "e06"] == ["superseded"] and outbox_lines(tmp_path) == []
+
+
+def test_an_exempt_same_day_note_still_counts_toward_the_cap(tmp_path):
+    from korea.agent.tests.helpers import _TIMELINE, clock, persona_pipeline, run_events, run_more
+    from korea.agent.tests.test_prep import notes
+    pipe = persona_pipeline(tmp_path, max_interrupts_per_day=1)
+    run_events(pipe, ["e00", "e02", "e03"])
+    (note,) = notes(run_more(pipe, [clock("c1", "2026-11-20T08:00:00+09:00")]))
+    assert (note.tier, note.approval) == ("interrupt", "pending")  # exempt: due today
+    x11 = dataclasses.replace(_TIMELINE["e11"], event_id="x11", at="2026-11-20T10:00:00+09:00")
+    [d] = run_more(pipe, [x11])
+    assert (d.reason_code, d.tier, d.approval) == ("new_result", "digest", "")  # the note was counted

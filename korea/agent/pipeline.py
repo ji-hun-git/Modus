@@ -154,7 +154,8 @@ def decision_from_dict(d: dict) -> Decision:
                     query=_query(d["query"]) if d.get("query") else None,
                     chat=_chat_turn(d["chat"]) if d.get("chat") else None,
                     source_ids=[str(s) for s in d.get("source_ids") or ()],
-                    content_hashes=[str(s) for s in d.get("content_hashes") or ()])
+                    content_hashes=[str(s) for s in d.get("content_hashes") or ()],
+                    visit_key=str(d.get("visit_key") or ""))
 
 
 def _open_decision(rows: list[Decision]) -> Decision | None:
@@ -538,7 +539,7 @@ class Pipeline:
         of the same clock. In quiet hours the booking waits: nothing is fingerprinted, so the next clock retries."""
         out = []
         for a in prep.upcoming_appointments(self.tree, today, self.profile.prep_days):
-            if self.tree.was_notified(prep.prep_fingerprint(a)):
+            if self.tree.was_notified(prep.prep_fingerprint(a)) or self.tree.was_notified(prep.source_fingerprint(a)):
                 continue
             subject = dataclasses.replace(event, event_id=f"{event.event_id}:prep:{a.source_id}")
             if in_quiet_hours(event.at, self.profile.quiet_hours, self.profile.timezone):
@@ -565,7 +566,9 @@ class Pipeline:
             decision = self._settle(post_gate(checked, self.tree), event.at)
             if decision.verified and decision.decision == "act":
                 info["notify"] = subject.event_id  # marked after the note is committed
-            out.append(self._commit(event, subject, dataclasses.replace(decision, trace_id=subject.event_id),
+                info["notify_also"] = [prep.prep_fingerprint(a)]  # the visit itself, whichever file it comes from
+            out.append(self._commit(event, subject, dataclasses.replace(decision, trace_id=subject.event_id,
+                                                                          visit_key=prep.prep_fingerprint(a)),
                                     at=event.at, staged=[], info=info))
         return out
 
@@ -649,15 +652,18 @@ class Pipeline:
         that failed (never text). A visit-prep note needs its appointment still upcoming; every citation (and a
         proposal's) that names a plain source id must still find its quote in that source's current text."""
         if base.reason_code == "visit_prep":
-            live = {prep.prep_fingerprint(a) for a in prep.upcoming_appointments(
-                self.tree, self.today_fn(event.at), self.profile.prep_days)}
-            if fingerprint(base) not in live:
+            booked = prep.upcoming_appointments(self.tree, self.today_fn(event.at), self.profile.prep_days)
+            if base.visit_key:
+                alive = base.visit_key in {prep.prep_fingerprint(a) for a in booked}
+            else:  # a row written before notes named their visit: the source and quote it cited
+                alive = fingerprint(base) in {prep.source_fingerprint(a) for a in booked}
+            if not alive:
                 return "appointment_moved"
         for c in [*base.citations, *([base.proposal.citation] if base.proposal else [])]:
             if VERSIONED.match(c.source_id):
                 continue  # a retired version is quoted as it was: it cannot change
             current = self.tree.source(c.source_id)
-            if current is None or c.quote not in current.text:
+            if current is None or c.quote not in current.text or not self.tree.is_current(c.source_id):
                 return "citation_changed"
         return ""
 

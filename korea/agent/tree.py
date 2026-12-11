@@ -58,6 +58,13 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_idx USING fts5(
 """
 
 
+# s is a source row; true when a latest version of another source id with the same identity arrived after it
+# (ordered by available_at, then rowid)
+_SUPERSEDED = ("EXISTS (SELECT 1 FROM source t WHERE t.identity=s.identity AND t.source_id<>s.source_id"
+               " AND t.version=(SELECT MAX(version) FROM source WHERE source_id=t.source_id)"
+               " AND (t.available_at>s.available_at OR (t.available_at=s.available_at AND t.rowid>s.rowid)))")
+
+
 def _fact_node(source_id: str, key: str, n: int, version: int | None = None) -> str:
     at = f"@v{version}" if version is not None else ""
     return f"fact:{source_id}{at}#{key}#{n}"
@@ -191,13 +198,19 @@ class SqliteTree:
                       status=row["status"], facts=facts, raw_format=row["raw_format"], synthetic=bool(row["synthetic"]))
 
     def _latest_rows(self, branch: str | None = None) -> list[sqlite3.Row]:
-        # a calendar source that a source with the same identity under another id superseded (a moved booking that
-        # arrived as a new file) is no longer current; its own id still reads as a source, so old citations resolve
+        # a calendar source that a source with the same identity arrived after is no longer current (a moved booking that
+        # arrived as a new file); its own id still reads as a source, so old citations resolve
         sql = ("SELECT s.* FROM source s WHERE s.version=(SELECT MAX(version) FROM source WHERE source_id=s.source_id)"
-               " AND NOT (s.branch='calendar' AND EXISTS (SELECT 1 FROM edge e WHERE e.rel='SUPERSEDES'"
-               " AND e.dst='source:' || s.source_id))"
+               f" AND NOT (s.branch='calendar' AND {_SUPERSEDED})"
                + (" AND s.branch=?" if branch else "") + " ORDER BY s.rowid")
         return self._db.execute(sql, (branch,) if branch else ()).fetchall()
+
+    def is_current(self, source_id: str) -> bool:
+        """The plain id names the latest version of a source and no source with the same identity (under another id)
+        arrived after it: among the current sources of one identity only the latest-arrived is current."""
+        return self._db.execute(
+            "SELECT 1 FROM source s WHERE s.source_id=? AND s.version=(SELECT MAX(version) FROM source WHERE source_id=s.source_id)"
+            f" AND NOT {_SUPERSEDED}", (source_id,)).fetchone() is not None
 
     def source(self, source_id: str) -> Source | None:
         """The latest version of a source by its plain id, or with "<id>@v<n>" a retired version (n below the latest),

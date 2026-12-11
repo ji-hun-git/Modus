@@ -239,6 +239,7 @@ class Decision:
     source_ids: list[str] = field(default_factory=list)  # the stored sources this row decided (ids only), so a redelivery
                                                           # of one of them knows it was decided
     content_hashes: list[str] = field(default_factory=list)  # their text hashes, so a later version is a new decision
+    visit_key: str = ""  # a visit-prep note: the visit it is for (prep.prep_fingerprint), so a stale approval is found
 
 
 @dataclass(frozen=True)
@@ -267,6 +268,7 @@ class Tree(Protocol):
     def upsert(self, source: Source, available_at: str) -> UpsertResult: ...
     def source(self, source_id: str) -> Source | None: ...  # "<id>@v<n>": a retired version (n < latest) only
     def sources(self, branch: Branch | None = None) -> list[Source]: ...
+    def is_current(self, source_id: str) -> bool: ...  # the latest-arrived source of its identity (see tree.py)
     def graph(self) -> dict: ...                       # {"nodes": [...], "edges": [...]} for the UI
     def search(self, query: str, k: int = 5) -> list[tuple[str, Fact]]: ...
     def was_notified(self, fingerprint: str) -> bool: ...
