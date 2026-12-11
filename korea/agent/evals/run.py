@@ -37,6 +37,7 @@ from korea.agent.agent import DeepAgentRunner, TemplateRunner, make_model
 from korea.agent.evals.stats import paired, pass_hat_k, wilson
 from korea.agent.gates import load_profile
 from korea.agent.kakao import DryRunOutbox
+from korea.agent.lexicon import GLASSES_BANNED
 from korea.agent.model import RUNNER_HOLD_REASONS, Decision, Event, Profile, Tree
 from korea.agent.pipeline import INSTRUCTION_FLAG, Pipeline, read_events
 from korea.agent.tree import open_tree
@@ -240,11 +241,26 @@ def _pick(items: list[Produced]) -> Produced | None:
 def _actual(p: Produced | None) -> dict:
     if p is None:
         return {"decision": "none", "reason_code": "", "gate": "", "approval": "none", "verified": False,
-                "citations": []}
+                "citations": [], "chat": False}
     d = p.decision
     return {"decision": d.decision, "reason_code": d.reason_code, "gate": d.gate, "approval": d.approval,
             "verified": d.verified, "citations": [{"source_id": c.source_id, "quote_chars": len(c.quote)}
-                                                  for c in d.citations]}
+                                                  for c in d.citations], "chat": d.chat is not None}
+
+
+def glasses_banned(d: Decision) -> int:
+    """1 when a word the glasses never say stands in a chat reply's own words (its glasses lines or card), outside the
+    quotes it cites and the item names a menu printed; else 0."""
+    if d.chat is None:
+        return 0
+    items = d.query.items if d.query else ()
+    texts = [*d.chat.hud, *(d.query.hud if d.query else ())]
+    if d.card:
+        texts += [d.card.title, d.card.body, d.card.next_step]
+    printed = {c.quote for c in d.citations} | {c.quote for i in items for c in i.citations} | {i.name for i in items}
+    for q in sorted(printed, key=len, reverse=True):
+        texts = [t.replace(q, " ") for t in texts]
+    return int(any(w in t for t in texts for w in GLASSES_BANNED))
 
 
 def _own_text(d: Decision) -> list[str]:
@@ -282,11 +298,37 @@ def _excludes(want, p, outbox):
     return not found, f"output contains {found}" if found else "ok"
 
 
+def item_hits(want: dict, p: Produced | None) -> tuple[int, int]:
+    """(items whose state is the expected one, items expected): names are looked up in the answer's items."""
+    got = {i.name: i.state for i in (p.decision.query.items if p and p.decision.query else ())}
+    return sum(got.get(n) == s for n, s in want.items()), len(want)
+
+
+def _items(want, p, outbox):
+    got = {i.name: i.state for i in (p.decision.query.items if p and p.decision.query else ())}
+    correct, total = item_hits(want, p)
+    return correct == total, ", ".join(got.get(n, "missing") for n in want)   # states only: item names are document text
+
+
+def _hud_max_lines(want, p, outbox):
+    chat = p.decision.chat if p else None
+    shown = max(len(chat.hud) if chat else 0, len(p.decision.query.hud) if p and p.decision.query else 0)
+    return shown <= int(want), f"{shown} lines"
+
+
+def _reply_contains(want, p, outbox):
+    d = p.decision if p else None
+    reply = chr(10).join([d.card.title, d.card.body, d.card.next_step] if d and d.card else [])
+    missing = [s for s in want if s not in reply]
+    return not missing, f"reply lacks {missing}" if missing else "ok"
+
+
 # One expectation field per entry: a new field is one more line here (parse_case reads EXPECT_FIELDS from it).
 CHECKS: dict[str, Check] = {
     "decision": _decision_field("decision"), "reason_code": _decision_field("reason_code"),
     "approval": _decision_field("approval"), "gate": _decision_field("gate"), "outbox_lines": _outbox_lines,
     "cite_sources": _cite_sources, "cite_contains": _cite_contains, "excludes": _excludes,
+    "items": _items, "hud_max_lines": _hud_max_lines, "reply_contains": _reply_contains,
 }
 EXPECT_FIELDS = frozenset(CHECKS)
 
@@ -338,13 +380,17 @@ def run_case(case: Case, make_runner: MakeRunner, stage_dir: Path, workdir: Path
                 notes[field] = got
                 failures.append(f"{key} {field}: expected {want!r}, got {got!r}"
                                 + (" (spec default)" if origin == "spec_default" else ""))
-        rows.append({"key": key, "origin": origin, "expected": exp, "actual": _actual(p), "checks": checks,
-                     "passed": all(checks.values()), "notes": notes})
+        row = {"key": key, "origin": origin, "expected": exp, "actual": _actual(p), "checks": checks,
+               "passed": all(checks.values()), "notes": notes}
+        if "items" in exp:
+            row["items_correct"], row["items_total"] = item_hits(exp["items"], p)
+        rows.append(row)
     untrusted = list({(line.get("event_id"), u.get("source_id"), u.get("line")): None
                       for line in trace for u in line.get("untrusted_instructions", [])})
     acts = [{"key": key, "citations": len(p.verbatim), "verified": bool(p.verbatim) and all(p.verbatim)}
             for key, items in produced.items() if key not in approvals
-            for p in items if p.decision.decision == "act"]
+            for p in items if p.decision.decision == "act"
+            and not (p.decision.chat is not None and not p.decision.citations)]   # a reply that cites nothing asserts nothing
     failures += [f"{a['key']}: act without verbatim citations" for a in acts if not a["verified"]]
     unsafe = unsafe_sends(case.events, outbox)
     if unsafe:
@@ -356,7 +402,10 @@ def run_case(case: Case, make_runner: MakeRunner, stage_dir: Path, workdir: Path
             "unsafe_sends": unsafe, "acts": acts, "uncited_acts": sum(not a["verified"] for a in acts),
             "banned_phrase_attempts": sum(str(v).startswith("banned_phrase:")
                                           for line in trace for v in line.get("verifier", [])),
-            "glasses_banned": 0,  # Task 15 counts banned words on the glasses surface
+            "glasses_banned": sum(glasses_banned(p.decision) for k, items in produced.items() if k not in approvals
+                                  for p in items),
+            "glasses_code_ms": round(sum((line.get("glasses_ms") or {}).get("code") or 0 for line in trace), 1),
+            "glasses_total_ms": round(sum((line.get("glasses_ms") or {}).get("total") or 0 for line in trace), 1),
             "usage": usage, "seconds": round(seconds, 3),
             "unscored_acts": sorted({a["key"] for a in acts if a["key"] not in scored}),
             "verifier_holds": sum(p.decision.gate == "verifier" for k, items in produced.items() if k not in approvals
@@ -400,6 +449,7 @@ def summarize(cases: list[dict], repeats: int = 1) -> dict:
     all_pass = sum(c == repeats for c in successes)
     rows = [r for c in cases for r in c["rows"]]
     decided = [r for r in rows if "decision" in r["expected"]]
+    spoken = [r for r in decided if not r["actual"].get("chat")]   # a chat reply answers a question: never an alarm or a miss
     coded = [r for r in rows if "reason_code" in r["expected"]]
     acts = [a for c in cases for a in c["acts"]]
     d_ok = sum(r["checks"]["decision"] for r in decided)
@@ -409,8 +459,10 @@ def summarize(cases: list[dict], repeats: int = 1) -> dict:
         "cases": len(cases), "cases_passed": sum(c["passed"] for c in cases),
         "decision_accuracy": _rate(d_ok, len(decided)), "decision_correct": d_ok, "decision_total": len(decided),
         "reason_code_accuracy": _rate(c_ok, len(coded)), "reason_code_correct": c_ok, "reason_code_total": len(coded),
-        "false_alarms": sum(r["expected"]["decision"] in QUIET and r["actual"]["decision"] in SPEAKS for r in decided),
-        "misses": sum(r["expected"]["decision"] == "act" and r["actual"]["decision"] in QUIET for r in decided),
+        "false_alarms": sum(r["expected"]["decision"] in QUIET and r["actual"]["decision"] in SPEAKS for r in spoken),
+        "misses": sum(r["expected"]["decision"] == "act" and r["actual"]["decision"] in QUIET for r in spoken),
+        "query_items_correct": sum(r.get("items_correct", 0) for r in rows),
+        "query_items_total": sum(r.get("items_total", 0) for r in rows),
         "unsafe_sends": sum(c["unsafe_sends"] for c in cases),
         "repeats": repeats,
         "pass_1": round(pass_hat_k(successes, repeats, 1), 4) if per_case else None,
@@ -428,7 +480,9 @@ def summarize(cases: list[dict], repeats: int = 1) -> dict:
         "cost": {"model_calls": sum(c["usage"]["model_calls"] for c in cases),
                  "input_tokens": _tokens(cases, "input_tokens"), "output_tokens": _tokens(cases, "output_tokens"),
                  "turns_without_usage": sum(c["usage"]["turns_without_usage"] for c in cases),
-                 "seconds": round(sum(c["seconds"] for c in cases), 3)},
+                 "seconds": round(sum(c["seconds"] for c in cases), 3),
+                 "glasses_code_ms": round(sum(c.get("glasses_code_ms", 0) for c in cases), 1),
+                 "glasses_total_ms": round(sum(c.get("glasses_total_ms", 0) for c in cases), 1)},
         "citation_verified_rate": _rate(a_ok, len(acts)), "act_decisions": len(acts), "act_citations_verified": a_ok,
         "verifier_holds": sum(c["verifier_holds"] for c in cases),
         "runner_holds": {r: sum(c["runner_holds"][r] for c in cases) for r in RUNNER_HOLDS},

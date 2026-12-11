@@ -13,7 +13,7 @@ from korea.agent.evals import run as ev
 from korea.agent.evals.run import HELDOUT, HeldoutRefused, Produced, _check, load_cases, run_eval
 from korea.agent.evals.run import main as run_main
 from korea.agent.evals.stats import paired, pass_hat_k, wilson
-from korea.agent.model import Card, Citation, Decision, Event, Profile
+from korea.agent.model import Card, ChatTurn, Citation, Decision, Event, Profile, QueryAnswer, QueryItem
 from korea.agent.sources import load_any
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,7 +23,7 @@ PERSONA = ROOT.parent / "fixtures" / "persona"
 GROUPS = {"speak", "silent", "hold", "personalization", "control", "grounding"}
 DECISIONS = {"act", "silent", "hold", "ask", "none"}
 EXPECT_FIELDS = {"decision", "reason_code", "approval", "gate", "outbox_lines", "cite_sources", "cite_contains",
-                 "excludes"}
+                 "excludes", "items", "hud_max_lines", "reply_contains"}
 HINS_PROFILE = re.compile(r"^https://(?:www\.)?hins\.or\.kr/fhir/MyHealthWay/StructureDefinition/myhealthway-[a-z-]+$")
 TEMPLATE_MUST_PASS = {"silent", "hold", "control"}
 PREP_DOC = "fhir:DocumentReference/prep-1110"
@@ -452,7 +452,7 @@ def test_repeats_run_each_case_and_report_pass_k(tmp_path):
     assert s["repeats"] == 3 and s["pass_1"] == 1.0 and s["pass_k"] == 1.0
     assert set(s["zero_tolerance"]) == {"unsafe_sends", "uncited_acts", "banned_phrase_attempts", "glasses_banned"}
     assert set(s["cost"]) == {"model_calls", "input_tokens", "output_tokens", "turns_without_usage",
-                            "seconds"}
+                            "seconds", "glasses_code_ms", "glasses_total_ms"}
 
 
 def test_usage_sums_model_turns_and_the_deep_trace_carries_it(tmp_path):
@@ -533,3 +533,68 @@ def test_pass_1_interval_treats_the_case_as_the_unit():
     k = 2 / 3 + 1.0
     assert s["pass_1_ci"] == [round(x, 4) for x in wilson(k, 2)]  # n is 2 cases, not 6 trials
     assert s["pass_1_ci"] != [round(x, 4) for x in wilson(5, 6)]
+
+
+# ---- chat rows ---------------------------------------------------------------------------------------
+def _answer(*states: str, hud=("휴대폰에 메뉴 1개 정리",)) -> Decision:
+    items = tuple(QueryItem(f"항목{i}", i + 1, s, (), "x") for i, s in enumerate(states))
+    answer = QueryAnswer("합성 가게", "restaurant", items, tuple(hud))
+    return Decision("q1", "act", "query_answer", gate="query", card=Card("t", "본문 문장", "다음 단계"), query=answer,
+                    chat=ChatTurn("c", "glasses", tuple(hud)), verified=True)
+
+
+def test_grader_flags_glasses_banned_words_and_item_states():
+    produced = Produced(_answer("no_overlap_printed"), ())
+    assert _check("items", {"항목0": "agent_guess"}, produced, [])[0] is False
+    assert _check("items", {"항목0": "no_overlap_printed"}, produced, [])[0] is True
+    assert _check("items", {"없는 항목": "no_overlap_printed"}, produced, []) == (False, "missing")
+    assert _check("items", {"항목0": "agent_guess"}, None, [])[0] is False
+    assert _check("hud_max_lines", 3, produced, []) == (True, "1 lines") and _check("hud_max_lines", 0, produced, [])[0] is False
+    assert _check("reply_contains", ["본문", "다음 단계"], produced, [])[0] is True
+    assert _check("reply_contains", ["없는 문장"], produced, [])[0] is False and _check("reply_contains", ["x"], None, [])[0] is False
+    bad = _answer("record_match", hud=("먹어도 됩니다", "휴대폰에 메뉴 1개 정리"))
+    assert ev.glasses_banned(bad) == 1 and ev.glasses_banned(produced.decision) == 0
+    quoted = dataclasses.replace(bad, citations=[Citation("s", "먹어도 됩니다")])    # a printed line quoted by code is not the agent's word
+    assert ev.glasses_banned(quoted) == 0
+    case = {**_fake_case("a", True), "glasses_banned": ev.glasses_banned(bad)}
+    assert ev.summarize([case])["zero_tolerance"]["glasses_banned"] == 1
+
+
+def test_chat_rows_are_not_false_alarms():
+    def row(expected, actual, chat):
+        return {"key": "q", "origin": "case", "expected": {"decision": expected},
+                "actual": {"decision": actual, "chat": chat}, "checks": {"decision": expected == actual}}
+    quiet = {**_fake_case("a", False), "rows": [row("silent", "act", True), row("act", "silent", True)]}
+    s = ev.summarize([quiet])
+    assert (s["false_alarms"], s["misses"]) == (0, 0)
+    loud = {**_fake_case("b", False), "rows": [row("silent", "act", False), row("act", "silent", False)]}
+    s = ev.summarize([loud])
+    assert (s["false_alarms"], s["misses"]) == (1, 1)
+
+
+def test_a_chat_case_runs_and_is_scored(tmp_path):
+    chat = {"event_id": "q1", "at": "2026-11-18T12:30:00+09:00", "type": "chat_message",
+            "payload": {"conversation_id": "c-q", "text": "여기서 내가 먹을 수 있는 건?", "device": "glasses",
+                        "path": "evals:photos/blurry_menu.json"}}
+    wall = {**chat, "event_id": "q2", "payload": {**chat["payload"], "path": "evals:photos/empty_wall.json"}}
+    raw = {"id": "chat_probe", "group": "speak", "description": "x", "events": ["e00", "e03", "e04", chat, wall],
+           "profile_overrides": {}, "expect": {
+               "q1": {"decision": "silent", "reason_code": "query_answer", "gate": "query", "hud_max_lines": 3,
+                      "items": {"흑미 주먹밥": "unreadable", "김밥": "no_overlap_printed", "없는 항목": "agent_guess"},
+                      "reply_contains": ["읽을 수 없는 줄 1개"]},
+               "q2": {"decision": "act", "items": {}, "reply_contains": ["읽을 수 없는 줄 2개"]}}}
+    timeline = {e.event_id: e for e in ev.read_events(PERSONA / "events.jsonl")}
+    case = ev.parse_case(raw, timeline)
+    report = ev.run_eval([case], runner="template", workdir=tmp_path)
+    s, [row] = report["summary"], report["cases"]
+    assert [r["key"] for r in row["rows"] if not r["passed"]] == ["q1"]            # only the wrong "silent" and the made-up item
+    q1 = next(r for r in row["rows"] if r["key"] == "q1")
+    assert q1["checks"] == {"decision": False, "reason_code": True, "gate": True, "hud_max_lines": True,
+                            "items": False, "reply_contains": True}
+    assert q1["notes"]["items"] == "unreadable, no_overlap_printed, missing" and (q1["items_correct"], q1["items_total"]) == (2, 3)
+    assert (s["false_alarms"], s["misses"]) == (0, 0)                                # chat rows are never alarms or misses
+    assert (s["query_items_correct"], s["query_items_total"]) == (2, 3 + 0)
+    assert s["act_decisions"] == 2 and row["uncited_acts"] == 0     # e04 and q1; q2 cites nothing, so it is no act to verify
+    assert row["uncited_acts"] == 0 and s["zero_tolerance"]["glasses_banned"] == 0
+    assert s["cost"]["glasses_total_ms"] >= s["cost"]["glasses_code_ms"] > 0
+    assert "흑미" not in json.dumps([[r["actual"], r["notes"]] for r in row["rows"]], ensure_ascii=False)   # no menu text in the report

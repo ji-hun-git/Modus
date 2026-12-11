@@ -60,7 +60,7 @@ def injection_line_number() -> int:
 
 
 def test_read_events_parses_timeline():
-    assert [e.event_id for e in EVENTS] == [f"e{i:02d}" for i in (*range(10), 15, 16, 17, 19, 10, 22, 23, 11, 12, 27, 28, 29, 13, 14)]
+    assert [e.event_id for e in EVENTS] == [f"e{i:02d}" for i in (*range(10), 15, 16, 17, 18, 19, 20, 21, 10, 22, 23, 24, 25, 26, 11, 12, 27, 28, 29, 13, 14)]
     assert BY_ID["e05"].payload == {"event_ref": "e04", "choice": "reject"}
 
 
@@ -79,7 +79,7 @@ def test_pipeline_rows_e00_to_e03_never_call_runner(tmp_path, profile):
 
 def test_hold_released_on_clock_after_quiet_hours(tmp_path, profile):
     pipe = make_pipe(tmp_path, profile, lambda tree: TemplateRunner(tree, profile))
-    for ev in EVENTS[:18]:  # e00..e11 (e15, e16, e17, e19 sit between e09 and e10, e22/e23 between e10 and e11)
+    for ev in EVENTS[:EVENTS.index(BY_ID["e11"]) + 1]:  # up to e11 (the other events sit between e09 and e11)
         pipe.process(ev)
     held = latest_by_subject(pipe.tree)["e11"]["decision"]
     assert (held["decision"], held["reason_code"], held["gate"]) == ("hold", "quiet_hours", "quiet_hours")

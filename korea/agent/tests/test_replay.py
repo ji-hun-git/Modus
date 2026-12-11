@@ -28,7 +28,7 @@ def test_template_replay_writes_all_outputs(tmp_path):
     for name in ("trace.jsonl", "decisions.json", "tree.json", "outbox.jsonl", "run.json"):
         assert (out / name).exists(), name
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
-    assert run["counts"] == {"act": 6, "silent": 15, "hold": 1}
+    assert run["counts"] == {"act": 12, "silent": 15, "hold": 1}   # six of the acts are the chat answers e18..e26
     assert run["approval_resolutions"] == {"approved": 2, "edited": 0, "rejected": 1, "send_unknown": 0}
     assert run["model"] == ""
     assert run["runner"] == "template" and run["events"] == "events.jsonl" and run["langsmith"] is False
@@ -38,6 +38,12 @@ def test_template_replay_writes_all_outputs(tmp_path):
     assert [b["event_ref"] for b in box] == ["e06", "e15:prep:file:calendar.ics#1"]
     assert json.loads((out / "decisions.json").read_text(encoding="utf-8"))
     assert "nodes" in json.loads((out / "tree.json").read_text(encoding="utf-8"))
+
+
+def test_replay_prints_the_glasses_view_of_each_photo_answer(tmp_path, capsys):
+    run_replay(PERSONA, tmp_path / "a.sqlite3", tmp_path / "out")
+    shown = [x for x in capsys.readouterr().out.splitlines() if x.startswith("glasses: ")]
+    assert shown[0] == "glasses: ⏳ 흑미 주먹밥 안내문 기간 | 휴대폰에 메뉴 8개 정리" and len(shown) == 6   # e18, e20, e21, e24, e25, e26
 
 
 def test_existing_db_requires_fresh(tmp_path):
@@ -144,8 +150,10 @@ def test_deep_replay_survives_a_model_server_that_went_away(tmp_path, monkeypatc
     e04 = [x for x in trace if x["event_id"] == "e04"][-1]
     assert (e04["decision"], e04["reason_code"], e04["agent_error"]) == ("hold", "agent_error", "ConnectionError")
     assert {x["event_id"] for x in trace} >= {"e13", "e14"}  # the timeline ran to the end
-    acts = [x for x in trace if x["decision"] == "act" and x["type"] != "approval"]
+    acts = [x for x in trace if x["decision"] == "act" and x["type"] not in ("approval", "chat_message")]
     assert acts == []  # the prep note is model-written now: no model, no note
+    chat = [x for x in trace if x["type"] == "chat_message"]  # the code answers to the photos need no model
+    assert [x["event_id"] for x in chat] == ["e18", "e20", "e21", "e24", "e25", "e26"] and {x["reason_code"] for x in chat} == {"query_answer"}
     note = [x for x in trace if x["event_id"] == "e15:prep:file:calendar.ics#1"][-1]
     assert (note["decision"], note["reason_code"], note["agent_error"]) == ("hold", "agent_error", "ConnectionError")
     assert lines(out / "outbox.jsonl") == []

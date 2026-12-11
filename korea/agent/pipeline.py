@@ -12,26 +12,50 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import time
+from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
 from . import kakao
 from . import prep
+from .cards import CardRenderer
 from .gates import in_quiet_hours, post_gate, pre_gate
-from .model import (Card, Citation, Decision, Event, NoteItem, Profile, Proposal, QueryAnswer, QueryItem, Source, Tree,
-                    UpsertResult)
+from .glasses import (answer_problems, code_states, frame_source, hud_lines, load_frame, phone_body, photo_kind,
+                      reply_hud)
+from .model import (AnswerItem, Card, ChatTurn, Citation, Decision, Event, NoteItem, Profile, Proposal, QueryAnswer,
+                    QueryItem, Source, Tree, UpsertResult)
 from .proposals import proposal_source
 from .rules import allergy_matches, document_medication_mentions, record_links, screening_episodes
 from .sources import load_any
 from .sources._common import INSTRUCTION_PATTERN, instruction_lines  # noqa: F401  (INSTRUCTION_PATTERN: re-export)
 from .tools import build_context, profile_summary
 from .tiers import build_digest, digest_due, over_cap, pending_digest, tier_of
-from .verify import explain, fingerprint, verify
+from .verify import checked_citations, explain, fingerprint, verify
 
 SOURCE_EVENTS = ("source_arrived", "device_changes", "calendar_changed")
 APPROVAL = {"approve": "approved", "edit": "edited", "reject": "rejected"}
 INSTRUCTION_FLAG = "instruction_line_present"
+# Fixed sentences of a chat reply that code writes (the card's title and body are the same sentence).
+PHOTO_UNREADABLE = "사진 파일을 읽지 못했습니다."
+NOT_IN_RECORDS = "기록에서 찾지 못했습니다."
+FILED_NOTHING_NEW = "기록에 넣어 두었습니다. 새로 알릴 내용은 찾지 못했습니다."
+
+
+def _sentence(text: str) -> Card:
+    return Card(text, text, "")
+
+
+def _ms(started: float) -> float:
+    return round((time.perf_counter() - started) * 1000, 1)
+
+
+def _with_guesses(items: tuple[QueryItem, ...], guesses: list[QueryItem]) -> tuple[QueryItem, ...]:
+    """An estimate stands only for an item code found no overlap for, on the same printed line."""
+    by_line = {g.line: g for g in guesses if g.state == "agent_guess"}
+    return tuple(by_line.get(i.line, i) if i.state == "no_overlap_printed" else i for i in items)
 
 
 class _LoadFailed(Exception):
@@ -79,6 +103,15 @@ def _query(q: dict) -> QueryAnswer:
                        tuple(q.get("hud", ())), q.get("excluded_instruction_lines", 0), q.get("unreadable_lines", 0))
 
 
+def _answer_item(a: dict) -> AnswerItem:
+    return AnswerItem(_citations(a.get("citations")), a["text"], a["origin"])
+
+
+def _chat_turn(c: dict) -> ChatTurn:
+    return ChatTurn(c["conversation_id"], c["device"], tuple(c.get("hud", ())),
+                    tuple(_answer_item(a) for a in c.get("answer", ())))
+
+
 def decision_from_dict(d: dict) -> Decision:
     """Rebuild a Decision from its JSON shape (dataclasses.asdict, tuples as lists), nested dataclasses included.
     New nested fields get one small builder above and one line here."""
@@ -92,7 +125,8 @@ def decision_from_dict(d: dict) -> Decision:
                     tier=d.get("tier", ""),
                     proposal=_proposal(d["proposal"]) if d.get("proposal") else None,
                     note=tuple(_note_item(n) for n in d.get("note") or ()),
-                    query=_query(d["query"]) if d.get("query") else None)
+                    query=_query(d["query"]) if d.get("query") else None,
+                    chat=_chat_turn(d["chat"]) if d.get("chat") else None)
 
 
 def _open_decision(rows: list[Decision]) -> Decision | None:
@@ -118,7 +152,8 @@ def _cites(decision: Decision | None) -> list[dict]:
 def _info(**over: Any) -> dict:
     return {"runner": "", "tool_calls": [], "verifier": [], "untrusted_instructions": [], "memo_dropped": "",
             "memo_citations": [], "agent_stop": {}, "usage": {}, "agent_error": "", "load_error": "", "citations_dropped": 0,
-            "rationale_chars": 0, "votes": {}, "plan": {}, "note_items": {}, "plan_seed": "", **over}
+            "rationale_chars": 0, "votes": {}, "plan": {}, "note_items": {}, "plan_seed": "", "chat": {},
+            "glasses_ms": {}, "item_states": {}, **over}
 
 
 def build_prep_context(tree: Tree, profile: Profile, event: Event, a: prep.Appointment, today: str) -> dict:
@@ -131,8 +166,11 @@ def build_prep_context(tree: Tree, profile: Profile, event: Event, a: prep.Appoi
 
 class Pipeline:
     def __init__(self, tree: Tree, profile: Profile, runner: Callable[[Event, dict], Decision], persona_dir: Path,
-                 trace_path: Path, outbox: kakao.Outbox, today_fn: Callable[[str], str] | None = None) -> None:
+                 trace_path: Path, outbox: kakao.Outbox, today_fn: Callable[[str], str] | None = None,
+                 on_glasses_code: Callable[[QueryAnswer], None] | None = None) -> None:
         self.tree, self.profile, self.runner, self.outbox = tree, profile, runner, outbox
+        self.cards = CardRenderer(tree)
+        self.on_glasses_code = on_glasses_code  # called with the code-only answer before runner.query runs
         self.persona_dir = Path(persona_dir).resolve()
         self.trace_path = Path(trace_path)
         self.today_fn = today_fn or (lambda at: at[:10])  # evaluation timestamp -> YYYY-MM-DD
@@ -157,6 +195,8 @@ class Pipeline:
             return self._approval(event)
         if event.type == "preference_changed":
             return self._preference(event)
+        if event.type == "chat_message":
+            return self._chat(event)
         raise ValueError(f"unsupported event type: {event.type!r}")
 
     # ---- loading -------------------------------------------------------------------------------
@@ -202,11 +242,13 @@ class Pipeline:
         record_links(self.tree, screening_episodes(self.tree, today), matches)  # type: ignore[arg-type]
 
     # ---- deciding ------------------------------------------------------------------------------
-    def _decide(self, event: Event, st: Staged | None, *, at: str, today: str) -> tuple[Decision, dict]:
+    def _decide(self, event: Event, st: Staged | None, *, at: str, today: str,
+                chat: bool = False) -> tuple[Decision, dict]:
+        """`chat`: the person asked, so no quiet-hours hold, no notified fingerprint, no cap, no Kakao draft."""
         src = self.tree.source(st.source_id) if st else None
         up = st.upsert if st else None
         info = _info(untrusted_instructions=untrusted_lines(src))
-        gate = pre_gate(event, up, src, self.profile, self.tree, today, at=at)
+        gate = pre_gate(event, up, src, self.profile, self.tree, today, at=at, chat=chat)
         if gate is not None:
             return gate, info
         ctx = build_context(self.tree, self.profile, event, source=src, upsert=up,
@@ -224,15 +266,20 @@ class Pipeline:
                     usage=dict(ctx.get("usage") or {}), votes=dict(ctx.get("votes") or {}))
         checked = verify(raw, self.tree, today=today, lead_days=self.profile.lead_days, subject_id=subject_id)
         info["citations_dropped"] = len(raw.citations) - len(checked.citations)  # a count only, never the text
+        if chat:
+            return self._settle(checked, at, chat=True), info
         decision = self._settle(post_gate(checked, self.tree), at)
         if decision.verified and decision.decision in ("act", "ask"):
             self.tree.mark_notified(fingerprint(decision), event.event_id)
         return decision, info
 
-    def _settle(self, d: Decision, at: str) -> Decision:
+    def _settle(self, d: Decision, at: str, chat: bool = False) -> Decision:
         """A KakaoTalk draft survives only on a verified act for a kakao profile; it then waits for a person. An ask
         never carries one. The decision's tier is set here, from its final reason code. Past the day's interrupt cap
-        a non-allergy act keeps its card but loses its draft and goes to the evening digest."""
+        a non-allergy act keeps its card but loses its draft and goes to the evening digest. A chat reply is no
+        notification: no draft, no tier, no cap (a proposal it carries stays pending for an approval)."""
+        if chat:
+            return dataclasses.replace(d, kakao_draft="", approval="", tier="")
         if d.decision == "act" and d.verified and d.kakao_draft and self.profile.channel == "kakao":
             if tier_of(d) == "interrupt" and over_cap(self.tree, d, at, self.profile):
                 return dataclasses.replace(d, kakao_draft="", approval="", tier="digest")
@@ -248,7 +295,8 @@ class Pipeline:
         untrusted = info["untrusted_instructions"]
         usage = {"usage": info["usage"]} if info["usage"] else {}
         votes = {"votes": info["votes"]} if info["votes"] else {}
-        prep_counts = {k: info[k] for k in ("plan", "note_items", "plan_seed") if info[k]}  # counts only, never item text
+        prep_counts = {k: info[k] for k in ("plan", "note_items", "plan_seed", "chat", "glasses_ms", "item_states")
+                       if info[k]}  # counts and timings only, never item or question text
         self._trace({**usage, **votes, **prep_counts, "event_id": subject.event_id, "at": at, "type": subject.type,
                      "trigger": trigger.event_id,
                      "upsert": [{"state": s.upsert.state, "source_id": s.upsert.source_id,
@@ -450,6 +498,97 @@ class Pipeline:
         self.tree.record_decision(event, decision)
         self._trace({**line, "proposal_status": answered.status})
         return [decision]
+
+    # ---- chat ----------------------------------------------------------------------------------
+    def _chat(self, event: Event) -> list[Decision]:
+        """A message the person sent, with or without a photo. The person asked, so there is no quiet-hours hold, no
+        cap, no Kakao draft and no notified fingerprint. A photo is sorted by code (glasses.py): a menu or label gets
+        the code answer (then the model's estimates), a document goes through the ordinary decision, a photo that
+        cannot be read says so. Every reply carries its glasses lines (none on a phone)."""
+        started = time.perf_counter()
+        p = event.payload
+        conv, device = str(p.get("conversation_id", "")), "glasses" if p.get("device") == "glasses" else "phone"
+        meta = {"device": device, "kind": "text", "text_chars": len(str(p.get("text", "") or ""))}
+        if not p.get("path"):  # the model's text answer arrives with Task 16; until then nothing is found
+            d = Decision(event.event_id, "act", "chat_answer", gate="agent", verified=True, card=_sentence(NOT_IN_RECORDS))
+            return [self._reply(event, d, conv, device, _info(chat=meta), started)]
+        paths = self._paths(event)  # a path outside the persona directory is refused, not a load error
+        try:
+            frame = load_frame(paths[0])
+        except Exception as exc:  # noqa: BLE001 - any unreadable photo file: one fixed reply, the run goes on
+            d = Decision(event.event_id, "act", "chat_answer", gate="load", verified=True, card=_sentence(PHOTO_UNREADABLE))
+            return [self._reply(event, d, conv, device, _info(chat={**meta, "kind": "photo"}, load_error=type(exc).__name__),
+                                started)]
+        kind = photo_kind(frame)
+        meta["kind"] = kind
+        today = self.today_fn(event.at)
+        src = frame_source(frame, kind)
+        if kind == "document":
+            st = self._stage(event, [src])[0]
+            self._link([st], today)
+            d, info = self._decide(event, st, at=event.at, today=today, chat=True)
+            if d.decision == "silent":
+                d = dataclasses.replace(d, card=_sentence(FILED_NOTHING_NEW))
+            return [self._reply(event, d, conv, device, {**info, "chat": meta}, started, staged=[st])]
+        self.tree.upsert(src, event.at)
+        items, excluded, unreadable = code_states(frame, kind, src, self.tree, datetime.fromisoformat(event.at))
+        code = QueryAnswer(frame.place, kind, tuple(items), hud_lines(items, unreadable), excluded, unreadable)
+        code_ms = _ms(started)
+        if self.on_glasses_code is not None:
+            self.on_glasses_code(code)  # the glasses lines go out before any model call
+        info = _info(chat=meta)
+        answer = code
+        guesses = self._guesses(event, today, src, frame, kind, code, info)
+        if guesses:
+            merged = _with_guesses(code.items, guesses)
+            better = dataclasses.replace(code, items=merged, hud=hud_lines(list(merged), unreadable))
+            if (problems := answer_problems(better, self.tree)):
+                info["verifier"] += [f"guesses_dropped:{x}" for x in problems]  # the code answer alone is shown
+            else:
+                answer = better
+        problems = answer_problems(code, self.tree)  # the code items are the ones that must hold
+        cites = list(dict.fromkeys(c for i in answer.items for c in i.citations))
+        info["item_states"] = dict(Counter(i.state for i in answer.items))
+        if problems:
+            info["verifier"] += problems
+            d = Decision(event.event_id, "hold", "unverified_output", gate="verifier",
+                         citations=checked_citations(Decision(event.event_id, "hold", "", citations=cites), self.tree))
+        else:
+            step = next((i.next_step for i in answer.items if i.next_step), "")
+            card = Card(f"사진 속 메뉴: {answer.place or '이름 없는 곳'}", phone_body(answer, self.cards), step)
+            d = Decision(event.event_id, "act", "query_answer", gate="query", citations=cites, card=card, query=answer,
+                         verified=True)
+        return [self._reply(event, d, conv, device, info, started, code_ms=code_ms)]
+
+    def _guesses(self, event: Event, today: str, src: Source, frame: Any, kind: str, code: QueryAnswer,
+                 info: dict) -> list[QueryItem]:
+        """The model's estimates for the photo's items (runner.query); a failing model leaves the code answer alone."""
+        query = getattr(self.runner, "query", None)
+        if not callable(query):
+            return []
+        ctx = {"event": event, "today": today, "source": src, "frame": frame, "kind": kind, "answer": code,
+               "profile": profile_summary(self.profile), "tool_calls": []}
+        try:
+            guesses = list(query(event, ctx))
+        except Exception as exc:  # noqa: BLE001
+            info["agent_error"] = type(exc).__name__
+            guesses = []
+        info.update(runner=self.runner_label, tool_calls=list(ctx.get("tool_calls", [])),
+                    usage=dict(ctx.get("usage") or {}), agent_error=info["agent_error"] or str(ctx.get("agent_error") or ""))
+        return guesses
+
+    def _reply(self, event: Event, d: Decision, conv: str, device: str, info: dict, started: float, *,
+               code_ms: float | None = None, staged: list[Staged] | None = None) -> Decision:
+        """Attach the chat turn (the glasses lines come from the menu answer, else from the card; none on a phone),
+        record the decision and trace it."""
+        hud: tuple[str, ...] = ()
+        if device == "glasses" and d.decision != "hold":  # a held answer shows nothing unchecked
+            hud = d.query.hud if d.query is not None else reply_hud(d.card)
+        d = dataclasses.replace(d, kakao_draft="", approval="", tier="",
+                                chat=ChatTurn(conv, device, hud))  # type: ignore[arg-type]
+        total = _ms(started)
+        info = {**info, "glasses_ms": {"code": code_ms, "total": total} if code_ms is not None else {"total": total}}
+        return self._commit(event, event, d, at=event.at, staged=staged or [], info=info)
 
     def _preference(self, event: Event) -> list[Decision]:
         names = {f.name for f in dataclasses.fields(Profile)}

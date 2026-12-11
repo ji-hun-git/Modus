@@ -28,7 +28,7 @@ from langgraph.types import Command
 from . import kakao
 from .cards import CardRenderer, TemplateRunner  # noqa: F401  (TemplateRunner: public import path)
 from .kakao import NoPendingDraft
-from .model import Citation, Decision, Event, Profile, Source, Tree, VOTED_REASONS, reason_fits
+from .model import Citation, Decision, Event, Profile, QueryItem, Source, Tree, VOTED_REASONS, reason_fits
 from .verify import memo_unverified  # noqa: F401  (also the public import path)
 from .vote import majority, vote_key
 from .tools import (ReadOnlyTree, citation_dicts, make_prep_tools, make_tools, match_dict, episode_dict, redact_args, untrusted_block,
@@ -281,7 +281,7 @@ def _task(event: Event, ctx: dict) -> str:
                   f"status: {src.status}; recorded_day: {src.recorded_day}", untrusted_block(src.text),
                   "코드가 뽑은 핵심 줄 / key lines extracted by code (fact key, verbatim quote):",
                   untrusted_json([{"key": f.key, "quote": f.quote.text} for f in src.facts[:MAX_KEY_LINES]])]
-        if src.raw_format == "freetext":
+        if src.raw_format in ("freetext", "photo-ocr"):
             parts.append("코드가 읽지 못한 글입니다. 원문을 직접 읽으세요. / Code could not parse this text; read it yourself.")
     else:
         parts.append("이 이벤트에는 새 원문이 없습니다 / this event carries no new source text.")
@@ -367,6 +367,10 @@ class DeepAgentRunner:
                 self._graphs.pop(f"{eid}#{n}", None), self._views.pop(f"{eid}#{n}", None)
         self._decisions[eid] = decision  # a draft on any other decision stays unanswered and unsent
         return decision
+
+    def query(self, event: Event, ctx: dict) -> list[QueryItem]:
+        """Estimates for a photo's items beyond what code matched: none until the model step is wired (Task 17)."""
+        return []
 
     def prep(self, event: Event, ctx: dict) -> Decision:
         """The visit-prep note: one Deep Agent run (never voted) that plans with write_todos, reads through the prep

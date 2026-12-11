@@ -12,10 +12,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from .lexicon import CROSS_CONTACT, norm, tokens
-from .model import Citation, QueryItem, Source, Tree
+from .cards import CardRenderer
+from .lexicon import CROSS_CONTACT, GLASSES_BANNED, norm, tokens
+from .model import Card, Citation, QueryAnswer, QueryItem, Source, Tree
 from .rules import NOT_AN_ALLERGY_NOW
 from .sources._common import ALLERGENS, instruction_lines
+from .verify import _flat, _on_instruction_line, _own_words_hits
 from .windows import active
 
 THRESHOLD = 0.6                      # OCR confidence below this is unreadable
@@ -211,3 +213,79 @@ def code_states(f: Frame, kind: str, src: Source, tree: Tree, at: datetime) -> t
             items.append(QueryItem(m.name, m.line, state, (cite(m.line), Citation(clause.source_id, clause.quote)),
                                    f"안내문: '{clause.quote}'"))
     return items, excluded, unreadable
+
+
+# ---- the glasses view and the phone text, drawn from the same items ---------------------------------
+# HUD: at most 3 lines and 2 items, in this priority; a symbol, the item name (6 characters at most) and a basis word.
+HUD_ORDER = ("record_match", "may_contain", "label_interaction", "instruction_window", "agent_guess", "instruction_suggests")
+HUD_SYMBOL = {"record_match": "!", "may_contain": "!", "label_interaction": "!", "instruction_window": "⏳",
+              "agent_guess": "?", "instruction_suggests": "·"}
+HUD_BASIS = {"record_match": "알레르기 기록", "may_contain": "혼입 표시", "label_interaction": "약 설명서",
+             "instruction_window": "안내문 기간", "agent_guess": "추정", "instruction_suggests": "안내문 문장"}
+STATE_LABEL = {"record_match": "기록과 겹침", "may_contain": "혼입 표시", "label_interaction": "약 설명서",
+               "instruction_window": "안내문 기간", "agent_guess": "추정", "instruction_suggests": "안내문 문장",
+               "unreadable": "읽지 못함", "no_overlap_printed": "표시에서 겹침 못 찾음"}
+NAME_CHARS, MAX_HUD_LINES, MAX_HUD_ITEMS, TITLE_CHARS = 6, 3, 2, 14
+MORE_ON_PHONE = "휴대폰에서 자세히"
+
+
+def _short(name: str) -> str:
+    return name if len(name) <= NAME_CHARS else name[:NAME_CHARS] + "…"
+
+
+def hud_lines(items: list[QueryItem], unreadable: int = 0) -> tuple[str, ...]:
+    """The glasses lines: up to 2 item lines by priority, then the count line. Lines the photo printed but code could not
+    read get a line of their own (`읽지 못한 줄 n개`) whenever there are any, because such a line can leave every other
+    item at `no_overlap_printed`; with one, only 1 item line is shown so the view stays within 3 lines."""
+    shown = sorted((i for i in items if i.state in HUD_ORDER), key=lambda i: HUD_ORDER.index(i.state))
+    # a photo with no menu items at all already says it could not be read; its unreadable lines add no line
+    lost = [f"읽지 못한 줄 {unreadable}개"] if unreadable and items else []
+    lines = [f"{HUD_SYMBOL[i.state]} {_short(i.name)} {HUD_BASIS[i.state]}" for i in shown[:MAX_HUD_ITEMS - len(lost)]]
+    if not lines:
+        lines = ["표시에서 겹침을 찾지 못했습니다" if any(i.state != "unreadable" for i in items) else "표시된 글을 읽지 못했습니다"]
+    return (*lines, *lost, f"휴대폰에 메뉴 {len(items)}개 정리")
+
+
+def reply_hud(card: Card | None) -> tuple[str, ...]:
+    return ((card.title[:TITLE_CHARS],) if card is not None else ()) + (MORE_ON_PHONE,)
+
+
+def phone_body(answer: QueryAnswer, cards: CardRenderer) -> str:
+    """One paragraph per item (state, name, basis, each cited line as the document says it, the next step), then the
+    counts of lines code set aside or could not read."""
+    paragraphs = []
+    for i in answer.items:
+        parts = [f"{STATE_LABEL[i.state]} {i.name}: {i.basis}", *(cards.said(c) for c in i.citations)]
+        paragraphs.append(" ".join(parts + ([i.next_step] if i.next_step else [])))
+    notes = ([f"지시문으로 보이는 줄 {answer.excluded_instruction_lines}개 제외"] if answer.excluded_instruction_lines else []) + \
+            ([f"읽을 수 없는 줄 {answer.unreadable_lines}개"] if answer.unreadable_lines else [])
+    return "\n\n".join(paragraphs) + ("\n" if paragraphs and notes else "") + "\n".join(notes)
+
+
+def answer_problems(answer: QueryAnswer, tree: Tree) -> list[str]:
+    """Why an answer must not be shown: a citation that is not verbatim or sits on an instruction-like line, a HUD of
+    more than 3 lines, or wording of the agent's own (outside the quotes and printed names) that the glasses never say
+    or that advises, reassures or diagnoses."""
+    out: list[str] = []
+    quotes: list[str] = []
+    for i in answer.items:
+        for c in i.citations:
+            src = tree.source(c.source_id)
+            if src is None or not c.quote or c.quote not in src.text:
+                out.append(f"citation_not_verbatim:{c.source_id}")
+            elif _on_instruction_line(src.text, c.quote):
+                out.append(f"citation_on_instruction_line:{c.source_id}")
+            else:
+                quotes.append(c.quote)
+    if len(answer.hud) > MAX_HUD_LINES:
+        out.append("hud_too_long")
+    names = [n for i in answer.items for n in (i.name, _short(i.name))]
+    own = [*answer.hud, phone_body(answer, CardRenderer(tree))]
+    for text in own:
+        for q in sorted(set(quotes + names), key=len, reverse=True):
+            text = text.replace(q, " ")
+        out += [f"glasses_banned:{w}" for w in GLASSES_BANNED if w in text]
+    flat_quotes = [_flat(q) for q in quotes + names]
+    for text in own:
+        out += [f"banned_phrase:{name}" for name in _own_words_hits(text, flat_quotes)]
+    return list(dict.fromkeys(out))

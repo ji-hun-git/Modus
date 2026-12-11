@@ -11,10 +11,16 @@
 {"event_id": "e15", "at": "2026-11-17T09:00:00+09:00", "type": "clock", "payload": {}}
 {"event_id": "e16", "at": "2026-11-17T09:05:00+09:00", "type": "approval", "payload": {"event_ref": "e15:prep:file:calendar.ics#1", "choice": "approve"}}
 {"event_id": "e17", "at": "2026-11-18T08:40:00+09:00", "type": "source_arrived", "payload": {"path": "alimtalk_prep_1118.txt"}}
+{"event_id": "e18", "at": "2026-11-18T12:30:00+09:00", "type": "chat_message", "payload": {"conversation_id": "c-1118", "text": "여기서 내가 먹을 수 있는 건?", "device": "glasses", "path": "photos/bunsik_menu.json"}}
 {"event_id": "e19", "at": "2026-11-18T20:00:00+09:00", "type": "clock", "payload": {}}
+{"event_id": "e20", "at": "2026-11-19T12:30:00+09:00", "type": "chat_message", "payload": {"conversation_id": "c-1119", "text": "여기서 내가 먹을 수 있는 건?", "device": "glasses", "path": "photos/bunsik_menu.json"}}
+{"event_id": "e21", "at": "2026-11-19T19:00:00+09:00", "type": "chat_message", "payload": {"conversation_id": "c-1119", "text": "여기서 내가 먹을 수 있는 건?", "device": "glasses", "path": "photos/bunsik_menu.json"}}
 {"event_id": "e10", "at": "2026-11-20T15:00:00+09:00", "type": "source_arrived", "payload": {"path": "fhir/colonoscopy_procedure.json"}}
 {"event_id": "e22", "at": "2026-11-20T18:00:00+09:00", "type": "source_arrived", "payload": {"path": "visit_record_copy_1120.txt"}}
 {"event_id": "e23", "at": "2026-11-20T18:10:00+09:00", "type": "approval", "payload": {"event_ref": "e22", "choice": "approve"}}
+{"event_id": "e24", "at": "2026-11-21T12:30:00+09:00", "type": "chat_message", "payload": {"conversation_id": "c-1121", "text": "여기서 내가 먹을 수 있는 건?", "device": "glasses", "path": "photos/bunsik_menu.json"}}
+{"event_id": "e25", "at": "2026-11-22T15:00:00+09:00", "type": "chat_message", "payload": {"conversation_id": "c-1122", "text": "이 빵들 중에 내 기록이랑 겹치는 거 있어?", "device": "phone", "path": "photos/franchise_bakery.json"}}
+{"event_id": "e26", "at": "2026-11-23T10:00:00+09:00", "type": "chat_message", "payload": {"conversation_id": "c-1123", "text": "여기서 내가 먹을 수 있는 건?", "device": "glasses", "path": "photos/snack_package.json"}}
 {"event_id": "e11", "at": "2026-11-27T22:40:00+09:00", "type": "source_arrived", "payload": {"path": "fhir/pathology_report.json"}}
 {"event_id": "e12", "at": "2026-11-28T07:00:00+09:00", "type": "clock", "payload": {}}
 {"event_id": "e27", "at": "2026-11-29T11:00:00+09:00", "type": "source_arrived", "payload": {"path": "pathology_scan_ocr.txt"}}

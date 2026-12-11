@@ -125,7 +125,8 @@ def _appointment_in_time(source: Source, ep: Episode) -> bool:
 
 
 def pre_gate(event: Event, upsert: UpsertResult | None, source: Source | None, profile: Profile,
-             tree: Tree, today: str, *, at: str | None = None) -> Decision | None:
+             tree: Tree, today: str, *, at: str | None = None, chat: bool = False) -> Decision | None:
+    """`chat`: the person asked just now, so quiet hours do not hold the reply; every other gate applies."""
     when = at or event.at
     if event.type == "import_history":
         return _d(event, "silent", "first_import", "import")
@@ -144,7 +145,7 @@ def pre_gate(event: Event, upsert: UpsertResult | None, source: Source | None, p
     if event.type == "clock" and not any(ep.stage != "closed" and deadline_due(ep, today, profile.lead_days)
                                          for ep in screening_episodes(tree, today)):
         return _d(event, "silent", "on_track", "clock")  # nothing due: silent at any hour, never a self-hold
-    if in_quiet_hours(when, profile.quiet_hours, profile.timezone):
+    if not chat and in_quiet_hours(when, profile.quiet_hours, profile.timezone):
         return _d(event, "hold", "quiet_hours", "quiet_hours")
     return None
 

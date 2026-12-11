@@ -26,6 +26,8 @@ def replay(events_file: str, profile, until: str | None = None):
     outcomes: dict[str, list] = {}
     for line in (PERSONA / events_file).read_text(encoding="utf-8").splitlines():
         ev = Event(**json.loads(line))
+        if ev.type == "chat_message":  # a question the person asked, not an event the gates decide
+            continue
         today = ev.at[:10]
         results = []
         for rel in paths_of(ev):

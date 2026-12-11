@@ -197,6 +197,24 @@ class QueryAnswer:
     unreadable_lines: int = 0
 
 
+@dataclass(frozen=True)
+class AnswerItem:
+    """One cited sentence of a chat answer: model-written (origin "model") or written by code."""
+    citations: tuple[Citation, ...]
+    text: str
+    origin: Literal["code", "model"]
+
+
+@dataclass(frozen=True)
+class ChatTurn:
+    """The chat surface of a decision: which conversation and device, the glasses lines (empty on a phone) and the
+    cited items of a text answer."""
+    conversation_id: str
+    device: Literal["phone", "glasses"]
+    hud: tuple[str, ...] = ()
+    answer: tuple[AnswerItem, ...] = ()
+
+
 @dataclass
 class Decision:
     event_id: str
@@ -214,6 +232,7 @@ class Decision:
     proposal: Proposal | None = None
     note: tuple[NoteItem, ...] = ()
     query: QueryAnswer | None = None
+    chat: ChatTurn | None = None
 
 
 @dataclass(frozen=True)

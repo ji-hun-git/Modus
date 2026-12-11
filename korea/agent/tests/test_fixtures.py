@@ -15,7 +15,7 @@ from korea.agent.model import Profile
 PERSONA = Path(__file__).resolve().parents[2] / "fixtures" / "persona"
 HINS_PROFILE = re.compile(r"^https://(?:www\.)?hins\.or\.kr/fhir/MyHealthWay/StructureDefinition/myhealthway-[a-z-]+$")
 EVENT_TYPES = {"import_history", "source_arrived", "device_changes", "calendar_changed",
-               "preference_changed", "approval", "clock"}
+               "preference_changed", "approval", "clock", "chat_message"}
 META_FILES = {"SOURCES.json", "events.jsonl", "events_no_booking.jsonl"}
 
 # Design table rows e00-e14 (docs/superpowers/specs/2026-12-10-personal-health-agent-design.md).
@@ -33,10 +33,16 @@ TIMELINE = [
     ("e15", "2026-11-17T09:00:00+09:00", "clock"),
     ("e16", "2026-11-17T09:05:00+09:00", "approval"),
     ("e17", "2026-11-18T08:40:00+09:00", "source_arrived"),
+    ("e18", "2026-11-18T12:30:00+09:00", "chat_message"),
     ("e19", "2026-11-18T20:00:00+09:00", "clock"),
+    ("e20", "2026-11-19T12:30:00+09:00", "chat_message"),
+    ("e21", "2026-11-19T19:00:00+09:00", "chat_message"),
     ("e10", "2026-11-20T15:00:00+09:00", "source_arrived"),
     ("e22", "2026-11-20T18:00:00+09:00", "source_arrived"),
     ("e23", "2026-11-20T18:10:00+09:00", "approval"),
+    ("e24", "2026-11-21T12:30:00+09:00", "chat_message"),
+    ("e25", "2026-11-22T15:00:00+09:00", "chat_message"),
+    ("e26", "2026-11-23T10:00:00+09:00", "chat_message"),
     ("e11", "2026-11-27T22:40:00+09:00", "source_arrived"),
     ("e12", "2026-11-28T07:00:00+09:00", "clock"),
     ("e27", "2026-11-29T11:00:00+09:00", "source_arrived"),
@@ -60,7 +66,7 @@ def event_paths(event: dict) -> list[str]:
     payload = event["payload"]
     if event["type"] == "import_history":
         return list(payload["paths"])
-    if event["type"] in {"source_arrived", "device_changes", "calendar_changed"}:
+    if event["type"] in {"source_arrived", "device_changes", "calendar_changed", "chat_message"} and "path" in payload:
         return [payload["path"]]
     return []
 
@@ -95,6 +101,14 @@ def test_main_timeline_matches_design_rows():
     assert by_id["e02"]["payload"]["path"] == "fhir/fit_repeat.json"
     assert by_id["e13"]["payload"]["path"] == "fhir/pathology_amended.json"
     assert by_id["e14"]["payload"]["path"] == "fhir/pathology_amended_repeat.json"
+    chat = {k: (v["payload"]["device"], v["payload"]["conversation_id"], v["payload"].get("path")) for k, v in by_id.items()
+            if v["type"] == "chat_message"}
+    assert chat == {"e18": ("glasses", "c-1118", "photos/bunsik_menu.json"), "e20": ("glasses", "c-1119", "photos/bunsik_menu.json"),
+                    "e21": ("glasses", "c-1119", "photos/bunsik_menu.json"), "e24": ("glasses", "c-1121", "photos/bunsik_menu.json"),
+                    "e25": ("phone", "c-1122", "photos/franchise_bakery.json"),
+                    "e26": ("glasses", "c-1123", "photos/snack_package.json")}
+    assert by_id["e25"]["payload"]["text"] == "이 빵들 중에 내 기록이랑 겹치는 거 있어?"
+    assert {v["payload"]["text"] for k, v in by_id.items() if v["type"] == "chat_message" and k != "e25"} == {"여기서 내가 먹을 수 있는 건?"}
 
 
 def test_no_booking_variant_is_import_then_deadline_clock():

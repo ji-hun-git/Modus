@@ -36,6 +36,11 @@ def _ollama_up() -> bool:
         return False
 
 
+def _print_glasses(answer) -> None:
+    """The glasses view as it would be drawn, printed the moment code has it (before any model estimate)."""
+    print("glasses: " + " | ".join(answer.hud))
+
+
 def _check_model(runner: str, model: str) -> None:
     if runner not in ("template", "deep"):
         raise ReplayError(f"unknown runner {runner!r}; use template or deep")
@@ -156,7 +161,7 @@ def run_replay(persona: Path, db: Path, out: Path, runner: str = "template", mod
         else:
             (out / "outbox.jsonl").touch()
             outbox = kakao.DryRunOutbox(out / "outbox.jsonl")
-        pipe = Pipeline(tree, profile, the_runner, persona, out / "trace.jsonl", outbox)
+        pipe = Pipeline(tree, profile, the_runner, persona, out / "trace.jsonl", outbox, on_glasses_code=_print_glasses)
         rows, resolutions = [], collections.Counter()
         for event in timeline:
             for d in pipe.process(event):

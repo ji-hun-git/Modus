@@ -10,7 +10,7 @@ from __future__ import annotations
 import dataclasses
 
 from . import kakao
-from .model import Card, Citation, Decision, Episode, Event, Match, Profile, Source, Tree
+from .model import Card, Citation, Decision, Episode, Event, Match, Profile, QueryItem, Source, Tree
 from .rules import VERSIONED, covers, deadline_due, due_episode, genetic_diff, genotype, told_before
 
 AGENT_LINK_NOTE = "이 둘을 이은 것은 에이전트의 판단이며 코드 규칙으로 확인하지 않았습니다."
@@ -261,6 +261,10 @@ class TemplateRunner:
         """The visit-prep note built by code alone (korea/agent/prep.py): no model, no judgement of relevance."""
         from . import prep
         return prep.code_only_note(event.event_id, self.tree, self.profile, self.cards, ctx)
+
+    def query(self, event: Event, ctx: dict) -> list[QueryItem]:
+        """Estimates for a photo's items beyond what code matched: none without a model."""
+        return []
 
     def __call__(self, event: Event, ctx: dict) -> Decision:
         picked = self._pick(event, ctx)
