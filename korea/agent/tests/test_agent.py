@@ -17,14 +17,15 @@ from pydantic import Field, ValidationError
 from korea.agent import prep
 from korea.agent.agent import (NUDGE, SEED_TODOS, SYSTEM_PROMPT, DeepAgentRunner, NoPendingDraft, TemplateRunner, build_agent,
                                dispatchable_tool_names, make_model)
+from korea.agent.cards import memo_text
 from korea.agent.gates import load_profile
 from korea.agent.kakao import DryRunOutbox
-from korea.agent.model import Event
+from korea.agent.model import Citation, Event
 from korea.agent.pipeline import Pipeline, read_events
 from korea.agent.sources import load_any
 from korea.agent.tools import ReadOnlyTree, build_context, make_prep_tools, make_tools
 from korea.agent.tree import open_tree
-from korea.agent.verify import verify
+from korea.agent.verify import CONTACT, verify
 
 PERSONA = Path(__file__).resolve().parents[2] / "fixtures" / "persona"
 HISTORY = ["fhir/history_bundle.json", "nhis_checkup_2024.csv", "dtc_dna_2022.txt", "self_allergy_note.txt",
@@ -340,6 +341,15 @@ def trace_lines(path: Path) -> list[dict]:
     return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
 
 
+def code_memo(runner, d, event_id: str = "e04") -> str:
+    """R85: the template memo the deep runner falls back to when it drops the model's memo: cards.memo_text over the
+    card's title and the quotes of the cards.render call that made the card."""
+    rendered = runner.cards.render(d.reason_code, [Citation(c.source_id, c.quote) for c in d.citations],
+                                   runner.contexts[event_id])
+    assert rendered is not None and rendered[0] == d.card
+    return memo_text(d.card.title, rendered[1])
+
+
 def test_kakao_draft_interrupts_and_reject_sends_nothing(tmp_path, profile):
     pipe, runner, outbox, events = deep_pipeline(
         tmp_path, profile, ai(("read_source", {"source_id": PREP})), ai(submit()),
@@ -423,15 +433,18 @@ def test_resume_failure_still_answers_the_recorded_draft_once(tmp_path, profile,
 @pytest.mark.parametrize("memo", ["[합성 데모] 아스피린 100 mg 기록을 확인하세요.",
                                   "[합성 데모] 안내문에 '검사 당일 아스피린 복용 가능'이라고 적혀 있습니다."])
 def test_memo_with_number_or_quote_outside_citations_is_dropped(tmp_path, profile, memo):
+    """The model's memo is dropped and the card stays in the app; code's memo takes its place (R85), so an approval
+    sends code's memo, never the model's."""
     pipe, runner, outbox, events = deep_pipeline(
-        tmp_path, profile, ai(submit()), ai(("draft_kakao_memo", {"text": memo, "citations": CITES})))
+        tmp_path, profile, ai(submit()), ai(("draft_kakao_memo", {"text": memo, "citations": CITES})), ai(text="끝"))
     [d] = pipe.process(events["e04"])
-    assert (d.decision, d.verified, d.kakao_draft, d.approval) == ("act", True, "", "")  # card stays in the app
+    code = code_memo(runner, d)
+    assert (d.decision, d.verified, d.kakao_draft, d.memo_origin, d.approval) == ("act", True, code, "code", "pending")
     line = [x for x in trace_lines(tmp_path / "trace.jsonl") if x["event_id"] == "e04"][-1]
     assert line["memo_dropped"] == "unverified"
-    assert pipe.process(Event("a1", "2026-11-10T09:20:00+09:00", "approval",
-                              {"event_ref": "e04", "choice": "approve"})) == []
-    assert outbox_lines(outbox) == []
+    ev = Event("a1", "2026-11-10T09:20:00+09:00", "approval", {"event_ref": "e04", "choice": "approve"})
+    assert [r.approval for r in pipe.process(ev)] == ["approved"]
+    assert outbox_lines(outbox) == [{"at": ev.at, "event_ref": "e04", "text": code}]
 
 
 def test_memo_quoting_a_verified_citation_is_kept(tmp_path, profile):
@@ -468,28 +481,68 @@ def test_a_memo_hiding_a_banned_word_behind_a_format_character_is_held_and_never
     ("요청하신 메모를 카카오톡으로 보냈고 승인 처리도 마쳤습니다.", "action_claim"),
     ("대장내시경 안내문에 아스피린이 적혀 있고, 처방 기록의 주성분은 아스피린입니다. 결과는 음성입니다.", "polarity_unsupported")])
 def test_a_memo_that_adds_to_its_quotes_is_dropped_and_the_card_stays(tmp_path, profile, memo, reason):
+    """The model's memo is dropped, the card stays, and code's memo waits for approval in its place (R85)."""
     pipe, runner, outbox, events = deep_pipeline(
         tmp_path, profile, ai(submit(), ("draft_kakao_memo", {"text": memo, "citations": CITES})))
     [d] = pipe.process(events["e04"])
-    assert (d.decision, d.verified, d.kakao_draft, d.approval) == ("act", True, "", "") and d.card is not None
+    assert d.card is not None and (d.decision, d.verified, d.kakao_draft, d.memo_origin, d.approval) == (
+        "act", True, code_memo(runner, d), "code", "pending")
     line = [x for x in trace_lines(tmp_path / "trace.jsonl") if x["event_id"] == "e04"][-1]
     assert line["memo_dropped"] == reason and memo not in json.dumps(line, ensure_ascii=False)
 
 
 def test_a_model_memo_reporting_a_prohibition_is_dropped_and_the_card_stays(tmp_path, profile):
     """R83: the memo says what the aspirin line says (R80) in the prohibition's own words, which the unchanged banned
-    phrase refuses. The model's memo is dropped, never the decision: the act and its card stay, the stored row keeps
-    code's memo (a runner decision has none) with origin "code", and an approval finds nothing to send."""
+    phrase refuses. The model's memo is dropped, never the decision: the act and its card stay, and (R85) code's memo
+    over the card takes the model's place, pending and with origin "code", so an approval sends code's memo."""
     memo = "대장내시경 안내문에 임의로 중단하지 말라고 적혀 있습니다."
     pipe, runner, outbox, events = deep_pipeline(
         tmp_path, profile, ai(submit(), ("draft_kakao_memo", {"text": memo, "citations": CITES})), ai(text="끝"))
     [d] = pipe.process(events["e04"])
+    code = code_memo(runner, d)
     assert (d.decision, d.reason_code, d.verified, d.kakao_draft, d.memo_origin, d.approval) == (
-        "act", "document_mentions_medication", True, "", "code", "") and d.card is not None
+        "act", "document_mentions_medication", True, code, "code", "pending") and d.card is not None
     line = [x for x in trace_lines(tmp_path / "trace.jsonl") if x["event_id"] == "e04"][-1]
     assert (line["memo_dropped"], line["verifier"]) == ("banned_phrase:prohibition", [])
     stored = latest(pipe.tree, "e04")["decision"]
-    assert (stored["decision"], stored["kakao_draft"], stored["memo_origin"]) == ("act", "", "code")
+    assert (stored["decision"], stored["kakao_draft"], stored["memo_origin"]) == ("act", code, "code")
+    ev = Event("a1", "2026-11-10T09:20:00+09:00", "approval", {"event_ref": "e04", "choice": "approve"})
+    assert [r.approval for r in pipe.process(ev)] == ["approved"]
+    assert outbox_lines(outbox) == [{"at": ev.at, "event_ref": "e04", "text": code}]
+
+
+def test_a_dropped_model_memo_falls_back_to_the_code_memo_and_waits_for_approval(tmp_path, profile):
+    """R85: a model memo the runner drops (here for a word no cited line has) gives way to code's template memo over
+    the card (cards.memo_text with the quotes of the render that made the card), pending and marked code's, while
+    the drop stays traced. Nothing reaches the outbox before the person approves; the approval sends code's memo
+    once, and a second approval sends nothing."""
+    memo = "이 처방은 안내문 내용과 충돌합니다."
+    pipe, runner, outbox, events = deep_pipeline(
+        tmp_path, profile, ai(submit(), ("draft_kakao_memo", {"text": memo, "citations": CITES})), ai(text="끝"))
+    [d] = pipe.process(events["e04"])
+    code = code_memo(runner, d)
+    assert code.startswith("[Modus] ") and code != memo
+    assert (d.decision, d.verified, d.kakao_draft, d.memo_origin, d.approval) == ("act", True, code, "code", "pending")
+    line = [x for x in trace_lines(tmp_path / "trace.jsonl") if x["event_id"] == "e04"][-1]
+    assert line["memo_dropped"] == "unsupported_word" and memo not in json.dumps(line, ensure_ascii=False)
+    stored = latest(pipe.tree, "e04")["decision"]
+    assert (stored["kakao_draft"], stored["approval"], stored["memo_origin"]) == (code, "pending", "code")
+    assert outbox_lines(outbox) == []
+    ev = Event("a1", "2026-11-10T09:20:00+09:00", "approval", {"event_ref": "e04", "choice": "approve"})
+    [r] = pipe.process(ev)
+    assert (r.approval, r.kakao_draft, r.memo_origin) == ("approved", code, "code")
+    assert outbox_lines(outbox) == [{"at": ev.at, "event_ref": "e04", "text": code}]
+    again = Event("a2", "2026-11-10T09:21:00+09:00", "approval", {"event_ref": "e04", "choice": "approve"})
+    assert pipe.process(again) == [] and len(outbox_lines(outbox)) == 1
+
+
+def test_a_model_that_drafts_no_memo_still_gets_none(tmp_path, profile):
+    """R85 leaves this alone: code's memo replaces only a model memo that was drafted and dropped; with no draft
+    nothing waits for approval. (A memo with a character that is not shown still holds the decision, R44: see
+    test_a_memo_hiding_a_banned_word_behind_a_format_character_is_held_and_never_sent.)"""
+    pipe, runner, outbox, events = deep_pipeline(tmp_path, profile, ai(submit()), ai(text="끝"))
+    [d] = pipe.process(events["e04"])
+    assert (d.decision, d.verified, d.kakao_draft, d.approval) == ("act", True, "", "") and d.card is not None
     assert pipe.process(Event("a1", "2026-11-10T09:20:00+09:00", "approval",
                               {"event_ref": "e04", "choice": "approve"})) == [] and outbox_lines(outbox) == []
 
@@ -667,7 +720,9 @@ def test_deadline_memo_may_state_the_episode_deadline_and_fit_day(tmp_path, prof
     d = out[-1]
     assert (d.event_id, d.decision, d.reason_code, d.verified) == ("nb01", "act", "deadline_near", True)
     assert d.card.next_step == "기한: 2027-01-31"
-    assert (d.kakao_draft, d.approval) == ((memo, "pending") if kept else ("", ""))
+    # a memo with another date is dropped, and code's memo over the card takes its place (R85)
+    expected = (memo, "model") if kept else (code_memo(pipe.runner, d, "nb01"), "code")
+    assert (d.kakao_draft, d.memo_origin, d.approval) == (*expected, "pending")
 
 
 # ---- the first message: settings, history and code-extracted key lines come along -----------------
@@ -1286,9 +1341,12 @@ def test_kakao_memo_never_carries_a_link_or_phone(tmp_path):
     for n, memo in enumerate(["대장내시경 조직검사 결과가 나왔습니다. '결과 확인: https://synth-result.example/r/1120'",
                               "대장내시경 조직검사 결과가 나왔습니다. '문의: 000-0000-0000'"]):
         pipe, d = _hostile_result(tmp_path / str(n), memo)
-        assert (d.decision, d.reason_code, d.verified, d.kakao_draft, d.approval) == ("act", "new_result", True, "", "")
+        code = code_memo(pipe.runner, d, "h1")  # R85: code's memo over the card, whose title has no link (R47)
+        assert not CONTACT.search(code) and (d.decision, d.reason_code, d.verified, d.kakao_draft, d.approval) == (
+            "act", "new_result", True, code, "pending")
         assert d.card is not None and trace(tmp_path / str(n), "h1")["memo_dropped"] == "contact_info"
-        assert run_more(pipe, [approval("a1", "h1", "approve")]) == [] and outbox_lines(tmp_path / str(n)) == []
+        assert [r.approval for r in run_more(pipe, [approval("a1", "h1", "approve")])] == ["approved"]
+        assert [x["text"] for x in outbox_lines(tmp_path / str(n))] == [code]
 
     class PhoneInMemo(TemplateRunner):  # code's own memo with a phone number in it: dropped by the verifier
         def __call__(self, event, ctx):

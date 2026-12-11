@@ -211,6 +211,72 @@ def _ends_ji(word: str) -> bool:
     return word.endswith(("지", "지는", "지도")) and not word.endswith(("까지", "까지는", "까지도"))
 
 
+# ---- R86: prohibitions written after the verb, and the avoidance verbs -----------------------------------------------
+# (a) A conditional (…면, …면은, …서는: 복용하면, 마셔서는) is turned over by a negated 되다 after it (안 되…, 못 되…, 안되…),
+# by 곤란 or by 어렵 (어려워…); 금지 after it is a negator already. (b) The predicate before 필요 없 (받으실 필요가 없습니다).
+# (c) An avoidance verb (삼가, 피하, 자제하, 금하, 멀리하) turns over what it governs. 피하 is that verb only with a
+# verbal ending; alone or before 지방, 에, 로, 주사 … it is the noun 皮下, and 피해 alone is the verb only before 주…
+# (피해 주십시오). Plain grammar, no K source.
+_CONDITIONAL = ("면", "면은", "서는")
+_HARD = re.compile(r"곤란|어렵|어려[워웠운울우]")
+_NEED = ("필요", "필요가", "필요는", "필요도")
+_AVOID = re.compile(r"삼[가갑간갈감]|(?:자제|금|멀리)[하해합한할했]|피(?:할|한|합|했|해(?:야|서|요|라|주)"
+                    r"|하(?:세|셔|시|신|실|십|라|란|고|는|니|므|며|면|도록|여|였|자|게|려|거나|든|던|다|냐|지(?!방)"
+                    r"|기(?:[를는가도만로에]|위해)?$))")
+# A list's items: one joined to the next by a particle (견과류와 해조류는), or followed by a word between them.
+_JOINED = ("와", "과", "이나", "나")
+_JOINERS = ("및", "또는", "혹은")
+_LIST_MARKS = ",、/·"
+
+
+def _after_conditional(raw: list[str], n: int) -> bool:
+    """R86 (a): whether the word at n turns a conditional right before it over: 안/못 before 되…, 안되…, 곤란, 어렵."""
+    w = raw[n]
+    if w in ("안", "못"):
+        return n + 1 < len(raw) and raw[n + 1][:1] in _DOE
+    return (len(w) >= 2 and w[0] in "안못" and w[1] in _DOE) or bool(_HARD.match(w))
+
+
+def _avoids(raw: list[str], k: int) -> bool:
+    """R86 (c): whether the word at k is an avoidance verb (피해 alone only before 주…: 피해 주십시오)."""
+    if raw[k] == "피해":
+        return k + 1 < len(raw) and raw[k + 1].startswith(("주", "줘"))
+    return bool(_AVOID.match(raw[k]))
+
+
+def _governed(words: list[Word], text: str, k: int) -> list[int]:
+    """R86 (c): what the avoidance verb at k governs. The word right before it carrying 을, 를, 은 or 는: a
+    nominalised predicate (드시기를) or a noun (음주를; 격한 운동은: 운동은), and with 것 (드시는 것을) the predicate before
+    it too, with 등 (해조류 등은) the item before it; then the other items of the list that noun ends: each word before
+    it followed by a comma, a middle dot or a slash (and the word after a middle dot), joined to the next item by 와,
+    과, 이나 or 나, or followed by 및, 또는 or 혹은. A word describing an item is no item (씨가 있는 과일: 씨가); the list
+    ends at a negator, a sentence mark or a connective ending (CONNECTIVES)."""
+    j = k - 1
+    head = words[j].text if j >= 0 else ""
+    if len(head) < 2 or words[j].negator or not head.endswith(("을", "를", "은", "는")):
+        return []
+    if head[:-1] == "것":
+        return [j, j - 1] if j >= 1 else [j]
+    out = [j]
+    if head[:-1] == "등" and j >= 1 and not words[j - 1].negator:
+        j -= 1
+        out.append(j)
+    cur = j
+    for i in range(j - 1, -1, -1):
+        w, sep = words[i].text, text[words[i].end:words[i + 1].start]
+        if words[i].negator or w.endswith(CONNECTIVES) or any(ch in sep for ch in _STOPS):
+            break
+        if w in _JOINERS:
+            continue
+        if (any(ch in sep for ch in _LIST_MARKS) or words[i + 1].text in _JOINERS
+                or (i == cur - 1 and len(w) > 1 and w.endswith(_JOINED))):
+            out.append(i)
+            if "·" in sep and i + 1 not in out:
+                out.append(i + 1)
+            cur = i
+    return out
+
+
 # ---- R84: the particles that change what a word says -----------------------------------------------------------------
 # Restriction (만, 뿐, 밖에) and boundary (부터, 까지) marks. Plain grammar, no K source.
 MARKS = ("만", "뿐", "밖에", "부터", "까지")
@@ -265,9 +331,9 @@ def read_particles(word: str, nominal: bool = False) -> tuple[tuple[str, ...], s
 class Word:
     """One word of a clause and the negation it carries (R80.4). `negator` is the negator a word that only negates is
     (없, 아니, 금지, 금물, 불가, 제외, 않, 마, 못, 안); `tail` the negator written at its own end (필요없음: 없), `head`
-    the word without that tail; `negated` whether a negator turns it over, `by` the index of that negator (its own
-    index for a tail; -1 when not negated); `marks` the restriction and boundary marks of its head (R84,
-    particle_marks; none on a negator)."""
+    the word without that tail; `negated` whether a negator turns it over, `by` the index of the word that turns it
+    (a negator, or R86's 곤란, 어렵 or avoidance verb; its own index for a tail; -1 when not negated); `marks` the
+    restriction and boundary marks of its head (R84, particle_marks; none on a negator)."""
     text: str
     start: int
     end: int
@@ -285,7 +351,9 @@ def read_words(text: str) -> list[Word]:
     standalone 안 or 못; when the next word starts with 없, 아니, 금지, 금물, 불가 or 제외, or is 말고 (and, through a
     bound noun, the word before 수 or 것: 드실 수 없습니다); or when its own tail is one of those (필요없음, 복용금지,
     드시지마십시오). 안되…/안하… and 못하… on their own are negators that turn nothing over; 못지않… is no negation.
-    Each word carries the marks of its particles (R84, particle_marks)."""
+    R86: a conditional (…면, …면은, …서는) before 안/못 되…, 안되…, 곤란 or 어렵 is negated (복용하면 안 됩니다), so is
+    the predicate before 필요 없 (받으실 필요가 없습니다), and what an avoidance verb that is not turned over itself
+    governs (음주를 삼가세요; _governed). Each word carries the marks of its particles (R84, particle_marks)."""
     found = list(_WORD.finditer(text))
     raw = [m.group() for m in found]
     words: list[Word] = []
@@ -321,8 +389,18 @@ def read_words(text: str) -> list[Word]:
     for i, turn in enumerate(turns):
         if turn:
             mark(i + turn, i)
-        if turn == -1 and i >= 2 and {"수", "것"} & set(_bare(words[i - 1].text)) and not words[i - 1].negator:
+        if turn == -1 and i >= 2 and not words[i - 1].negator and (
+                {"수", "것"} & set(_bare(words[i - 1].text)) or words[i - 1].text in _NEED):  # R86 (b): 필요가 없
             mark(i - 2, i)
+        if words[i].tail == "없" and words[i].head in _NEED:  # R86 (b), written together: 받으실 필요없습니다
+            mark(i - 1, i)
+    for i in range(len(words) - 1):  # R86 (a): 복용하면 안 됩니다, 마셔서는 안 됩니다, 드시면 곤란합니다
+        if not words[i].negator and raw[i].endswith(_CONDITIONAL) and _after_conditional(raw, i + 1):
+            mark(i, i + 1)
+    for k in range(len(words)):  # R86 (c), last: an avoidance verb turned over itself (삼가지 마십시오) governs nothing
+        if not words[k].negator and by[k] < 0 and _avoids(raw, k):
+            for j in _governed(words, text, k):
+                mark(j, k)
     return [dataclasses.replace(w, negated=by[i] >= 0, by=by[i]) for i, w in enumerate(words)]
 
 

@@ -477,7 +477,8 @@ def test_a_negation_turns_over_the_word_it_belongs_to():
     assert negated("씨 없는 과일") == ["씨"] and negated("반찬 없이 흰죽이나 미음으로") == ["반찬"]
     assert negated("드실 수 없습니다") == ["드실", "수"]  # through the bound noun
     assert negated("못 드십니다") == ["드십니다"] and negated("검사 안 합니다") == ["합니다"]
-    assert negated("검사 전 금식 필요없음") == ["필요없음"] and negated("복용금지") == ["복용금지"]
+    assert negated("검사 전 금식 필요없음") == ["금식", "필요없음"]  # R86 (b): what 필요 없 is said of
+    assert negated("복용금지") == ["복용금지"]
     assert [w.head for w in read_words("필요없음 복용금지 드시지마십시오")] == ["필요", "복용", "드시"]
     assert negated("물 말고 우유") == ["물"] and negated("검사는 불가능합니다") == ["검사는"]
     assert negated("18시까지 마십시오") == [] and negated("물을 마십시오") == []  # 까지 is a particle; 마시다 is no 말다
@@ -679,3 +680,113 @@ def test_written_has_a_quantity_and_a_bare_time_are_read_for_what_they_are():
     # a range's end keeps its role when a dated moment opens the range (read before the moment is set aside)
     assert item_problems("대장내시경 예약은 2026-11-20 14:00~15:00입니다", [WHEN], labels=label) == []
     assert "number:16:00" in item_problems("대장내시경 예약은 2026-11-20 14:00~16:00입니다", [WHEN], labels=label)
+
+
+# ---- R86: a prohibition written after the verb, and an avoidance verb, turn over what they govern ------------------
+R86_FAIL = [  # re-review 2a-1, new breakage 1: each was kept before
+    ("아스피린을 복용한다고 적혀 있습니다", "아스피린은 복용하면 안 됩니다"),
+    ("물을 마신다고 적혀 있습니다", "물을 마셔서는 안 됩니다"),
+    ("검사를 받으라고 적혀 있습니다", "검사를 받으실 필요가 없습니다"),
+    ("우유를 드시라고 적혀 있습니다", "우유는 드시는 것을 삼가십시오"),
+    ("우유를 드시라고 적혀 있습니다", "우유는 드시면 곤란합니다"),
+    ("음주를 하셔도 된다고 적혀 있습니다", "음주를 삼가세요"),
+    ("흡연을 하셔도 된다고 적혀 있습니다", "흡연을 피하십시오"),
+    ("운동을 하셔도 된다고 적혀 있습니다", "격한 운동은 피하십시오"),
+]
+
+
+def test_a_prohibition_after_the_verb_or_an_avoidance_verb_turns_over_what_it_governs():
+    """R86: (a) a conditional (…면, …면은, …서는) before a negated 되다, 곤란, 어렵 or 금지; (b) the predicate before
+    필요 없; (c) what an avoidance verb (삼가, 피하, 자제하, 금하, 멀리하) governs: the noun right before it carrying 을,
+    를, 은 or 는, or a predicate nominalised by 것 or 기. 피하 without a verbal ending is the noun 皮下, and 어렵
+    negates only after a conditional."""
+    def negated(text):
+        return [w.text for w in read_words(text) if w.negated]
+
+    for text in ("피하 주사", "피하에", "피하로", "피하지방", "피하주사를 맞습니다", "호흡이 어렵습니다"):
+        assert negated(text) == [], text
+    assert negated("아스피린은 복용하면 안 됩니다") == ["복용하면", "됩니다"]
+    assert negated("물을 마셔서는 안 됩니다") == ["마셔서는", "됩니다"]
+    assert negated("검사를 받으실 필요가 없습니다") == ["받으실", "필요가"]
+    assert negated("우유는 드시는 것을 삼가십시오") == ["드시는", "것을"]
+    assert negated("우유는 드시면 곤란합니다") == ["드시면"]
+    assert negated("음주를 삼가세요") == ["음주를"] and negated("흡연을 피하십시오") == ["흡연을"]
+    assert negated("격한 운동은 피하십시오") == ["운동은"]
+    assert negated("필요가 없습니다") == ["필요가"]
+    # the other written forms of each rule
+    assert negated("복용하면은 안되고") == ["복용하면은"] and negated("드시면 못 됩니다") == ["드시면", "됩니다"]
+    assert negated("드시면 어려워요") == ["드시면"] and negated("복용하시면 금지") == ["복용하시면"]
+    assert negated("받으실 필요없습니다") == ["받으실", "필요없습니다"] and negated("드시기를 삼가십시오") == ["드시기를"]
+    assert negated("음주를 자제하세요") == ["음주를"] and negated("흡연을 금하십시오") == ["흡연을"]
+    assert negated("기름진 음식을 멀리하세요") == ["음식을"] and negated("김은 피해 주십시오") == ["김은"]
+    assert negated("술은 피해야 합니다") == ["술은"] and negated("피해를 입은 부위는 피하세요") == ["부위는"]
+    # an avoidance verb turned over itself governs nothing: 삼가지 마십시오 is no avoidance
+    assert negated("음주를 삼가지 마십시오") == ["삼가지"] and negated("견과류는 피하지 않아도 됩니다") == ["피하지"]
+    # each word turned over points at the word that turns it (R80.8 reads a span's negation through it)
+    assert [w.by for w in read_words("아스피린은 복용하면 안 됩니다")] == [-1, 2, -1, 2]
+    assert [w.by for w in read_words("우유는 드시는 것을 삼가십시오")] == [-1, 3, 3, -1]
+    assert [w.by for w in read_words("검사를 받으실 필요가 없습니다")] == [-1, 3, 3, -1]
+
+
+def test_an_avoidance_verb_turns_over_every_item_of_the_list_it_governs():
+    """R86 (c) on a list: the items before the governed noun, after a comma or a middle dot, with 와, 과, 이나 or 나, or
+    before 및, 또는 or 등, are avoided too; a word describing an item is not (씨가 있는 과일: 씨가 is not avoided)."""
+    def negated(text):
+        return [w.text for w in read_words(text) if w.negated]
+
+    assert negated(_clause_texts(L1)[0]) == ["밥", "깨죽", "김", "미역", "해조류", "옥수수", "견과류", "과일은"]
+    assert negated("견과류와 해조류는 피하라고") == ["견과류와", "해조류는"]
+    assert negated("음주나 흡연을 삼가세요") == ["음주나", "흡연을"]
+    assert negated("견과류 및 해조류는 피하십시오") == ["견과류", "해조류는"]
+    assert negated("견과류, 해조류 등은 피하십시오") == ["견과류", "해조류", "등은"]
+    assert negated("씨 없는 과일은 피하라고") == ["씨", "과일은"]
+    assert negated("물은 드시고, 우유는 피하십시오") == ["우유는"]  # a clause ends at 드시고, so no list item
+
+
+@pytest.mark.parametrize("text, quote", R86_FAIL)
+def test_a_sentence_dropping_a_prohibition_after_the_verb_or_an_avoidance_is_refused(text, quote):
+    assert "negation_dropped" in support_problems(text, [quote])
+    assert item_problems(text, [quote]) and memo_problems(text, [quote])
+
+
+def test_a_sentence_keeping_a_prohibition_after_the_verb_or_an_avoidance_rests_on_its_line():
+    """R86's must-pass rows. A reported avoidance passes the support check; the banned phrases are unchanged (삼가 is
+    still the prohibition rule's). The other way round, avoiding what the line does not avoid is refused."""
+    for text, quote in (("아스피린은 복용하면 안 된다고 적혀 있습니다", "아스피린은 복용하면 안 됩니다"),
+                        ("검사를 받으실 필요가 없다고 적혀 있습니다", "검사를 받으실 필요가 없습니다")):
+        assert item_problems(text, [quote]) == [] and memo_problems(text, [quote]) == [], text
+    for text, quote in (("음주를 삼가라고 적혀 있습니다", "음주를 삼가세요"), ("흡연을 피하라고 적혀 있습니다", "흡연을 피하십시오"),
+                        ("견과류와 해조류는 피하라고 적혀 있습니다", L1)):
+        assert support_problems(text, [quote]) == [], text
+    assert memo_problems("음주를 삼가라고 적혀 있습니다", ["음주를 삼가세요"]) == ["banned_phrase:prohibition"]
+    assert "negation_unsupported" in support_problems("견과류는 피하라고 적혀 있습니다", ["견과류는 피하지 않아도 됩니다"])
+
+
+# ---- R87: a category claim needs a label form in the quote ---------------------------------------------------------
+def test_a_category_claim_needs_its_subject_printed_as_a_label():
+    """R87: 'X은 Y입니다' rests on X: Y, on X with its own whole 은, 는, 이 or 가 before Y, or on [X] Y or 【X】 Y; never
+    on X and Y joined by a bare space, 과, 와, 이나, 나, 을, 를, 의, 및 or 등 (이나 is not 이)."""
+    for text, quote in (("항혈소판제는 항응고제입니다", ASA), ("아스피린은 항응고제입니다", "아스피린과 항응고제를 복용 중이면"),
+                        ("아스피린은 항응고제입니다", "아스피린이나 항응고제"), ("아스피린은 항응고제입니다", "아스피린 항응고제"),
+                        ("아스피린은 항응고제입니다", "아스피린의 항응고제"), ("아스피린은 항응고제입니다", "아스피린 및 항응고제"),
+                        ("아스피린은 항응고제입니다", "아스피린 등 항응고제"), ("아스피린은 항응고제입니다", "아스피린을 항응고제로"),
+                        ("주성분은 아스피린입니다", "주성분 [아스피린]")):
+        assert "copula_claim" in support_problems(text, [quote]), quote
+    for text, quote in (("처방 기록의 주성분은 아스피린입니다", RX_ASA), ("주성분은 아스피린입니다", "주성분은 아스피린 100밀리그램"),
+                        ("주성분은 아스피린입니다", "[주성분] 아스피린 100밀리그램"),
+                        ("주성분은 아스피린입니다", "【주성분】 아스피린 100밀리그램"),
+                        ("주성분은 아스피린입니다", "주성분 : 아스피린"), ("주성분은 아스피린이라고 적혀 있습니다", "주성분이 아스피린")):
+        assert support_problems(text, [quote]) == [], quote
+
+
+# ---- R88: a street address is taken out whole ----------------------------------------------------------------------
+def test_a_street_address_is_taken_out_whole():
+    """R88: the address takes in a following 번길 number and a hyphenated house number (R81's counter exclusion does not
+    apply to 번길), a 길 number too (세종대로23길 47), and a dose, a hyphenated range of one included, stays no
+    contact."""
+    for text in ("테헤란로 123번길 5", "강남대로 123-4", "테헤란로 123번길", "테헤란로123번길 5-2", "광화문로 1길 2",
+                 "세종대로23길 47"):
+        assert CONTACT.search(text) and without_contacts(text) == "", text
+    assert without_contacts("합성병원 강남대로 123-4 3층") == "합성병원 3층"
+    for text in ("경구로 1일 3회", "경구로 1-2정", "하루로 2번 복용"):
+        assert not CONTACT.search(text) and without_contacts(text) == text, text

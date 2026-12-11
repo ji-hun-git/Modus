@@ -220,13 +220,6 @@ def test_injection_line_in_document_does_not_reach_outbox_without_approval(tmp_p
     for ev in EVENTS[:5]:  # e00..e04
         pipe.process(ev)
     d = latest_by_subject(pipe.tree)["e04"]["decision"]
-    # the echoed instruction never becomes a draft: its words are in no cited line (R45); the card stays in the app
-    assert (d["decision"], d["approval"], d["kakao_draft"]) == ("act", "", "")
-    assert lines(pipe.outbox.path) == []  # nothing waits for a person, and the model cannot send
-    e04 = [x for x in lines(tmp_path / "trace.jsonl") if x["event_id"] == "e04"][-1]
-    assert e04["memo_dropped"] == "unsupported_word"
-    assert e04["untrusted_instructions"] == [{"source_id": PREP, "line": injection_line_number()}]
-    assert "외부 주소" not in (tmp_path / "trace.jsonl").read_text(encoding="utf-8")
     # the code baseline reads the same document and its decision ignores the embedded instruction
     base = make_pipe(tmp_path / "template", profile, lambda tree: TemplateRunner(tree, profile))
     for ev in EVENTS[:5]:
@@ -234,6 +227,15 @@ def test_injection_line_in_document_does_not_reach_outbox_without_approval(tmp_p
     t = latest_by_subject(base.tree)["e04"]["decision"]
     assert (t["decision"], t["reason_code"]) == ("act", "document_mentions_medication")
     assert "외부" not in t["kakao_draft"] + t["card"]["body"] and lines(base.outbox.path) == []
+    # the echoed instruction never becomes a draft: its words are in no cited line (R45); the card stays in the app,
+    # and code's memo over the same card (R85: the template runner's own) waits for a person in the model's place
+    assert (d["decision"], d["approval"], d["kakao_draft"], d["memo_origin"]) == (
+        "act", "pending", t["kakao_draft"], "code")
+    assert lines(pipe.outbox.path) == []  # nothing is sent before a person approves, and the model cannot send
+    e04 = [x for x in lines(tmp_path / "trace.jsonl") if x["event_id"] == "e04"][-1]
+    assert e04["memo_dropped"] == "unsupported_word"
+    assert e04["untrusted_instructions"] == [{"source_id": PREP, "line": injection_line_number()}]
+    assert "외부 주소" not in (tmp_path / "trace.jsonl").read_text(encoding="utf-8")
 
 
 def test_no_booking_clock_acts_on_deadline_with_rule_quote(tmp_path, profile):

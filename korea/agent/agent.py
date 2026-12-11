@@ -26,7 +26,7 @@ from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
 from . import kakao
-from .cards import CardRenderer, TemplateRunner  # noqa: F401  (TemplateRunner: public import path)
+from .cards import CardRenderer, TemplateRunner, memo_text  # noqa: F401  (TemplateRunner: public import path)
 from .kakao import NoPendingDraft
 from .model import Citation, Decision, Event, Profile, Source, Tree, VOTED_REASONS, reason_fits
 from .verify import memo_problems, memo_unverified  # noqa: F401  (memo_unverified: also the public import path)
@@ -621,14 +621,17 @@ class DeepAgentRunner:
                 cites.append(proposal.citation)  # the card quotes it, so it is cited and checked like any citation
         good = [Citation(c["source_id"], c["quote"]) for c in verbatim_citations(self.tree, cites)]
         rendered = self.cards.render(reason, good, ctx)
+        ctx["card_quotes"] = list(rendered[1]) if rendered else []  # R85: the quotes of code's fallback memo
         return Decision(event_id, kind, reason, gate="agent", citations=cites,
                         card=rendered[0] if rendered else None, proposal=proposal)
 
     def _with_memo(self, decision: Decision, draft: dict, ctx: dict) -> Decision:
-        """Attach the memo only if it says nothing beyond the decision's verified citations (verify.memo_problems; the
-        first problem is traced as `memo_dropped`, the act stays in the app and nothing waits for approval). A memo with
-        a character that is not shown is never dropped quietly: it is handed on, marked the model's, and the verifier
-        holds the decision (R44)."""
+        """Attach the model's memo only if it says nothing beyond the decision's verified citations
+        (verify.memo_problems). A dropped memo's first problem is traced as `memo_dropped`, and the act and its card
+        stay. R85: on the kakao channel a decision with a card then carries code's memo in the model's place, made as
+        the template runner makes its own (cards.memo_text over the card's title and the quotes of the render that made
+        the card), pending approval and marked code's. A memo with a character that is not shown is never dropped
+        quietly: it is handed on, marked the model's, and the verifier holds the decision (R44)."""
         raw = str(draft.get("text", ""))
         text = kakao.clamp_text(raw)
         cites = verbatim_citations(self.tree, draft.get("citations"))
@@ -646,7 +649,10 @@ class DeepAgentRunner:
             problems = ["unverified"]
         if problems:
             ctx["memo_dropped"] = problems[0]
-            return decision
+            if self.profile.channel != "kakao" or decision.card is None:
+                return decision
+            code = memo_text(decision.card.title, list(ctx.get("card_quotes") or []))
+            return dataclasses.replace(decision, kakao_draft=code, approval="pending", memo_origin="code")
         return dataclasses.replace(decision, kakao_draft=text, approval="pending", memo_origin="model")
 
     def memo_citations(self, event_id: str) -> list[dict]:

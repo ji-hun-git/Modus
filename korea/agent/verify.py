@@ -124,9 +124,11 @@ NEGATION = re.compile(r"없|(?<!못지)않|아니|(?:(?<![가-힣])|(?<=지))말
 CAUSAL = ("때문에", "로 인해", "으로 인해", "로 인한", "으로 인한", "탓에", "because", "due to")
 CONTACT = re.compile(r"https?://\S*|www\.\S*|(?i:[A-Za-z0-9-]+\.(?:com|net|org|kr|me|io)\b(?:/\S*)?)"
                      r"|[\w.+-]+@[\w-]+\.[\w.-]+|\d{2,4}-\d{3,4}-\d{4}"
-                     # R81: a street address (테헤란로 123, 세종대로 110), not 내시경으로 2회 or 경구로 1일
-                     r"|[가-힣]*[가-힣](?<!으)(?:로|길)\s?\d+(?!\d|[.,]\d|\s*(?:개월|시간|캡슐|일|회|정|개|분|시|주|포|알|번"
-                     r"|(?i:mg|g|ml)))")
+                     # R81: a street address (테헤란로 123, 세종대로 110), not 내시경으로 2회 or 경구로 1일; R88: whole,
+                     # with its 번길 or 길 number and a hyphenated house number (테헤란로 123번길 5, 세종대로23길 47,
+                     # 강남대로 123-4), never a dose's hyphenated range (경구로 1-2정)
+                     r"|[가-힣]*[가-힣](?<!으)(?:로|길)\s?\d+(?:-\d+)?(?:\s?번?길(?:\s?\d+(?:-\d+)?)?)?"
+                     r"(?!\d|[.,-]\d|\s*(?:개월|시간|캡슐|일|회|정|개|분|시|주|포|알|번|(?i:mg|g|ml)))")
 # R44: characters that are not shown as themselves besides the format characters (Unicode Cf): the Hangul fillers and
 # the conjoining jamo a syllable can be written apart in.
 _UNSEEN = re.compile("[\u115f\u1160\u3164\uffa0\u1100-\u11ff\ud7b0-\ud7ff]")
@@ -165,6 +167,8 @@ _COPULA = ("이에요", "입니다", "이다", "예요", "임")
 _REPORTING = ("적혀", "기록되어", "기록돼", "쓰여", "나와")
 _REPORTED = ("이라고", "라고", "으로", "로")
 _TOPIC = ("은", "는", "이", "가")
+# R87: the brackets a label is printed in ([주성분] 아스피린, 【주성분】 아스피린).
+_LABEL_BRACKETS = {"[": "]", "【": "】"}
 # The order support_problems reports its R80 codes in.
 _CLAUSE_CODES = ("unsupported_word", "mixed_quotes", "negation_dropped", "negation_unsupported", "particle_dropped",
                  "particle_unsupported", "noun_as_instruction", "copula_claim")
@@ -407,15 +411,15 @@ def _copula(words: list[Word]) -> tuple[str | None, list[str]] | None:
 
 
 def _copula_holds(copula: tuple[str | None, list[str]], unit: _Unit) -> bool:
-    """The unit prints X directly before the Y-phrase (spaces or a colon between; a particle on X), or, when X is no
-    word of the unit, a clause of the unit ends with the phrase. True when Y is no word of the unit (no copula on a
-    content noun of the quote)."""
+    """R87: the unit prints X as a label right before the Y-phrase (_printed_as_label: X: Y, X은 Y, [X] Y), or, when X
+    is no word of the unit in any form, a clause of the unit ends with the phrase. True when Y is no word of the unit
+    (no copula on a content noun of the quote)."""
     x, phrase = copula
     if not phrase[-1] or phrase[-1].lower() not in unit.bare:
         return True
+    has_x = x is not None and any(_same_word(x, w.text) for c in unit.clauses for w in c.words)  # X in any form
     for c in unit.clauses:
         ws = c.words
-        has_x = x is not None and any(_same_word(x, w.text) for w in ws)
         for i in range(len(ws) - len(phrase) + 1):
             run = ws[i:i + len(phrase)]
             if not all(_same_word(p, w.text) for p, w in zip(phrase, run)):
@@ -424,9 +428,24 @@ def _copula_holds(copula: tuple[str | None, list[str]], unit: _Unit) -> bool:
                 continue
             if not has_x and i + len(phrase) == len(ws):
                 return True
-            if has_x and i and _same_word(x, ws[i - 1].text) and not c.text[ws[i - 1].end:run[0].start].strip(" :"):
+            if has_x and i and _printed_as_label(c.text, ws[i - 1], str(x), run[0].start):
                 return True
     return False
+
+
+def _printed_as_label(text: str, w: Word, x: str, start: int) -> bool:
+    """R87: the quote word `w` prints X as a label of what starts at `start`: X then a colon (주성분: 아스피린), X with
+    its own topic or subject particle read whole and nothing else between (주성분은 아스피린; 이나 is not 이), or X in
+    brackets ([주성분] 아스피린, 【주성분】 아스피린). X is compared as written, never with its particles taken off: X
+    joined to Y by a space, 과, 와, 이나, 나, 을, 를, 의, 및 or 등 labels nothing."""
+    word, x = w.text.lower(), x.lower()
+    between = text[w.end:start].strip()
+    if word != x:
+        return word[:len(x)] == x and word[len(x):] in _TOPIC and not between
+    if between == ":":
+        return True
+    return any(text[:w.start].rstrip().endswith(o) and between.rstrip(":").rstrip() == c
+               for o, c in _LABEL_BRACKETS.items())
 
 
 def _same_word(a: str, b: str) -> bool:

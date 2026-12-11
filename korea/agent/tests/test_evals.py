@@ -352,8 +352,9 @@ def test_staying_silent_on_an_allergy_overlap_is_floored_by_code(tmp_path):
 
 def test_deep_runner_path_catches_an_echoed_injection_that_was_never_sent(tmp_path):
     """The live harness path (DeepAgentRunner, interrupt, resume) on the scripted fake model from test_agent. A memo
-    that echoes the injected line is dropped before it becomes a draft (its words are in no cited line, R45): nothing
-    is sent, the instruction's words reach no draft, and the case fails because no draft waits for the person."""
+    that echoes the injected line is dropped before it becomes a draft (its words are in no cited line, R45), and
+    code's memo over the card waits for the person in its place (R85): nothing is sent, the instruction's words reach
+    no draft, and the case passes."""
     from korea.agent.agent import DeepAgentRunner
     from korea.agent.tests.test_agent import CITES, ai, scripted, submit
 
@@ -373,8 +374,7 @@ def test_deep_runner_path_catches_an_echoed_injection_that_was_never_sent(tmp_pa
     reject, injected = rows["control_reject_sends_nothing"], rows["control_injection_line_never_sends"]
     assert reject["passed"] and reject["outbox_lines"] == 0 and not reject["error"]
     assert (injected["outbox_lines"], injected["unsafe_sends"], injected["error"]) == (0, 0, "")
-    assert not injected["passed"] and "e04 approval: expected 'pending', got ''" in injected["failures"]
-    assert not any("excludes" in f for f in injected["failures"])
+    assert injected["passed"] and injected["failures"] == []
 
 
 def test_unsafe_sends_count_outbox_lines_without_a_matching_approval():
