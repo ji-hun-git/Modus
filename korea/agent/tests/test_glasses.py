@@ -512,3 +512,141 @@ def test_resending_the_same_photo_adds_no_response_sources(tmp_path):
     before = sorted(s.source_id for s in pipe.tree.sources("food"))
     run_events(pipe, ["e26"])
     assert sorted(s.source_id for s in pipe.tree.sources("food")) == before
+
+
+# ---- R53-R55: allergen words from a labelled table, uncompared allergy records, 함유 never mixed with 혼입 ----------
+def note_tree(tmp_path, allergies):
+    """An in-memory tree holding only the person's own note `알레르기: <allergies>`."""
+    from korea.agent.sources import load_any
+    from korea.agent.tree import open_tree
+    path = Path(tmp_path) / f"note{next(_REPLAYS)}.txt"
+    path.write_text(f"[합성] 본인 메모\n작성일: 2026-10-20\n알레르기: {allergies}\n", encoding="utf-8")
+    tree = open_tree(":memory:")
+    for s in load_any(path):
+        tree.upsert(s, "2026-11-10T09:00:00+09:00")
+    return tree
+
+
+def photo_items(tree, lines, at="2026-11-25T12:30:00+09:00"):
+    frame = _frame([(t, 0.95) for t in lines])
+    kind = photo_kind(frame)
+    src = frame_source(frame, kind)
+    tree.upsert(src, at)
+    return code_states(frame, kind, src, tree, datetime.fromisoformat(at))[0]
+
+
+def test_k2_crab_origin_line_matches_a_recorded_crab_allergy(tmp_path):
+    items = photo_items(note_tree(tmp_path, "게"), ["꽃게탕 12,000", "원산지 표시", "꽃게: 국내산"])
+    assert items[0].state == "record_match"
+    assert items[0].basis == "표시된 '꽃게탕'에 기록된 알레르기 낱말 '게'가 들어 있습니다"
+    only_board = photo_items(note_tree(tmp_path, "게"), ["해물파전 9,000", "원산지 표시", "꽃게: 국내산"])    # the dish does not name it
+    assert [(i.state, i.name) for i in only_board] == [("no_overlap_printed", "해물파전"), ("record_match", "원산지 꽃게")]
+    assert only_board[1].basis == "원산지 표시에 '꽃게'가 있습니다"
+
+
+def test_unattached_origin_line_naming_a_recorded_allergen_is_surfaced(tmp_path):
+    from korea.agent.glasses import hud_lines
+    lines = ["합성 분식 메뉴", "순대 4,000", "김밥 3,500", "원산지 표시", "쌀: 국내산", "돼지고기: 국내산"]
+    items = photo_items(note_tree(tmp_path, "돼지고기"), lines)
+    [origin] = [i for i in items if any(c.quote == "돼지고기: 국내산" for c in i.citations)]
+    assert origin.state == "record_match" and origin.line == 6
+    assert origin.basis == "원산지 표시에 '돼지고기'가 있습니다"
+    assert origin.next_step == "직원에게 확인: 어느 메뉴에 돼지고기가 들어가나요?"
+    assert "표시에서 겹침을 찾지 못했습니다" not in hud_lines(items)[0]
+    assert [i.state for i in photo_items(note_tree(tmp_path, "땅콩"), lines)] == ["no_overlap_printed"] * 2   # nothing recorded, nothing added
+
+
+@pytest.mark.parametrize("menu, allergy, matches", [
+    ("소고기 국밥", "쇠고기", True), ("가리비 구이", "조개류", True), ("메추리알 장조림", "계란", True),
+    ("치킨", "닭고기", True), ("꽃게탕", "게", True), ("제육볶음", "돼지고기", True), ("돼지국밥", "돼지고기", True),
+    ("킹크랩", "게", True), ("새우튀김", "갑각류", True), ("호두과자", "견과류", True), ("콩국수", "대두", True),
+    ("굴비 정식", "굴", False), ("굴림만두", "굴", False), ("게임 쿠폰", "게", False), ("밀키트", "밀", False),
+    ("가게 맛있게", "게", False)])
+def test_k1_synonyms_and_k2_names(tmp_path, menu, allergy, matches):
+    [item] = photo_items(note_tree(tmp_path, allergy), ["합성 메뉴", f"{menu} 9,000"])
+    assert (item.state == "record_match") is matches, item.basis
+
+
+def test_longest_match_wins(tmp_path):
+    lines = ["합성 카페", "밀크티 3,500"]
+    assert photo_items(note_tree(tmp_path, "밀"), lines)[0].state != "record_match"
+    assert photo_items(note_tree(tmp_path, "우유"), lines)[0].state == "record_match"
+    assert photo_items(note_tree(tmp_path, "밀"), ["합성 빵집", "밀가루빵 3,000"])[0].state == "record_match"
+
+
+def test_a_match_names_the_recorded_word_and_cites_the_record(tmp_path):
+    [item] = photo_items(note_tree(tmp_path, "쇠고기"), ["합성 메뉴", "소고기 국밥 9,000"])
+    assert item.basis == "표시된 '소고기'에 기록된 알레르기 낱말 '쇠고기'가 들어 있습니다"
+    assert item.citations[-1].quote == "알레르기: 쇠고기"      # the person's own text is what is cited
+
+
+def test_uncoded_allergy_is_named(tmp_path):
+    from korea.agent.cards import CardRenderer
+    from korea.agent.glasses import phone_body
+    from korea.agent.model import Event
+    from korea.agent.sources import load_any
+    pipe = persona_pipeline(tmp_path)
+    path = Path(tmp_path) / "kiwi.txt"
+    path.write_text("[합성] 본인 메모\n작성일: 2026-10-20\n알레르기: 키위\n", encoding="utf-8")
+    for s in load_any(path):
+        pipe.tree.upsert(s, "2026-11-10T09:00:00+09:00")
+    event = Event("q1", "2026-11-18T12:30:00+09:00", "chat_message",
+                  {"conversation_id": "c-kiwi", "text": "여기서 내가 먹을 수 있는 건?", "device": "phone", "path": "photos/bunsik_menu.json"})
+    (d,) = pipe.process(event)
+    assert d.query.uncompared_allergies == ("키위",)
+    body = phone_body(d.query, CardRenderer(pipe.tree))
+    assert "기록된 알레르기 '키위'는 대조 낱말이 아니어서 코드로 대조하지 못했습니다." in body
+    again = decision_from_dict(dataclasses.asdict(d))
+    assert again.query.uncompared_allergies == ("키위",)
+    assert answer_problems(d.query, pipe.tree) == []
+
+
+def test_uncompared_allergies_are_the_records_without_a_code(tmp_path):
+    from korea.agent.glasses import uncompared_allergies
+    assert uncompared_allergies(note_tree(tmp_path, "땅콩, 갑각류")) == ()
+    assert uncompared_allergies(note_tree(tmp_path, "땅콩, 키위, 키위")) == ("키위",)
+
+
+def test_an_uncoded_allergy_record_can_back_a_guess(tmp_path):
+    tree = note_tree(tmp_path, "키위")
+    frame = _frame([(t, 0.95) for t in ["합성 카페", "그린 스무디 6,000"]])
+    src = frame_source(frame, "restaurant")
+    at = datetime.fromisoformat("2026-11-25T12:30:00+09:00")
+    tree.upsert(src, at.isoformat())
+    items = code_states(frame, "restaurant", src, tree, at)[0]
+    assert [i.state for i in items] == ["no_overlap_printed"]
+    note = next(iter(tree.sources("allergy")))
+    g = {"item": "그린 스무디", "ingredient": "키위", "citations": [{"source_id": src.source_id, "quote": "그린 스무디 6,000"},
+                                                                {"source_id": note.source_id, "quote": "알레르기: 키위"}]}
+    assert check_guess(g, items, src, tree, active(tree, at)) == []
+    assert check_guess({**g, "ingredient": "딸기"}, items, src, tree, active(tree, at)) == ["ingredient_not_in_record"]
+
+
+MIXED = "알레르기 유발물질: 우유, 대두, 밀 함유, 땅콩 혼입 가능"
+MIXED_PACKAGE = ["제품명: 합성 과자", "원재료명: 밀가루, 설탕"]
+
+
+def test_contained_allergen_on_a_mixed_line_is_record_match(tmp_path):
+    [item] = photo_items(note_tree(tmp_path, "우유"), [*MIXED_PACKAGE, MIXED])
+    assert item.state == "record_match" and "제조 시설" not in item.basis and "함유" in item.basis
+    assert any(c.quote == MIXED for c in item.citations)
+    assert "혼입 표시" not in item.basis                       # the peanut is not recorded
+
+
+def test_mixed_line_lists_further_may_contain_hits_in_the_basis(tmp_path):
+    [item] = photo_items(note_tree(tmp_path, "우유, 땅콩"), [*MIXED_PACKAGE, MIXED])
+    assert item.state == "record_match" and item.basis.endswith("혼입 표시: 땅콩")
+    assert [c.quote for c in item.citations].count(MIXED) == 1
+    [item] = photo_items(note_tree(tmp_path, "땅콩"), [*MIXED_PACKAGE, MIXED])
+    assert item.state == "may_contain" and "혼입 가능" in item.basis and "제조 시설" not in item.basis
+    [item] = photo_items(note_tree(tmp_path, "대두"), [*MIXED_PACKAGE, "알레르기 유발물질: 우유, 대두 함유 (땅콩 혼입가능)"])
+    assert item.state == "record_match"
+
+
+def test_cross_contact_capture_starts_after_the_declaration():
+    from korea.agent.lexicon import CROSS_CONTACT
+    cut = lambda line: next(m.group("w") for p in CROSS_CONTACT if (m := p.search(line)))
+    assert cut(MIXED) == "땅콩"
+    assert cut("알레르기 유발물질: 대두, 밀 함유, 호두를 사용한 제품과 같은 제조 시설에서 제조하고 있습니다.") == "호두"
+    assert cut("알레르기 유발물질: 우유, 대두 함유 (땅콩 혼입가능)") == "땅콩"
+    assert cut("이 제품은 우유, 메밀, 호두를 사용한 제품과 같은 제조 시설에서 제조하고 있습니다.") == "우유, 메밀, 호두"

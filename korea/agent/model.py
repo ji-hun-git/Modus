@@ -197,6 +197,7 @@ class QueryAnswer:
     excluded_instruction_lines: int = 0
     unreadable_lines: int = 0
     barcode_note: bool = False       # a barcode response's raw-material line was joined to an item's printed lines
+    uncompared_allergies: tuple[str, ...] = ()   # recorded allergies (as written) that carry no code, so no line was compared with them
 
 
 @dataclass(frozen=True)
@@ -260,7 +261,7 @@ class Episode:
 @dataclass(frozen=True)
 class Match:
     """A rule-derived overlap between two records; both sides are cited."""
-    kind: Literal["medication_allergy", "food_allergy", "document_mentions_medication"]
+    kind: Literal["medication_allergy", "food_allergy", "food_may_contain", "document_mentions_medication"]
     left: Citation
     right: Citation
     basis: str                       # e.g. "ATC J01CA (페니실린계) ⊂ 알레르기 물질군 penicillins"

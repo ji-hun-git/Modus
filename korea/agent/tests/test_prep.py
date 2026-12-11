@@ -749,3 +749,22 @@ def test_each_r80_refusal_is_traced_by_its_code(probe):
     _, dropped = check_note(raw, tree, a)
     assert {"item:0:negation_dropped", "item:1:mixed_quotes", "item:2:negation_unsupported", "item:3:imperative",
             "item:4:copula_claim", "item:5:noun_as_instruction", "item:6:span_cuts_negation"} <= set(dropped)
+
+
+def test_note_lists_every_allergy_record(tmp_path):
+    """R54: an allergy text that is not a dictionary key keeps its fact, so the note lists it."""
+    from korea.agent.sources import load_any
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, UNTIL_E15[:-1])
+    history = json.loads((pipe.persona_dir / "fhir/history_bundle.json").read_text(encoding="utf-8"))
+    allergy = next(e for e in history["entry"] if e["resource"]["resourceType"] == "AllergyIntolerance")["resource"]
+    allergy.update(id="allergy-crust", category=["food"], code={"text": "갑각류(새우, 게)"})
+    allergy["identifier"][0]["value"] = "ALG-crust"
+    path = tmp_path / "crust.json"
+    path.write_text(json.dumps({**history, "entry": [{"fullUrl": "x", "resource": allergy, "search": {"mode": "match"}}], "total": 1},
+                               ensure_ascii=False), encoding="utf-8")
+    for s in load_any(path):
+        pipe.tree.upsert(s, "2026-11-10T09:00:00+09:00")
+    [a] = upcoming_appointments(pipe.tree, "2026-11-17", 3)
+    check = [i.text for i in code_items(pipe.tree, a) if i.section == "check"]
+    assert "알레르기 기록: 갑각류(새우, 게)" in check

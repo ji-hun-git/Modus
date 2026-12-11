@@ -30,8 +30,11 @@ SUGGEST = ("드십시오", "드세요", "드시되", "가볍게")
 # [K1] food-label cross-contact wording: "…을 사용한 제품과 같은 제조 시설에서 제조하고 있습니다" and "… 혼입 가능성 있음/혼입 가능"
 # (Ministry of Government Legislation interpretation 2026-03-09,
 # https://www.law.go.kr/LSW/cgmExpcInfoP.do?cgmExpcDatSeq=2406627&mode=2&ofiClsCd=350123).
-CROSS_CONTACT = (re.compile(r"(?P<w>.+?)\s*(?:을|를)?\s*사용한 제품과 같은 제조 시설에서 제조"),
-                 re.compile(r"(?P<w>.+?)\s*혼입\s*가능"))
+# The capture `w` starts after the declaration: after the last 함유, `(` or `:` before the cross-contact words (or after
+# "이 제품은"), so the declared allergens of a mixed line ("우유, 대두, 밀 함유, 땅콩 혼입 가능") are never read as cross-contact.
+_AFTER_DECLARATION = r"^(?:이\s*제품은\s+|.*(?:함유|[(:])[\s,]*)?"
+CROSS_CONTACT = (re.compile(_AFTER_DECLARATION + r"(?P<w>.+?)\s*(?:을|를)?\s*사용한 제품과 같은 제조 시설에서 제조"),
+                 re.compile(_AFTER_DECLARATION + r"(?P<w>.+?)\s*혼입\s*가능"))
 
 # Glasses-only words the agent never says (project rule in the plan's global constraints; no K source).
 GLASSES_BANNED = ("안전", "먹어도", "괜찮")

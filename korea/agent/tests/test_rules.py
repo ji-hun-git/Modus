@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import re
 from pathlib import Path
 
 import pytest
@@ -343,3 +344,132 @@ def test_genetic_diff_of_the_only_report_has_no_earlier_and_no_new_items(tree):
     load(tree, ["dtc_dna_2026.txt"])
     diff = genetic_diff(tree, DNA_2026)
     assert diff.earlier == () and diff.new_items == () and diff.changed == ()
+
+
+# ---- R54, R55: medication allergies by substance name, cross-contact lines on the notification path ----------------
+MIXED = "알레르기 유발물질: 우유, 대두, 밀 함유, 땅콩 혼입 가능"
+
+
+def aspirin_rx(tmp_path, atc="N02BA01"):
+    data = json.loads((PERSONA / "fhir/amoxicillin_request.json").read_text(encoding="utf-8"))
+    concept = data["entry"][0]["resource"]["medicationCodeableConcept"]
+    display = "합성아스피린정500밀리그램(아스피린)_(0.5g/1정)"
+    concept["text"] = display
+    for coding in concept["coding"]:
+        if coding["system"].endswith("atc"):
+            coding.update(code=atc, display="acetylsalicylic acid")
+        else:
+            coding["display"] = display
+    path = tmp_path / "aspirin_rx.json"
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return load_any(path)[0]
+
+
+def note_file(tmp_path, allergies, name="note.txt"):
+    path = tmp_path / name
+    path.write_text(f"[합성] 본인 메모\n작성일: 2026-10-20\n알레르기: {allergies}\n", encoding="utf-8")
+    return load_any(path)[0]
+
+
+def test_aspirin_allergy_matches_aspirin_under_another_atc(tree, tmp_path):
+    note = note_file(tmp_path, "아스피린")
+    rx = aspirin_rx(tmp_path, "N02BA01")
+    tree.upsert(note, "2026-11-01T09:00:00+09:00")
+    tree.upsert(rx, "2026-11-12T23:10:00+09:00")
+    assert [f.code for f in note.facts] == ["ATC:B01AC06"]
+    assert [f.code for f in rx.facts if f.key == "med.ingredient"] == ["ATC:N02BA01"]
+    [m] = allergy_matches(tree, rx.source_id)
+    assert m.kind == "medication_allergy" and (m.left.source_id, m.right.source_id) == (rx.source_id, note.source_id)
+    assert "아스피린" in m.left.quote and m.right.quote == "알레르기: 아스피린"
+    assert m.basis == "성분명 일치: 아스피린"
+
+
+def test_a_substance_match_and_an_atc_match_are_one_match(tree, tmp_path):
+    tree.upsert(note_file(tmp_path, "아스피린"), "2026-11-01T09:00:00+09:00")
+    rx = aspirin_rx(tmp_path, "B01AC06")
+    tree.upsert(rx, "2026-11-12T23:10:00+09:00")
+    assert [m.basis for m in allergy_matches(tree, rx.source_id)] == ["ATC B01AC06 ⊂ B01AC06"]
+
+
+def test_substance_names_compare_after_spacing_and_particles(tree, tmp_path):
+    from korea.agent.rules import same_substance
+    assert same_substance("아스피린", "아스피린을") and same_substance("아스피린 ", " 아 스피린") and same_substance("ＡＳＰ", "ASP")
+    assert not same_substance("아스피린", "아세트아미노펜") and not same_substance("", "")
+    tree.upsert(note_file(tmp_path, "이부프로펜"), "2026-11-01T09:00:00+09:00")
+    rx = aspirin_rx(tmp_path, "N02BA01")
+    tree.upsert(rx, "2026-11-12T23:10:00+09:00")
+    assert allergy_matches(tree, rx.source_id) == []
+
+
+def test_an_allergy_sentence_is_not_a_substance_name(tree, tmp_path):
+    tree.upsert(note_file(tmp_path, "아스피린 알레르기"), "2026-11-01T09:00:00+09:00")
+    rx = aspirin_rx(tmp_path, "N02BA01")
+    tree.upsert(rx, "2026-11-12T23:10:00+09:00")
+    assert allergy_matches(tree, rx.source_id) == []     # only equal names match; no free-text reading
+
+
+SPACED = (PERSONA / "food_label_snack.txt").read_text(encoding="utf-8").replace("제조시설", "제조 시설")
+
+
+def spaced_label(tmp_path):
+    path = tmp_path / "food_label_spaced.txt"
+    path.write_text(SPACED, encoding="utf-8")
+    return load_any(path)[0]
+
+
+def test_cross_contact_line_matches_on_the_notification_path(tree, tmp_path):
+    label = spaced_label(tmp_path)
+    tree.upsert(note_file(tmp_path, "호두"), "2026-11-01T09:00:00+09:00")
+    tree.upsert(label, "2026-11-16T13:00:00+09:00")
+    [m] = allergy_matches(tree, label.source_id)
+    assert m.kind == "food_may_contain" and m.basis == "ALLERGEN walnut (혼입 표시)"
+    assert m.left.quote == "이 제품은 우유, 메밀, 호두를 사용한 제품과 같은 제조 시설에서 제조하고 있습니다."
+    assert m.right.quote == "알레르기: 호두"
+    assert [(f.value, f.code) for f in label.facts if f.key == "food.may_contain"] == \
+        [("우유", "ALLERGEN:milk"), ("메밀", "ALLERGEN:buckwheat"), ("호두", "ALLERGEN:walnut")]
+
+
+def test_contained_and_may_contain_matches_are_never_merged(tree, tmp_path):
+    label = spaced_label(tmp_path)
+    tree.upsert(note_file(tmp_path, "호두, 대두"), "2026-11-01T09:00:00+09:00")
+    tree.upsert(label, "2026-11-16T13:00:00+09:00")
+    got = sorted((m.kind, m.left.quote) for m in allergy_matches(tree, label.source_id))
+    assert [k for k, _ in got] == ["food_allergy", "food_may_contain"]
+    assert got[0][1] == "알레르기 유발물질: 밀, 땅콩, 대두 함유" and got[1][1].startswith("이 제품은 우유")
+
+
+def test_mixed_line_makes_declared_and_may_contain_facts_apart(tmp_path):
+    path = tmp_path / "mixed.txt"
+    path.write_text(f"[합성 식품 표시 예시]\n제품명: 합성 과자\n원재료명: 밀가루, 설탕\n{MIXED}\n", encoding="utf-8")
+    [label] = load_any(path)
+    assert [f.value for f in label.facts if f.key == "food.allergen"] == ["우유", "대두", "밀"]
+    assert [f.value for f in label.facts if f.key == "food.may_contain"] == ["땅콩"]
+
+
+WORD = {"walnut": "호두", "soy": "대두", "milk": "우유", "peanut": "땅콩", "buckwheat": "메밀", "wheat": "밀"}
+
+
+def test_same_label_same_answer_on_both_paths(tmp_path):
+    """The photo path and the notification path read one label: the same allergens, contained or may-contain."""
+    from datetime import datetime
+    from korea.agent.glasses import Frame, code_states, frame_source, photo_kind
+    label = spaced_label(tmp_path)
+    for allergies, expected in [("호두", {("호두", "may")}), ("호두, 대두", {("호두", "may"), ("대두", "contains")}),
+                                ("우유, 땅콩", {("우유", "may"), ("땅콩", "contains")}), ("메밀", {("메밀", "may")})]:
+        t = open_tree(":memory:")
+        t.upsert(note_file(tmp_path, allergies, name=f"n{len(allergies)}.txt"), "2026-11-01T09:00:00+09:00")
+        t.upsert(label, "2026-11-16T13:00:00+09:00")
+        notified = set()
+        for m in allergy_matches(t, label.source_id):
+            for allergen_id in m.basis.removeprefix("ALLERGEN ").split(" ")[0].split(","):
+                notified.add((WORD[allergen_id], "may" if m.kind == "food_may_contain" else "contains"))
+        assert notified == expected, allergies
+        frame = Frame("p1", "합성", {}, tuple((l, 0.95) for l in label.text.splitlines() if l.strip()))
+        kind = photo_kind(frame)
+        src = frame_source(frame, kind)
+        t.upsert(src, "2026-11-25T12:30:00+09:00")
+        [item] = code_states(frame, kind, src, t, datetime.fromisoformat("2026-11-25T12:30:00+09:00"))[0]
+        main = re.search(r"낱말 '([^']+)'", item.basis).group(1)
+        extra = item.basis.split("혼입 표시: ")[1].split(", ") if "혼입 표시: " in item.basis else []
+        photo = {(main, "contains" if item.state == "record_match" else "may"), *((w, "may") for w in extra)}
+        assert photo == expected, (allergies, item.basis)

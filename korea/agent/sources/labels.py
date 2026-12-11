@@ -4,9 +4,10 @@ from __future__ import annotations
 from html.parser import HTMLParser
 import re
 
+from korea.agent.lexicon import CROSS_CONTACT
 from korea.agent.model import Source
 
-from ._common import (ALLERGENS, TextBuilder, ingredient_atc, labeled_value, lines_with_offsets, make_fact, nfc,
+from ._common import (TextBuilder, allergen_code, ingredient_atc, labeled_value, lines_with_offsets, make_fact, nfc,
                       normalize_text, printed_day)
 
 # e약은요 fields in reading order, with the Korean headings this app already uses (korea/medicine.js).
@@ -94,10 +95,6 @@ def looks_like_food(text: str) -> bool:
     return "원재료명" in text or any(DECLARATION.match(line) for line in text.split("\n"))
 
 
-def _allergen_id(word: str) -> str:
-    return ALLERGENS.get(re.sub(r"\(.*?\)", "", word).strip(), "")
-
-
 def parse_food(raw: str, filename: str) -> list[Source]:
     text = normalize_text(raw)
     lines = lines_with_offsets(text)
@@ -107,15 +104,23 @@ def parse_food(raw: str, filename: str) -> list[Source]:
         product = product or labeled_value(line, "제품명") or ""
         issuer = issuer or labeled_value(line, "제조원", "제조사", "제조업소", "판매원") or ""
         number = number or labeled_value(line, "품목보고번호") or ""
+        # a cross-contact phrase ("… 사용한 제품과 같은 제조 시설에서 제조", "… 혼입 가능") names what MAY be in the product:
+        # its words are food.may_contain facts, apart from the declared (함유) food.allergen facts of the same line
+        cross = next((m for p in CROSS_CONTACT if (m := p.search(line))), None)
+        if cross:
+            for word in (w.strip() for w in re.split(r"[,，、·/]", cross.group("w"))):
+                if word:
+                    facts.append(make_fact(text, start, end, "food.may_contain", "allergen", word, code=allergen_code(word)))
         declaration = DECLARATION.match(line)
         if not declaration:
             continue
-        body = re.sub(r"\s*함유\.?\s*$", "", declaration.group("body"))
+        body = declaration.group("body")
+        if cross:       # the declaration is what stands before the cross-contact words
+            body = line[declaration.start("body"):max(cross.start("w"), declaration.start("body"))]
+        body = re.sub(r"(?:\s|[(,，、·/])*(?:함유\.?(?:\s|[(,，、·/])*)?$", "", body)
         for word in (w.strip() for w in re.split(r"[,，、·/]", body)):
-            allergen = _allergen_id(word)
             if word:
-                facts.append(make_fact(text, start, end, "food.allergen", "allergen", word,
-                                       code=f"ALLERGEN:{allergen}" if allergen else ""))
+                facts.append(make_fact(text, start, end, "food.allergen", "allergen", word, code=allergen_code(word)))
     if not facts:
         raise ValueError("food label without an 알레르기 유발물질 declaration")
     return [Source(source_id=f"file:{filename}#1", branch="food", title=product or "식품 표시", issuer=issuer,
@@ -141,9 +146,8 @@ def parse_note(raw: str, filename: str) -> list[Source]:
         for word in (w.strip() for w in re.split(r"[,，、·/]", body)):
             if not word:
                 continue
-            allergen = _allergen_id(word)
             atc = ingredient_atc(word)
-            code = f"ALLERGEN:{allergen}" if allergen else (f"ATC:{atc}" if atc else "")
+            code = allergen_code(word) or (f"ATC:{atc}" if atc else "")
             facts.append((start, end, word, code))
     if not facts:
         raise ValueError("personal note without an 알레르기: line")
