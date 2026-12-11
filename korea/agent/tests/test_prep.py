@@ -17,7 +17,7 @@ from korea.agent.tests.helpers import (approval, call, clock, names, outbox_line
                                        run_events, run_more, strip_fence, trace)
 from korea.agent.tests.test_agent import ai
 from korea.agent.tools import ReadOnlyTree, make_prep_tools
-from korea.agent.verify import memo_problems
+from korea.agent.verify import memo_problems, support_problems
 
 CAL = "file:calendar.ics#1"
 SUBJECT = f"e15:prep:{CAL}"
@@ -612,7 +612,8 @@ PROBE_LINES = ("검사는 불가능합니다", "금식은 불필요합니다", "
                "아스피린을 복용하지 않습니다", "아스피린을 드시지 마십시오",
                "물이나 맑은 음료는 드실 수 있지만 우유는 드시지 마십시오", "씨 없는 과일만 드실 수 있습니다",
                "무알코올 음료만 드실 수 있습니다", "검사 전 금식 필요없음", "아스피린 중단 여부를 의료진과 상의", "검사 당일 금식",
-               "1일 3회 이상 복용하지 마십시오", "1회 2정 이상 복용 시 의료진과 상의", "검사 3일 전까지 견과류는 피해 주십시오")
+               "1일 3회 이상 복용하지 마십시오", "1회 2정 이상 복용 시 의료진과 상의", "검사 3일 전까지 견과류는 피해 주십시오",
+               "물밖에 드실 수 없습니다", "검사 전날부터 금식하십시오")
 MILK = "물이나 맑은 음료는 드실 수 있지만 우유는 드시지 마십시오"
 R80_REFUSED = [
     # review 2a-1, finding 1: the eight table rows, then the four sentences on the real aspirin line
@@ -690,14 +691,50 @@ def test_a_sentence_restating_one_clause_of_one_line_per_clause_is_kept_everywhe
 
 def test_a_reported_prohibition_rests_on_its_line_and_only_the_unchanged_banned_phrase_refuses_it(probe):
     """R80 keeps '우유는 드시지 말라고 적혀 있습니다' on the line's '우유는 드시지 마십시오' (the same negator, after the
-    same word), so the memo check passes it; the prohibition banned phrase, unchanged like the directive one (R77),
-    still drops that wording from a note and an answer."""
+    same word), so the support check passes it; the prohibition banned phrase, unchanged like the directive one (R77),
+    still drops that wording from a note and an answer, and (R83) from a memo, whose decision stands."""
     tree, a = probe
     text, cites = "우유는 드시지 말라고 적혀 있습니다.", [(P, MILK)]
-    assert _memo(tree, text, cites) == []
+    assert support_problems(text, [MILK]) == []
+    assert _memo(tree, text, cites) == ["banned_phrase:prohibition"]
     kept, dropped = check_note([{"section": "check", "citations": _cited(cites), "text": text}], tree, a)
     assert dropped == ["item:0:banned_phrase:prohibition"]
     assert check_answer([{"citations": _cited(cites), "text": text}], tree)[1] == ["item:0:banned_phrase:prohibition"]
+
+
+# ---- R84: a restriction (만, 뿐, 밖에) or boundary (부터, 까지) mark is kept as the line has it ------------------------
+R84_REFUSED = [
+    ("물이나 맑은 음료를 드실 수 있다고 적혀 있습니다.", [(PREP, CLEAR)], "particle_dropped"),
+    ("물을 드실 수 없다고 적혀 있습니다.", [(P, "물밖에 드실 수 없습니다")], "particle_dropped"),
+    ("검사 전날까지 금식하라고 적혀 있습니다.", [(P, "검사 전날부터 금식하십시오")], "particle_unsupported"),
+    ("검사 전날 금식하라고 적혀 있습니다.", [(P, "검사 전날부터 금식하십시오")], "particle_dropped"),
+    ("흰죽만 드시라고 적혀 있습니다.", [(PREP, "흰죽이나 미음으로 드십시오")], "particle_unsupported"),
+]
+R84_KEPT = [
+    ("물이나 맑은 음료만 드실 수 있다고 적혀 있습니다.", [(PREP, CLEAR)]),
+    ("물밖에 드실 수 없다고 적혀 있습니다.", [(P, "물밖에 드실 수 없습니다")]),
+    ("검사 전날부터 금식하라고 적혀 있습니다.", [(P, "검사 전날부터 금식하십시오")]),
+]
+
+
+@pytest.mark.parametrize("text, cites, code", R84_REFUSED)
+def test_a_sentence_that_drops_adds_or_swaps_a_mark_is_dropped_everywhere(probe, text, cites, code):
+    tree, a = probe
+    assert all(q in tree.source(s).text for s, q in cites)  # every citation is verbatim: only the sentence is wrong
+    kept, dropped = check_note([{"section": "check", "citations": _cited(cites), "text": text}], tree, a)
+    assert [i for i in kept if i.origin == "model"] == [] and f"item:0:{code}" in dropped
+    assert f"item:0:{code}" in check_answer([{"citations": _cited(cites), "text": text}], tree)[1]
+    assert code in _memo(tree, text, cites)
+
+
+@pytest.mark.parametrize("text, cites", R84_KEPT)
+def test_a_sentence_keeping_its_lines_marks_is_kept_everywhere(probe, text, cites):
+    tree, a = probe
+    kept, dropped = check_note([{"section": "check", "citations": _cited(cites), "text": text}], tree, a)
+    assert ([i.text for i in kept if i.origin == "model"], dropped) == ([text], [])
+    kept, dropped = check_answer([{"citations": _cited(cites), "text": text}], tree)
+    assert ([i.text for i in kept], dropped) == ([text], [])
+    assert _memo(tree, text, cites) == []
 
 
 def test_each_r80_refusal_is_traced_by_its_code(probe):

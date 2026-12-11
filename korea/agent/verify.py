@@ -23,7 +23,7 @@ import json
 import re
 import unicodedata
 
-from korea.agent.lexicon import (CONNECTORS, Word, _bare, _stems, clauses, read_words, supported,
+from korea.agent.lexicon import (CONNECTORS, Word, _bare, _stems, clauses, read_particles, read_words, supported,
                                  vocabulary_of)
 from korea.agent.model import RULE_BACKED_REASONS, Citation, Decision, Tree
 from korea.agent.proposals import _COLON_TIME, _KOREAN_TIME, check_proposal, moment_spans, printed_moments
@@ -144,6 +144,8 @@ _SAME_CONNECTOR = {"이후": "후", "이전": "전", "이전부터": "전부터"
 _TIME_CONNECTOR = re.compile(r"\s*(이전부터|이후부터|이전까지|이후까지|전부터|전까지|후부터|후까지|전에|후에|부터|까지|이후|이전|전|후)")
 _RANGE_NEXT = re.compile(r"\s*[~∼〜–—-]\s*(?:오전|오후)?\s*\d")
 _RANGE_PREV = re.compile(r"\d\s*(?:시|분)?\s*[~∼〜–—-]\s*$")
+_RANGE_PREV_DAY = re.compile(r"(?:\d|[시분일])\s*[~∼〜–—-]\s*$")  # a dated moment closing a range (11월 19일~11월 20일)
+_HANGUL_RUN = re.compile(r"[가-힣]*")
 _NO_YEAR = 4  # the year a date printed without one is read in: a leap year no record prints
 # R45: result words, longest first so 비정상 is not read as 정상, and the words each one turns over.
 RESULT_WORDS = re.compile("비정상|미검출|불검출|부적합|양성|음성|정상|이상|검출|있음|없음|적합")
@@ -164,8 +166,8 @@ _REPORTING = ("적혀", "기록되어", "기록돼", "쓰여", "나와")
 _REPORTED = ("이라고", "라고", "으로", "로")
 _TOPIC = ("은", "는", "이", "가")
 # The order support_problems reports its R80 codes in.
-_CLAUSE_CODES = ("unsupported_word", "mixed_quotes", "negation_dropped", "negation_unsupported", "noun_as_instruction",
-                 "copula_claim")
+_CLAUSE_CODES = ("unsupported_word", "mixed_quotes", "negation_dropped", "negation_unsupported", "particle_dropped",
+                 "particle_unsupported", "noun_as_instruction", "copula_claim")
 EVALUATIVE = ("필요", "좋겠", "좋습니다", "주의", "위험", "안전", "괜찮")
 
 
@@ -222,7 +224,7 @@ def _moment_in(day: str, at: str, have) -> bool:
     """A stated moment is among the printed ones: a date given without a year matches that month and day of any year,
     and a date without a time matches it at any time."""
     no_year = f"{_NO_YEAR:04d}-"
-    return any((day == d or (day.startswith(no_year) and day[4:] == d[4:])) and at in ("", t) for d, t in have)
+    return any((day == d or (day.startswith(no_year) and day[4:] == d[4:])) and at in ("", t) for d, t, *_ in have)
 
 
 def _moment_problems(text: str, printed: list[str]) -> tuple[list[str], str]:
@@ -311,7 +313,8 @@ def _result_printed(word: str, quotes: list[str]) -> bool:
 @dataclasses.dataclass
 class _Clause:
     """One clause read for R80: its text with moments, clock times and numbers blanked, its words, and what it states
-    or prints: number triples, clock times (HH:MM) and dated moments."""
+    or prints: number triples, clock times (HH:MM) and dated moments (day, HH:MM or "", the marks of the particles
+    written after it, "start"/"end" when it opens or closes a range; R84)."""
     text: str
     words: list[Word]
     triples: set
@@ -319,14 +322,29 @@ class _Clause:
     moments: list
 
 
-def _read_clause(s: str, printed: bool) -> _Clause:
-    moments = printed_moments(s, _NO_YEAR) if printed else [(d, t) for d, t, _ in moment_spans(s, _NO_YEAR)]
-    _, s = _blank_moments(s)
-    times = _times(s)
-    s = _blank(s, [(a, b) for a, b, *_ in times])
-    triples = set(_triples(s))
-    s = _blank_all(_WRITTEN_HAS, _blank_all(_NUMBER, s))
-    return _Clause(s, read_words(s), triples, {at for _, _, at, *_ in times}, moments)
+def _moment_tail(text: str, spans) -> tuple[frozenset, str, tuple[int, int]]:
+    """R84: (the marks of the particles written right after a dated moment, lexicon.particle_marks; "start" when a
+    range goes on from it, as 2026-11-20 14:00–15:00, "end" when it closes one, else ""; the span of those particles
+    and a copula after them when they carry a mark and are all the word holds, as 까지입니다, else an empty span)."""
+    start, end = min(a for a, _ in spans), max(b for _, b in spans)
+    if text[end:end + 1] == "일":  # as _blank_moments
+        end += 1
+    tail = _HANGUL_RUN.match(text, end).group()
+    marks, rest = read_particles(tail, nominal=True)
+    role = "start" if _RANGE_NEXT.match(text, end) else "end" if _RANGE_PREV_DAY.search(text[:start]) else ""
+    return frozenset(marks), role, (end, end + len(tail) if marks and not rest else end)
+
+
+def _read_clause(s: str) -> _Clause:
+    found, rest = _blank_moments(s)
+    tails = [_moment_tail(s, spans) for _, _, spans in found]
+    moments = [(day, at, marks, role) for (day, at, _), (marks, role, _) in zip(found, tails)]
+    rest = _blank(rest, [span for *_, span in tails])  # a moment's marked particles are judged with it
+    times = _times(rest)
+    rest = _blank(rest, [(a, b) for a, b, *_ in times])
+    triples = set(_triples(rest))
+    rest = _blank_all(_WRITTEN_HAS, _blank_all(_NUMBER, rest))
+    return _Clause(rest, read_words(rest), triples, {at for _, _, at, *_ in times}, moments)
 
 
 def _base(w: Word) -> str:
@@ -345,6 +363,7 @@ class _Unit:
         self.any = vocabulary_of([_base(w) for w in content])
         self.negators = {w.negator for c in cs for w in c.words if w.negator} | {w.tail for w in content if w.tail}
         self.bare = {f for w in content for f in _bare(_base(w).lower())} - {""}
+        self.marked = [(vocabulary_of([_base(w)]), w.negated, frozenset(w.marks)) for w in content]  # R84
         self.nouns: dict[str, list[tuple[bool, bool]]] = {}  # a word as written -> (ends its clause, negated)
         for c in cs:
             last = max((i for i, w in enumerate(c.words) if not w.negator), default=-1)
@@ -415,16 +434,41 @@ def _same_word(a: str, b: str) -> bool:
     return bool(set(_bare(a.lower())) & set(_bare(b.lower())) - {""})
 
 
+def _said_marks(marks: frozenset, role: str) -> frozenset:
+    """The marks a stated moment has: its own, else 부터 or 까지 as the start or end of a range (as _said)."""
+    return marks or frozenset({"start": ("부터",), "end": ("까지",)}.get(role, ()))
+
+
+def _accepted_marks(marks: frozenset, role: str) -> set[frozenset]:
+    """The marks a printed moment supports: its own; else, opening a range, none or 부터; closing one, 까지 (as
+    _accepts)."""
+    if marks:
+        return {marks}
+    return {frozenset(), frozenset({"부터"})} if role == "start" else {frozenset({"까지"})} if role == "end" \
+        else {frozenset()}
+
+
+def _mark_problems(said: frozenset, accepts: list[set[frozenset]]) -> set[str]:
+    """R84: nothing when one of the supporting quote words (or moments) accepts the said marks; else
+    `particle_dropped` when one has every said mark and more, else `particle_unsupported` (one the quote lacks, or
+    another one: 까지 for 부터)."""
+    if not accepts or any(said in a for a in accepts):
+        return set()
+    return {"particle_dropped" if any(said < m for a in accepts for m in a) else "particle_unsupported"}
+
+
 def _judge(unit: _Unit, content: list[Word], negators: list[str], items: list, copula) -> tuple[int, list[str]]:
     """(how many of the clause's content words and numbers the unit lacks, the R80 problems it has with the rest):
-    a word negated on one side only (negation_dropped, negation_unsupported), a 하다 predicate whose noun does not end
-    its quote clause (noun_as_instruction), a negator of the sentence that the unit has not (unsupported_word), a
-    copula the unit does not print (copula_claim)."""
+    a word negated on one side only (negation_dropped, negation_unsupported), a word or dated moment whose restriction
+    or boundary marks are not those of the quote word or moment that supports it (R84: particle_dropped,
+    particle_unsupported), a 하다 predicate whose noun does not end its quote clause (noun_as_instruction), a negator of
+    the sentence that the unit has not (unsupported_word), a copula the unit does not print (copula_claim)."""
     missing, probs = 0, set()
     for w in content:
         base = _base(w)
         pos, neg = supported(base, *unit.pos), supported(base, *unit.neg)
-        if not pos and not neg:
+        noun = not pos and not neg
+        if noun:
             hits = [h for n in _nouns_of(base) for h in unit.nouns.get(n, [])]
             if not hits:
                 missing += 1
@@ -437,9 +481,18 @@ def _judge(unit: _Unit, content: list[Word], negators: list[str], items: list, c
             probs.add("negation_unsupported")
         elif not w.negated and not pos:
             probs.add("negation_dropped")
+        else:  # R84: the quote words supporting it on its side of the negation (a bare noun: none) carry its marks
+            accepts = [{frozenset()}] if noun else \
+                [{m} for v, n, m in unit.marked if n == w.negated and supported(base, *v)]
+            probs |= _mark_problems(frozenset(w.marks), accepts)
     for kind, item in items:
-        if not (item in unit.triples if kind == "triple" else item in unit.times if kind == "time"
-                else _moment_in(*item, unit.moments)):
+        if kind == "moment":
+            same = [m for m in unit.moments if _moment_in(item[0], item[1], [m])]
+            if same:
+                probs |= _mark_problems(_said_marks(*item[2:]), [_accepted_marks(*m[2:]) for m in same])
+            else:
+                missing += 1
+        elif not (item in unit.triples if kind == "triple" else item in unit.times):
             missing += 1
     if any(n not in unit.negators for n in negators):
         probs.add("unsupported_word")
@@ -533,11 +586,16 @@ def support_problems(text: str, quotes: list[str], labels: list[str] = (), value
       content word (lexicon.read_words, matched by lexicon.supported, prefix only), negator, number, clock time and
       moment of the clause must come from one quote clause with the same negation (`unsupported_word` when nothing
       has a word or a negator, `mixed_quotes` when only several lines together do, `negation_dropped`,
-      `negation_unsupported`); a 하다 predicate rests on a bare noun only where that noun ends its quote clause
-      (`noun_as_instruction`); a copula claim "X … Y입니다" needs X printed right before Y (`copula_claim`);
+      `negation_unsupported`); each content word and dated moment carries the restriction (만, 뿐, 밖에) and boundary
+      (부터, 까지) marks of the quote word or moment supporting it (R84, lexicon.particle_marks; no mark matches no
+      mark; a range's start says 부터 or nothing, its end 까지): `particle_dropped` when the quote's mark is missing,
+      `particle_unsupported` when the sentence adds one or swaps it; a 하다 predicate rests on a bare noun only where
+      that noun ends its quote clause (`noun_as_instruction`); a copula claim "X … Y입니다" needs X printed right
+      before Y (`copula_claim`);
     - `negation_dropped` too for a connector or label word said plainly where every cited clause negates it.
     Words of lexicon.CONNECTORS, of the cited sources' labels (CardRenderer.where) and code values are no content
-    words unless negated. Numbers keep R46 (memo_unverified); contacts are taken out first."""
+    words unless negated. Numbers and clock times without a date keep R46 (memo_unverified); contacts are taken out
+    first."""
     text, quotes, labels, values = (unicodedata.normalize("NFKC", text), _nfkc(quotes), _nfkc(labels),
                                     _nfkc(values))
     out = ["action_claim"] if ACTION_CLAIM.search(_flat(text)) else []
@@ -553,10 +611,10 @@ def support_problems(text: str, quotes: list[str], labels: list[str] = (), value
     read = []
     for q in quotes:
         qc = _blank_all(CONTACT, q)
-        read.append([(r, _read_clause("".join(qc[a:b] for a, b in r), True)) for r in clauses(qc)])
+        read.append([(r, _read_clause("".join(qc[a:b] for a, b in r))) for r in clauses(qc)])
     every = [_Unit([c]) for cs in read for _, c in cs]
     whole = _Unit([c for cs in read for _, c in cs])
-    shown = [_read_clause(v, True) for v in values]
+    shown = [_read_clause(v) for v in values]
     words_free = vocabulary_of(list(labels) + list(CONNECTORS))
 
     def free(word: str) -> bool:
@@ -567,12 +625,13 @@ def support_problems(text: str, quotes: list[str], labels: list[str] = (), value
             return item in whole.triples and not any(item in v.triples for v in shown)
         if kind == "time":
             return item in whole.times and not any(item in v.times for v in shown)
-        return _moment_in(*item, whole.moments) and not any(_moment_in(*item, v.moments) for v in shown)
+        day, at = item[:2]
+        return _moment_in(day, at, whole.moments) and not any(_moment_in(day, at, v.moments) for v in shown)
 
     found: list[str] = []
     said = []
     for r in clauses(own, [(a, b) for a, b, _ in spans]):
-        sentence = _read_clause("".join(own[a:b] for a, b in r), False)
+        sentence = _read_clause("".join(own[a:b] for a, b in r))
         said.append(sentence)
         mine = [s for s in spans if any(a <= s[0] < b for a, b in r)]
         units = _span_units(text, mine, quotes, read) if mine else every
@@ -605,11 +664,18 @@ def memo_problems(text: str, evidence: list[str], labels: list[str] = (), values
     """Why a KakaoTalk memo the model drafted cannot be drafted ([] when it can), the first one the reason traced: a
     character that is not shown (R44), a link, e-mail address or phone number anywhere, even inside a quote (R47,
     `contact_info`), a number, unit, moment or quoted span its citations or code's values do not print (R46,
-    `unverified`), then what it says beyond its citations (R45 and R80, support_problems)."""
+    `unverified`), a banned phrase in its own words (R83, `banned_phrase:<name>`, read as explain reads a model memo:
+    NFKC, the text of a usable cited quote exempt), then what it says beyond its citations (R45 and R80,
+    support_problems). The runner drops a memo with any of these and the decision stands without it (R83: a model memo
+    never holds a decision for its wording); only a memo with a character that is not shown is handed on, for the
+    verifier to hold (R44)."""
     if visible_problems(text):
         return ["invisible_characters"]
-    out = ["contact_info"] if CONTACT.search(unicodedata.normalize("NFKC", text)) else []
+    plain = unicodedata.normalize("NFKC", text)
+    out = ["contact_info"] if CONTACT.search(plain) else []
     out += ["unverified"] if memo_unverified(text, evidence, values) else []
+    out += [f"banned_phrase:{name}" for name in _own_words_hits(plain, [q for q in map(_flat, evidence)
+                                                                        if _quote_usable(q)])]
     return out + support_problems(text, evidence, labels, values)
 
 

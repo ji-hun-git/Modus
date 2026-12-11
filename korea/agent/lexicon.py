@@ -66,7 +66,7 @@ def norm(token: str, vocab: Iterable[str]) -> str:
 # source; none of them is a food, a medicine or a judgement.
 # Particles longer than PARTICLES' own or stacked on them ("에서는", "이라고"); up to two are taken off a word's end.
 STACKED_PARTICLES = ("에서는", "으로는", "에서", "에게", "에는", "에도", "로는", "까지", "부터", "이라고", "라고", "이라는",
-                     "라는", "과는", "와는", "보다", "마다", "씩")
+                     "라는", "과는", "와는", "보다", "마다", "씩", "밖에", "뿐")
 # Verb and copula endings. A leading final consonant (ㄴ ㄹ ㅁ ㅂ ㅆ) sits on the stem's last syllable: 드실 = 드시 + ㄹ,
 # 합니다 = 하 + ㅂ니다.
 ENDINGS = ("입니다", "습니다", "ㅂ니다", "십시오", "시라고", "라고", "다고", "ㄴ다고", "시고", "시며", "시면", "세요", "셔도",
@@ -211,12 +211,63 @@ def _ends_ji(word: str) -> bool:
     return word.endswith(("지", "지는", "지도")) and not word.endswith(("까지", "까지는", "까지도"))
 
 
+# ---- R84: the particles that change what a word says -----------------------------------------------------------------
+# Restriction (만, 뿐, 밖에) and boundary (부터, 까지) marks. Plain grammar, no K source.
+MARKS = ("만", "뿐", "밖에", "부터", "까지")
+# Words 만 belongs to (비만, 미만 …), and the copula a mark can carry (물뿐입니다, 전날까지입니다).
+_OWN_MAN = ("비만", "미만", "불만", "충만", "자만", "그만", "이만", "만만")
+_MARK_COPULA = ("이지만", "입니다", "이에요", "예요", "이며", "이고", "이다", "인", "임")
+# A number 만 counts in: 1만, 1,000만, 3천5백만, 삼만, 오십만, 수십만 (never 1일 or 오이: a digit after a digit).
+_NUMERAL = re.compile(r"(?:\d[\d,.]*[십백천]?)+|[수몇]?(?:[일이삼사오육칠팔구]?[십백천])*[일이삼사오육칠팔구]?")
+
+
+def _a_eo(syllable: str) -> bool:
+    """A syllable an -아/-어 ending ends in: 아, 어, 여, or one it is contracted into (가, 해, 셔, 와, 줘, 돼)."""
+    n = ord(syllable) - 0xAC00
+    return 0 <= n < 11172 and n % 28 == 0 and n // 28 % 21 in (0, 1, 4, 6, 9, 10, 14)
+
+
+def particle_marks(word: str, nominal: bool = False) -> tuple[str, ...]:
+    """R84: the marks (MARKS) the particles at a word's end carry, in written order, read through up to three particles
+    and a copula after them (저녁까지만: 까지, 만; 전날부터는: 부터; 물뿐입니다: 뿐). 만 is no mark in a verb ending
+    (있지만, 해야만; 까지만 is two marks), where it belongs to the word (비만, 미만, 불만, 충만, 자만, 그만, 이만, 만만)
+    or in a number (1만, 삼만, 십만); a word that is only particles has none (뿐, 만, 밖에), unless `nominal`: the
+    particles written after a date (11월 20일만), which all count."""
+    return read_particles(word, nominal)[0]
+
+
+def read_particles(word: str, nominal: bool = False) -> tuple[tuple[str, ...], str]:
+    """(particle_marks, what is left of the word before the particles and copula read: "" when it is only those)."""
+    w = word
+    for c in _MARK_COPULA:
+        if w.endswith(c) and w[:-len(c)].endswith(MARKS):
+            w = w[:-len(c)]
+            break
+    marks: list[str] = []
+    for _ in range(3):
+        p = next((p for p in _ALL_PARTICLES if w.endswith(p)), None)
+        if p is None or (p == w and not nominal):
+            break
+        rest = w[:-len(p)]
+        if p == "만" and not nominal and ((w.endswith("지만") and not w.endswith("까지만"))
+                                         or (w.endswith("야만") and len(w) > 2 and _a_eo(w[-3]))
+                                         or w in _OWN_MAN or _NUMERAL.fullmatch(rest)):
+            break
+        if p in MARKS:
+            marks.insert(0, p)
+        w = rest
+        if not w:
+            break
+    return tuple(marks), w
+
+
 @dataclasses.dataclass(frozen=True)
 class Word:
     """One word of a clause and the negation it carries (R80.4). `negator` is the negator a word that only negates is
     (없, 아니, 금지, 금물, 불가, 제외, 않, 마, 못, 안); `tail` the negator written at its own end (필요없음: 없), `head`
     the word without that tail; `negated` whether a negator turns it over, `by` the index of that negator (its own
-    index for a tail; -1 when not negated)."""
+    index for a tail; -1 when not negated); `marks` the restriction and boundary marks of its head (R84,
+    particle_marks; none on a negator)."""
     text: str
     start: int
     end: int
@@ -225,6 +276,7 @@ class Word:
     tail: str = ""
     negated: bool = False
     by: int = -1
+    marks: tuple[str, ...] = ()
 
 
 def read_words(text: str) -> list[Word]:
@@ -232,7 +284,8 @@ def read_words(text: str) -> list[Word]:
     까지) and the next word is 않…, 마…/말… (the auxiliary 말다), 못하… or 아니…; when the word before it is a
     standalone 안 or 못; when the next word starts with 없, 아니, 금지, 금물, 불가 or 제외, or is 말고 (and, through a
     bound noun, the word before 수 or 것: 드실 수 없습니다); or when its own tail is one of those (필요없음, 복용금지,
-    드시지마십시오). 안되…/안하… and 못하… on their own are negators that turn nothing over; 못지않… is no negation."""
+    드시지마십시오). 안되…/안하… and 못하… on their own are negators that turn nothing over; 못지않… is no negation.
+    Each word carries the marks of its particles (R84, particle_marks)."""
     found = list(_WORD.finditer(text))
     raw = [m.group() for m in found]
     words: list[Word] = []
@@ -256,7 +309,8 @@ def read_words(text: str) -> list[Word]:
                 if tail:
                     head = w[:k]
                     break
-        words.append(Word(w, found[i].start(), found[i].end(), head, negator, tail))
+        words.append(Word(w, found[i].start(), found[i].end(), head, negator, tail,
+                          marks=() if negator else particle_marks(head)))
         turns.append(turn)
     by = [i if w.tail else -1 for i, w in enumerate(words)]
 
@@ -275,10 +329,10 @@ def read_words(text: str) -> list[Word]:
 def clauses(text: str, keep: Iterable[tuple[int, int]] = ()) -> list[list[tuple[int, int]]]:
     """R80.1: the clauses of a text, each as the (start, end) ranges it is made of, in text order. A clause ends at . ?
     ! ; or a line break (not a point between digits: 0.1g), at a parenthesis left unmatched, and after a word ending in
-    a connective ending (CONNECTIVES; never after a quotative, QUOTATIVES). What a matched pair of parentheses holds is
-    a clause of its own, taken out of the clause around it (잡곡(흑미)을 섞은 밥: 잡곡을 섞은 밥 and 흑미). Nothing inside a
-    `keep` range (a quoted span) ends a clause or opens a parenthesis; a clause without a letter or digit is left
-    out."""
+    a connective ending (CONNECTIVES; never after a quotative, QUOTATIVES, nor after 까지만, two particles). What a
+    matched pair of parentheses holds is a clause of its own, taken out of the clause around it (잡곡(흑미)을 섞은 밥:
+    잡곡을 섞은 밥 and 흑미). Nothing inside a `keep` range (a quoted span) ends a clause or opens a parenthesis; a
+    clause without a letter or digit is left out."""
     n = len(text)
     kept = [False] * n
     for a, b in keep:
@@ -324,7 +378,7 @@ def clauses(text: str, keep: Iterable[tuple[int, int]] = ()) -> list[list[tuple[
                 drop.add(j)
         for m in _WORD.finditer(s):
             w, last = m.group(), m.end() - 1
-            if w.endswith(CONNECTIVES) and not w.endswith(QUOTATIVES) and not kept[positions[last]]:
+            if w.endswith(CONNECTIVES) and not w.endswith(QUOTATIVES + ("까지만",)) and not kept[positions[last]]:
                 cut_after.add(last)
         run: list[int] = []
         for j, p in enumerate(positions):

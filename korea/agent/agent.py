@@ -80,6 +80,8 @@ you need more, then decide act / silent / hold / ask.
    Content words come only from the quoted lines: no judgement, evaluation or instruction the quotes do not hold.
    Each clause restates one quoted line in its own clause and never joins lines; never instruct in your own voice;
    report what a document says as '…라고 적혀 있습니다'.
+   줄의 낱말을 줄이지 말고 그대로 쓰세요(내시경이 아니라 대장내시경). 줄에 있는 만·밖에·부터·까지도 그대로 두세요.
+   Copy the line's words whole (대장내시경, not 내시경), and keep 만, 밖에, 부터 and 까지 where the line has them.
 7. reason_code — act/ask: allergy_match | document_mentions_medication | new_result | correction | deadline_near;
    silent: on_track | resolved | irrelevant_branch | already_notified; hold: unverified_output.
    - agent_link: ask 전용. 이번 문서(자유 서술)가 이미 저장된 다른 기록의 같은 일정·같은 안내에 관한 것으로 보일 때,
@@ -128,6 +130,8 @@ read-only tools return, then submit once.
    합니다) 문서의 말은 '…라고 적혀 있습니다'로 전합니다.
    Each clause restates one quoted line in its own clause and never joins lines; never instruct in your own voice;
    report what a document says as '…라고 적혀 있습니다'.
+   줄의 낱말을 줄이지 말고 그대로 쓰세요(내시경이 아니라 대장내시경). 줄에 있는 만·밖에·부터·까지도 그대로 두세요.
+   Copy the line's words whole (대장내시경, not 내시경), and keep 만, 밖에, 부터 and 까지 where the line has them.
 5. 먼저 write_todos로 할 일을 계획합니다(코드가 여섯 단계를 미리 넣어 두었습니다). 도구는 가능한 한 한 번에 병렬로 부르고,
    결과가 비어 있거나 서로 어긋날 때만 계획을 다시 세웁니다.
    Plan with write_todos (code seeded six steps); call tools in parallel; re-plan only when a result is empty or conflicting.
@@ -159,6 +163,8 @@ message restates the person's settings and today's date; earlier questions and a
    합니다) 문서의 말은 '…라고 적혀 있습니다'로 전합니다.
    Each clause restates one quoted line in its own clause and never joins lines; never instruct in your own voice;
    report what a document says as '…라고 적혀 있습니다'.
+   줄의 낱말을 줄이지 말고 그대로 쓰세요(내시경이 아니라 대장내시경). 줄에 있는 만·밖에·부터·까지도 그대로 두세요.
+   Copy the line's words whole (대장내시경, not 내시경), and keep 만, 밖에, 부터 and 까지 where the line has them.
 5. 기록에서 답을 찾지 못하면 빈 목록을 제출합니다. 기록이 없다고 단정하거나 추측하지 않습니다. 도구는 가능한 한 한 번에 병렬로
    부릅니다. If the records do not answer, submit an empty list; do not guess. Call tools in parallel where you can.
 6. submit_answer를 정확히 한 번 호출합니다. Call submit_answer exactly once.
@@ -186,6 +192,8 @@ the menu name suggests.
    합니다) 문서의 말은 '…라고 적혀 있습니다'로 전합니다.
    Each clause restates one quoted line in its own clause and never joins lines; never instruct in your own voice;
    report what a document says as '…라고 적혀 있습니다'.
+   줄의 낱말을 줄이지 말고 그대로 쓰세요(내시경이 아니라 대장내시경). 줄에 있는 만·밖에·부터·까지도 그대로 두세요.
+   Copy the line's words whole (대장내시경, not 내시경), and keep 만, 밖에, 부터 and 까지 where the line has them.
 4. 확실한 추정이 없으면 빈 목록을 제출합니다. 기록에 없는 재료나 이미 상태가 정해진 항목은 쓰지 않습니다. Submit an empty list when
    nothing is clear; never use an ingredient absent from the records or an item whose state code already set.
 5. submit_query_items를 정확히 한 번 호출합니다. Call submit_query_items exactly once.

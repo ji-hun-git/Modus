@@ -304,6 +304,18 @@ def test_every_prompt_that_lets_the_model_write_states_r45_and_r80():
             assert needle in prompt, needle
 
 
+R84_KO = "줄의 낱말을 줄이지 말고 그대로 쓰세요(내시경이 아니라 대장내시경). 줄에 있는 만·밖에·부터·까지도 그대로 두세요."
+R84_EN = "Copy the line's words whole (대장내시경, not 내시경), and keep 만, 밖에, 부터 and 까지 where the line has them."
+
+
+def test_every_prompt_that_lets_the_model_write_states_r84():
+    """R84: the memo rule, the note rule, the answer rule and the photo rule each ask for the line's words whole and
+    its 만, 밖에, 부터 and 까지 kept, in Korean and in English."""
+    from korea.agent.agent import CHAT_PROMPT, PREP_PROMPT, QUERY_PROMPT
+    for prompt in (SYSTEM_PROMPT, PREP_PROMPT, CHAT_PROMPT, QUERY_PROMPT):
+        assert R84_KO in prompt and R84_EN in prompt
+
+
 def deep_pipeline(tmp_path, profile, *e04_script: AIMessage):
     tree = open_tree(":memory:")
     runner = DeepAgentRunner(scripted(*e04_script), tree, profile)
@@ -462,6 +474,42 @@ def test_a_memo_that_adds_to_its_quotes_is_dropped_and_the_card_stays(tmp_path, 
     assert (d.decision, d.verified, d.kakao_draft, d.approval) == ("act", True, "", "") and d.card is not None
     line = [x for x in trace_lines(tmp_path / "trace.jsonl") if x["event_id"] == "e04"][-1]
     assert line["memo_dropped"] == reason and memo not in json.dumps(line, ensure_ascii=False)
+
+
+def test_a_model_memo_reporting_a_prohibition_is_dropped_and_the_card_stays(tmp_path, profile):
+    """R83: the memo says what the aspirin line says (R80) in the prohibition's own words, which the unchanged banned
+    phrase refuses. The model's memo is dropped, never the decision: the act and its card stay, the stored row keeps
+    code's memo (a runner decision has none) with origin "code", and an approval finds nothing to send."""
+    memo = "대장내시경 안내문에 임의로 중단하지 말라고 적혀 있습니다."
+    pipe, runner, outbox, events = deep_pipeline(
+        tmp_path, profile, ai(submit(), ("draft_kakao_memo", {"text": memo, "citations": CITES})), ai(text="끝"))
+    [d] = pipe.process(events["e04"])
+    assert (d.decision, d.reason_code, d.verified, d.kakao_draft, d.memo_origin, d.approval) == (
+        "act", "document_mentions_medication", True, "", "code", "") and d.card is not None
+    line = [x for x in trace_lines(tmp_path / "trace.jsonl") if x["event_id"] == "e04"][-1]
+    assert (line["memo_dropped"], line["verifier"]) == ("banned_phrase:prohibition", [])
+    stored = latest(pipe.tree, "e04")["decision"]
+    assert (stored["decision"], stored["kakao_draft"], stored["memo_origin"]) == ("act", "", "code")
+    assert pipe.process(Event("a1", "2026-11-10T09:20:00+09:00", "approval",
+                              {"event_ref": "e04", "choice": "approve"})) == [] and outbox_lines(outbox) == []
+
+
+def test_a_banned_phrase_in_a_code_memo_still_holds_the_decision(tmp_path):
+    """R83's control: only a model memo is dropped for a banned phrase; code-origin text that hits one still holds
+    the whole decision. At the verifier, test_verify's test_banned_phrase_holds and
+    test_advice_reassurance_and_diagnosis_wording_holds_a_memo cover the same (their memos are code-origin)."""
+    from korea.agent.tests.helpers import persona_pipeline, run_events, trace
+
+    class BannedInMemo(TemplateRunner):
+        def __call__(self, event, ctx):
+            d = super().__call__(event, ctx)
+            return dataclasses.replace(d, kakao_draft=d.kakao_draft + " 괜찮습니다.") if d.kakao_draft else d
+    pipe = persona_pipeline(tmp_path, BannedInMemo)
+    [d] = run_events(pipe, ["e00", "e03", "e04"])["e04"]
+    assert (d.decision, d.reason_code, d.verified, d.card, d.kakao_draft) == (
+        "hold", "unverified_output", False, None, "")
+    line = trace(tmp_path, "e04")
+    assert "banned_phrase:reassurance" in line["verifier"] and line["memo_dropped"] == ""
 
 
 def test_two_drafts_in_one_turn_send_only_the_first(tmp_path, profile):

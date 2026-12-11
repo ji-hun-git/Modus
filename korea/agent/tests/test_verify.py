@@ -238,7 +238,8 @@ Q = ["검사 전날 18시부터는 물이나 맑은 음료만 드실 수 있습�
 
 def test_item_text_checks():
     assert item_problems("전날 18시부터 물이나 맑은 음료만 드실 수 있다고 적혀 있습니다", Q) == []
-    assert item_problems("19시부터 물만", Q) == ["number:19"]
+    # 물만 restricts 물, which the line prints as 물이나 (its 만 is on 음료): R84
+    assert item_problems("19시부터 물만", Q) == ["number:19", "particle_unsupported"]
     # what a sentence adds is also a word its quote does not have (unsupported_word, R45), and 없음 a result word
     assert item_problems("흰죽은 필요 없음", Q) == ["polarity_unsupported", "unsupported_word", "negation_unsupported"]
     assert item_problems("장정결 때문에 18시부터 물만", Q) == ["unsupported_word", "causal_word"]
@@ -249,8 +250,9 @@ def test_item_text_checks():
 
 
 def test_item_text_checks_stricter_forms():
-    for t in ("못 드심", "말고 물만", "안되고", "안돼요", "안하고"):  # the negating word is not the quote's either
+    for t in ("못 드심", "안되고", "안돼요", "안하고"):  # the negating word is not the quote's either
         assert item_problems(t, Q) == ["unsupported_word", "negation_unsupported"], t
+    assert item_problems("말고 물만", Q) == ["unsupported_word", "particle_unsupported", "negation_unsupported"]  # R84
     assert item_problems("안내문에 18시부터 물이나 맑은 음료만 드실 수 있다고 적혀 있습니다", Q) == []
     # 18시 alone is not the quote's 18시부터 (R46)
     assert item_problems("장정결로 인한 18시 물", Q) == ["unit:18", "unsupported_word", "causal_word"]
@@ -576,6 +578,63 @@ def test_a_word_is_supported_only_by_the_start_of_a_longer_word():
     assert unsupported_words("필요 복용", ["필요없음 복용금지"]) == ["필요", "복용"]
     assert unsupported_words("물이 드시라고 적혀 있습니다", ["물을 드십시오"]) == []  # particles, stems, connectors
     assert unsupported_words("물 마시세요 거르세요", ["물질을 드십시오"]) == ["물", "마시세요", "거르세요"]
+
+
+def test_a_banned_phrase_in_a_model_memo_is_a_memo_problem():
+    """R83: memo_problems names a banned phrase in the memo, so the runner drops the memo and never holds the decision
+    for it; a cited line quoted whole is the document's own words, as in explain."""
+    labels = ["합성달빛소화기내과의 대장내시경 안내문"]
+    assert memo_problems("대장내시경 안내문에 임의로 중단하지 말라고 적혀 있습니다.", [ASA], labels=labels) == [
+        "banned_phrase:prohibition"]
+    assert memo_problems(f"대장내시경 안내문에 '{ASA}'라고 적혀 있습니다.", [ASA], labels=labels) == []
+    assert memo_problems("대장내시경 안내문에 아스피린이 적혀 있습니다. 괜찮습니다.", [ASA], labels=labels)[:1] == [
+        "banned_phrase:reassurance"]
+
+
+def test_a_word_carries_its_restriction_or_boundary_mark():
+    """R84: 만, 뿐 and 밖에 (restriction) and 부터 and 까지 (boundary) are read on a word, after other particles too; 만
+    is no mark in a verb ending (있지만, 해야만), where it belongs to the word (비만, 미만, 불만, 그만) or in a number
+    (1만, 삼만)."""
+    assert [w.marks for w in read_words("물만 흰죽만 물밖에 물뿐 전날부터 저녁까지")] == [
+        ("만",), ("만",), ("밖에",), ("뿐",), ("부터",), ("까지",)]
+    assert [w.marks for w in read_words("비만 미만 불만 그만 1만 삼만")] == [()] * 6
+    assert _clause_texts("물은 드실 수 있지만 우유는 드시지 마십시오") == ["물은 드실 수 있지만", "우유는 드시지 마십시오"]
+    assert [w.marks for w in read_words("있지만 해야만 저녁까지만 음료만을 전날부터는 물뿐입니다 분야만 1일만")] == [
+        (), (), ("까지", "만"), ("만",), ("부터",), ("뿐",), ("만",), ("만",)]
+
+
+def test_a_word_keeps_the_mark_its_line_gives_it():
+    """R84: a sentence word and the quote word that supports it carry the same marks (none matches none):
+    `particle_dropped` when the line's mark is missing, `particle_unsupported` when the sentence adds one or swaps
+    it."""
+    clear = ["검사 전날 18시부터는 물이나 맑은 음료만 드실 수 있습니다."]
+    assert support_problems("물이나 맑은 음료만 드실 수 있다고 적혀 있습니다", clear) == []
+    assert "particle_dropped" in support_problems("물이나 맑은 음료를 드실 수 있다고 적혀 있습니다", clear)
+    assert support_problems("물밖에 드실 수 없다고 적혀 있습니다", ["물밖에 드실 수 없습니다"]) == []
+    assert "particle_dropped" in support_problems("물을 드실 수 없다고 적혀 있습니다", ["물밖에 드실 수 없습니다"])
+    fast = ["검사 전날부터 금식하십시오"]
+    assert support_problems("검사 전날부터 금식하라고 적혀 있습니다", fast) == []
+    assert "particle_unsupported" in support_problems("검사 전날까지 금식하라고 적혀 있습니다", fast)
+    assert "particle_dropped" in support_problems("검사 전날 금식하라고 적혀 있습니다", fast)
+    assert "particle_unsupported" in support_problems("흰죽만 드시라고 적혀 있습니다", ["흰죽이나 미음으로 드십시오"])
+    assert support_problems("물뿐이라고 적혀 있습니다", ["마실 것은 물뿐입니다"]) == []
+
+
+def test_a_dated_moment_keeps_its_boundary_mark_and_a_clock_time_keeps_r46():
+    """R84, moments included: 부터 and 까지 after a date (with its time or not) must be the line's, a copula after them
+    too (14시까지입니다); a range's start takes 부터 or nothing and its end 까지, so R76's ranges stay kept. A clock time
+    without a date keeps R46 (concern 3): 18시까지 for the line's 18시부터 is `unit:18`."""
+    line = ["검사 결과는 2026년 11월 20일부터 확인할 수 있습니다"]
+    assert support_problems("검사 결과는 11월 20일부터 확인할 수 있다고 적혀 있습니다", line) == []
+    assert "particle_unsupported" in support_problems("검사 결과는 11월 20일까지 확인할 수 있다고 적혀 있습니다", line)
+    assert "particle_dropped" in support_problems("검사 결과는 11월 20일에 확인할 수 있다고 적혀 있습니다", line)
+    label = [CAL_LABEL]
+    assert item_problems("대장내시경 예약은 11월 20일 14시부터 15시까지입니다", [WHEN], labels=label) == []
+    assert item_problems("대장내시경 예약은 2026-11-20 14:00~15:00입니다", [WHEN], labels=label) == []
+    assert "particle_unsupported" in item_problems("대장내시경 예약은 11월 20일 14시까지입니다", [WHEN], labels=label)
+    clear = ["검사 전날 18시부터는 물이나 맑은 음료만 드실 수 있습니다."]
+    assert item_problems("검사 전날 18시부터는 물이나 맑은 음료만 드실 수 있다고 적혀 있습니다", clear) == []
+    assert "unit:18" in item_problems("검사 전날 18시까지는 물이나 맑은 음료만 드실 수 있다고 적혀 있습니다", clear)
 
 
 def test_stems_take_off_endings_fused_finals_and_contractions():
