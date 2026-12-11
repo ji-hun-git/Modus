@@ -872,32 +872,123 @@ R103_REFUSED = [
 
 
 @pytest.mark.parametrize("text, quote", R103_KEPT)
-def test_an_instruction_report_is_no_copula_claim(text, quote):
+def test_an_instruction_or_value_report_on_its_label_is_no_copula_claim(text, quote):
     assert support_problems(text, [quote]) == []
 
 
 @pytest.mark.parametrize("text, quote", R103_REFUSED)
-def test_a_reported_noun_or_value_is_still_a_copula_claim(text, quote):
+def test_a_reported_value_or_noun_without_its_label_is_a_copula_claim(text, quote):
     assert support_problems(text, [quote]) == ["copula_claim"]
 
 
 def test_an_instruction_report_is_still_held_to_its_words_and_their_negation():
     """R103: a reported instruction (Y라고 after a verb: its line prints Y only as a verb, never as a noun) answers to
     the support and polarity checks, not the copula check; Y이라고, a Y the line prints as a noun (오후, 항응고제를) and a
-    word before 라고 or 로 that starts with a digit (3시라고) stay copula claims. A value is held to X printed as its
-    label right before it, the value as written (spaces aside); a space is no label (R87), even where the pairing
-    reads right (검사 2시 수납 3시)."""
+    word before 라고 or 로 that starts with a digit (3시라고) stay copula claims. A value is held to its label
+    in the quote (R124: X, attribute words and a separator, or X not printed and one value of the kind); a word
+    between X and the value owns it (검사 2시 수납 3시: 3시 is 수납's)."""
     assert support_problems("물을 드시라고 적혀 있습니다", ["물을 드시지 마십시오"]) == ["negation_dropped"]
     assert support_problems("우유를 드시라고 적혀 있습니다", ["물을 드시는 것이 좋습니다"]) == ["unsupported_word"]
     assert support_problems("물을 드시라고 적혀 있습니다", ["물을 드시는 시간은 오전입니다"]) == ["copula_claim"]
     assert "copula_claim" in support_problems("아스피린은 항응고제라고 적혀 있습니다", [ASA])
     assert support_problems("채혈은 오후라고 적혀 있습니다", ["채혈: 오후"]) == []
     assert support_problems("채혈은 오전이라고 적혀 있습니다", ["채혈: 오전, 진료: 오후"]) == []
-    for quote in ("검사: 3시", "검사는 3시", "[검사] 3시"):
+    for quote in ("검사: 3시", "검사는 3시", "[검사] 3시", "검사 3시"):  # R124: whitespace is a separator (검사 3시 held, R87)
         assert support_problems("검사는 3시라고 적혀 있습니다", [quote]) == [], quote
+    assert support_problems("수납은 3시라고 적혀 있습니다", ["검사 2시 수납 3시"]) == []  # R124: nothing between 수납 and 3시
     assert support_problems("검사는 오후 3시라고 적혀 있습니다", ["검사는 오후 3시"]) == []
     assert support_problems("검사 시간은 오후 2시로 적혀 있습니다", ["검사 시간: 오후 2시"]) == []
-    for text, quote in (("검사는 3시라고 적혀 있습니다", "검사 3시"), ("수납은 3시라고 적혀 있습니다", "검사 2시 수납 3시"),
-                        ("검사는 3시라고 적혀 있습니다", "검사: 13시"), ("검사는 3시로 적혀 있습니다", "검사: 2시, 수납: 3시"),
+    for text, quote in (("검사는 3시라고 적혀 있습니다", "검사: 13시"), ("검사는 3시로 적혀 있습니다", "검사: 2시, 수납: 3시"),
                         ("용법은 1일 2회라고 적혀 있습니다", "용법: 1일 3회")):
         assert support_problems(text, [quote]) == ["copula_claim"], quote
+
+
+# ---- R124 and R125: every stated or reported value is held to its own label ----------------------------------------
+LINE = "검사 2시 수납 3시"
+
+
+def _copula_claim(text, quote):
+    return support_problems(text, [quote]) == ["copula_claim"]
+
+
+def test_a_value_after_another_word_belongs_to_that_word_not_to_x():
+    """R124 form 1: X, attribute words (시간, 예정 ...), a separator, V. Any other word between X and V owns V."""
+    for text, quote in (("검사는 13:30입니다", "검사 시간: 14:00 검사 도착 시간: 13:30"),
+                        ("검사는 3시라고 적혀 있습니다", "검사 수납: 3시"), ("검사는 9시라고 적혀 있습니다", "검사 전 금식: 9시"),
+                        ("검사는 13:30이라고 적혀 있습니다", "검사 도착 시간: 13:30"),
+                        ("내시경은 12월 4일이라고 적혀 있습니다", "내시경 결과 상담: 12월 4일"),
+                        ("검사는 3시입니다", "검사 후 수납: 3시"), ("검사는 12시간입니다", "검사 전 금식: 12시간")):
+        assert _copula_claim(text, quote), (text, quote)
+    for quote in ("검사 | 3시", "검사 시간 - 3시", "검사 시간=3시", "검사 예정 시간: 3시", "검사 시간: 3시", "검사: 3시"):
+        assert support_problems("검사는 3시입니다", [quote]) == [], quote
+
+
+def test_a_dated_or_range_value_has_no_exemption_from_its_label():
+    """R124: the R119 exemption for dated moments and 부터/까지 is gone; each goes through the same label form."""
+    for text, quote in (("금식은 7시부터입니다", "금식 9시부터 물 7시부터"), ("검사는 3시부터입니다", "검사 2시부터 수납 3시부터"),
+                        ("검사는 3시까지입니다", "검사 2시까지 수납 3시까지"),
+                        ("검사는 11월 20일 14시입니다", "검사 11월 19일 14시 수납 11월 20일 14시"),
+                        ("검사는 11월 20일입니다", "검사 11월 19일 수납 11월 20일"),
+                        ("검사는 2시입니다 수납은 3시까지입니다", "검사 3시 수납 2시까지")):
+        assert _copula_claim(text, quote), (text, quote)
+    wen = "일시: 2026-11-20 14:00–15:00 (KST)"
+    for text in ("대장내시경 예약은 11월 20일 14시입니다.", "대장내시경 예약은 11월 20일 14시부터 15시까지입니다.",
+                 "대장내시경 예약은 14시부터 15시까지입니다."):
+        assert support_problems(text, [wen], ["대장내시경"]) == [], text
+    assert support_problems("다음 외래는 10:00입니다", ["다음 외래 2026.12.04(금) 10:00"]) == []
+
+
+def test_a_value_that_is_a_prefix_or_drops_a_qualifier_does_not_hold():
+    """R124: 3시 is not 3시간 nor 3시 30분; 12시간 is not 12시간 이상; 120 이상 is not the 100 이상 before it."""
+    for text, quote in (("검사는 3시입니다", "검사: 3시간"), ("검사는 3시라고 적혀 있습니다", "검사: 3시간"),
+                        ("검사는 3시입니다", "검사: 3시 30분"), ("금식은 12시간입니다", "금식: 12시간 이상"),
+                        ("결과는 120 이상입니다", "결과 100 이상 기준 120 이상")):
+        assert _copula_claim(text, quote), (text, quote)
+    assert support_problems("금식은 12시간 이상입니다", ["금식: 12시간 이상"]) == []
+
+
+def test_a_value_the_label_does_not_print_holds_only_where_the_quote_has_one_value_of_its_kind():
+    """R124 form 3: X not printed (a generic 일정, 예약): V holds only against the quote's single time, date or count."""
+    assert support_problems("예약은 3시입니다", ["3시 내원"]) == []
+    for text in ("일정은 3시입니다", "예약은 3시입니다"):
+        assert _copula_claim(text, LINE), text
+    assert _copula_claim("예약은 4시입니다", "3시 내원")
+
+
+def test_a_title_names_the_time_of_its_own_record_only():
+    """R124 form 2: X is the record's title (일정), V the 일시 field of the same record, not another field's value."""
+    record, label = "일정: 대장내시경\n일시: 2026-11-20 14:00", ["대장내시경"]
+    assert support_problems("대장내시경은 11월 20일 14시입니다", [record], label) == []
+    other = "일정: 대장내시경\n수납: 2026-11-20 14:00\n일시: 2026-11-21 14:00"
+    assert support_problems("대장내시경은 11월 20일 14시입니다", [other], label) == ["copula_claim"]
+    assert support_problems("대장내시경은 11월 21일 14시입니다", [other], label) == []
+
+
+def test_a_separate_copula_or_a_quoted_value_is_the_same_claim():
+    for text in ("검사는 3시 예요", "검사는 3시 이에요", "검사는 3시 입니다", "검사는 '3시'입니다",
+                 "검사는 '3시'라고 적혀 있습니다"):
+        assert _copula_claim(text, LINE), text
+    assert support_problems("검사는 3시 입니다", ["검사: 3시"]) == []
+    assert support_problems("검사는 '3시'라고 적혀 있습니다", ["검사: 3시"]) == []
+    for text in ("채혈은 오후 예요", "채혈은 오후 이에요"):
+        assert _copula_claim(text, "채혈 오전 진료 오후"), text
+
+
+def test_every_reporting_verb_in_every_ending_is_a_checked_report():
+    """R125: 적혀 적혔 적힌, 쓰여 쓰였 쓰인, 나와 나왔 나온, 안내되어 안내되었 안내돼 안내됐 안내된, 기록되어 기록되었 기록돼 기록됐
+    기록된, with or without 있/었 and an ending, and a place word before the verb."""
+    for verb in ("적혀 있습니다", "적혔습니다", "쓰여 있어요", "쓰였습니다", "쓰였음", "나와 있음", "나왔습니다", "안내되어 있습니다",
+                 "안내되었습니다", "안내돼요", "안내됐습니다", "안내돼 있었습니다", "기록되어 있습니다", "기록되었습니다",
+                 "기록돼 있어요", "기록됐어요", "안내문에 쓰여 있습니다", "기록에 적혀 있습니다", "문서에 기록되어 있습니다",
+                 "결과지에 나와 있습니다", "처방전에 적혀 있습니다", "사진에 안내되어 있습니다", "메모에 쓰여 있습니다"):
+        assert _copula_claim(f"검사는 3시라고 {verb}", LINE), verb
+        assert support_problems(f"검사는 3시라고 {verb}", ["검사: 3시"]) == [], verb
+    assert _copula_claim("결과는 음성이라고 안내되었습니다", "결과 음성")
+
+
+def test_a_quote_that_prints_the_reporting_phrase_never_exempts_a_claim():
+    """R121b."""
+    for quote in ("검사 2시 수납 3시 안내되어 있습니다", "검사 2시 수납 3시 적혀있습니다", "검사 2시 수납 3시 쓰였습니다"):
+        assert _copula_claim("검사는 3시라고 안내되어 있습니다", quote), quote
+        assert _copula_claim("검사는 3시입니다", quote), quote
+    assert _copula_claim("채혈은 오후라고 적혀 있습니다", "채혈 오전 진료 오후라고 적혀 있습니다")

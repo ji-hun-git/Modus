@@ -627,7 +627,15 @@ PROBE_LINES = ("검사는 불가능합니다", "금식은 불필요합니다", "
                # R121: every reporting verb, a quote that prints the phrase itself, compound labels
                "검사 시간: 3시", "검사: 3시", "검사 시간: 오후 2시", "검사 2시 수납 3시 안내되어 있습니다",
                "검사 2시 수납 3시 적혀있습니다", "검사 전 물을 드시는 것이 좋습니다", "검사 한 두 세 시간: 3시",
-               "검사 시간 2시 수납: 3시")
+               "검사 시간 2시 수납: 3시",
+               # R124 and R125: a value is held to its own label
+               "검사 | 3시", "검사 시간 - 3시", "검사 시간=3시", "검사 예정 시간: 3시", "다음 외래 2026.12.04(금) 10:00",
+               "3시 내원", "검사 시간: 14:00 검사 도착 시간: 13:30", "검사 수납: 3시", "검사 전 금식: 9시",
+               "검사 도착 시간: 13:30", "내시경 결과 상담: 12월 4일", "검사 후 수납: 3시", "검사 전 금식: 12시간",
+               "금식 9시부터 물 7시부터", "검사 2시부터 수납 3시부터", "검사 2시까지 수납 3시까지",
+               "검사 11월 19일 14시 수납 11월 20일 14시", "검사 11월 19일 수납 11월 20일", "검사 3시 수납 2시까지",
+               "검사: 3시간", "검사: 3시 30분", "금식: 12시간 이상", "결과 100 이상 기준 120 이상",
+               "채혈 오전 진료 오후라고 적혀 있습니다")
 MILK = "물이나 맑은 음료는 드실 수 있지만 우유는 드시지 마십시오"
 R80_REFUSED = [
     # review 2a-1, finding 1: the eight table rows, then the four sentences on the real aspirin line
@@ -917,8 +925,52 @@ def test_a_sentence_keeping_a_negation_written_after_a_ji_form_passes_the_suppor
     assert _memo(tree, text, cites) == (["banned_phrase:prohibition"] if prohibition else [])
 
 
-@pytest.mark.parametrize("text, cites", R103_KEPT)
-def test_an_instruction_report_on_its_line_is_kept_everywhere(probe, text, cites):
+R124_KEPT = [
+    # the brief's rows and the label forms: attribute words, separators, the record's own time, X not printed
+    ("검사는 3시입니다", [(P, "검사 | 3시")]), ("검사는 3시입니다", [(P, "검사 시간 - 3시")]),
+    ("검사는 3시입니다", [(P, "검사 시간=3시")]), ("검사는 3시입니다", [(P, "검사 예정 시간: 3시")]),
+    ("검사는 3시 입니다", [(P, "검사: 3시")]), ("검사는 3시 예요", [(P, "검사: 3시")]),
+    ("검사는 '3시'라고 적혀 있습니다", [(P, "검사: 3시")]), ("검사는 '3시'입니다", [(P, "검사: 3시")]),
+    ("다음 외래는 10:00입니다", [(P, "다음 외래 2026.12.04(금) 10:00")]),
+    ("예약은 3시입니다", [(P, "3시 내원")]),
+    ("검사는 3시라고 안내문에 쓰여 있습니다", [(P, "검사: 3시")]),
+    ("검사는 3시라고 안내되었습니다", [(P, "검사: 3시")]), ("검사는 3시라고 쓰였습니다", [(P, "검사: 3시")]),
+    ("검사는 3시라고 안내돼요", [(P, "검사: 3시")]),
+]
+R124_REFUSED = [
+    ("검사는 3시라고 안내문에 쓰여 있습니다", [(P, "검사 2시 수납 3시")]),
+    ("검사는 3시라고 안내문에 안내되어 있습니다", [(P, "검사 2시 수납 3시")]),
+    ("검사는 3시라고 안내되었습니다", [(P, "검사 2시 수납 3시")]), ("검사는 3시라고 쓰였습니다", [(P, "검사 2시 수납 3시")]),
+    ("검사는 3시라고 안내돼요", [(P, "검사 2시 수납 3시")]),
+    ("결과는 음성이라고 안내되었습니다", [(P, "결과 음성")]),
+    ("검사는 3시 예요", [(P, "검사 2시 수납 3시")]), ("검사는 3시 이에요", [(P, "검사 2시 수납 3시")]),
+    ("검사는 3시 입니다", [(P, "검사 2시 수납 3시")]),
+    ("채혈은 오후 예요", [(P, "채혈 오전 진료 오후")]), ("채혈은 오후 이에요", [(P, "채혈 오전 진료 오후")]),
+    ("검사는 13:30입니다", [(P, "검사 시간: 14:00 검사 도착 시간: 13:30")]),
+    ("검사는 3시라고 적혀 있습니다", [(P, "검사 수납: 3시")]),
+    ("검사는 9시라고 적혀 있습니다", [(P, "검사 전 금식: 9시")]),
+    ("검사는 13:30이라고 적혀 있습니다", [(P, "검사 도착 시간: 13:30")]),
+    ("내시경은 12월 4일이라고 적혀 있습니다", [(P, "내시경 결과 상담: 12월 4일")]),
+    ("검사는 3시입니다", [(P, "검사 후 수납: 3시")]),
+    ("검사는 12시간입니다", [(P, "검사 전 금식: 12시간")]),
+    ("금식은 7시부터입니다", [(P, "금식 9시부터 물 7시부터")]),
+    ("검사는 3시부터입니다", [(P, "검사 2시부터 수납 3시부터")]),
+    ("검사는 3시까지입니다", [(P, "검사 2시까지 수납 3시까지")]),
+    ("검사는 11월 20일 14시입니다", [(P, "검사 11월 19일 14시 수납 11월 20일 14시")]),
+    ("검사는 11월 20일입니다", [(P, "검사 11월 19일 수납 11월 20일")]),
+    ("검사는 2시입니다 수납은 3시까지입니다", [(P, "검사 3시 수납 2시까지")]),
+    ("검사는 3시입니다", [(P, "검사: 3시간")]), ("검사는 3시라고 적혀 있습니다", [(P, "검사: 3시간")]),
+    ("검사는 3시입니다", [(P, "검사: 3시 30분")]),
+    ("금식은 12시간입니다", [(P, "금식: 12시간 이상")]),
+    ("결과는 120 이상입니다", [(P, "결과 100 이상 기준 120 이상")]),
+    ("채혈은 오후라고 적혀 있습니다", [(P, "채혈 오전 진료 오후라고 적혀 있습니다")]),
+    ("검사는 '3시'라고 적혀 있습니다", [(P, "검사 2시 수납 3시")]), ("검사는 '3시'입니다", [(P, "검사 2시 수납 3시")]),
+    ("일정은 3시입니다", [(P, "검사 2시 수납 3시")]), ("예약은 3시입니다", [(P, "검사 2시 수납 3시")]),
+]
+
+
+@pytest.mark.parametrize("text, cites", R103_KEPT + R124_KEPT)
+def test_a_reported_or_stated_claim_on_its_label_is_kept_everywhere(probe, text, cites):
     tree, a = probe
     assert all(q in tree.source(s).text for s, q in cites)
     assert support_problems(text, [q for _, q in cites]) == []
@@ -929,8 +981,8 @@ def test_an_instruction_report_on_its_line_is_kept_everywhere(probe, text, cites
     assert _memo(tree, text, cites) == []
 
 
-@pytest.mark.parametrize("text, cites", R103_REFUSED)
-def test_a_reported_noun_or_value_without_its_label_is_dropped_everywhere(probe, text, cites):
+@pytest.mark.parametrize("text, cites", R103_REFUSED + R124_REFUSED)
+def test_a_reported_or_stated_noun_or_value_without_its_label_is_dropped_everywhere(probe, text, cites):
     tree, a = probe
     assert all(q in tree.source(s).text for s, q in cites)  # every citation is verbatim: only the sentence is wrong
     assert support_problems(text, [q for _, q in cites]) == ["copula_claim"]

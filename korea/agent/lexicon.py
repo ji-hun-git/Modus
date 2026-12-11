@@ -78,13 +78,16 @@ CONTRACTED = {"해": "하", "셔": "시", "돼": "되"}
 # Words a faithful sentence may use besides its quotes' and its sources' own: how code attributes a line (기록, 적혀,
 # 안내문, 처방, 예약, 일정) and how a question for the doctor is put (여쭤봐도 될까요, 어떻게 해야 하는지).
 CONNECTORS = ("기록", "기록된", "기록되어", "적혀", "적힌", "있습니다", "입니다", "안내문", "처방", "예약", "일정", "질문",
-              "의료진", "의사", "약사", "여쭤봐도", "될까요", "어떻게", "해야", "하는지", "수", "것")
-# R121a: the reporting phrase (적혀 있습니다, 쓰여있어요, 안내되어 있음), apart or joined, and the copula endings (예요,
-# 이에요) of a value the sentence states (R119); verify checks each of them as a claim.
-REPORT_VERBS = ("적혀", "쓰여", "나와", "안내되어", "안내돼", "기록되어", "기록돼")
-REPORT_ENDINGS = ("있습니다", "있어요", "있음")
-CONNECTORS = tuple(dict.fromkeys(CONNECTORS + REPORT_VERBS + ("있어요", "예요", "이에요") + tuple(
-    v + e for v in REPORT_VERBS for e in REPORT_ENDINGS[:2])))
+              "의료진", "의사", "약사", "여쭤봐도", "될까요", "어떻게", "해야", "하는지", "수", "것", "예요", "이에요")
+# R125: the verbs a sentence reports a line with, in every tense and ending, and the place words that may stand before
+# one (안내문에 쓰여 있습니다). verify blanks a whole reporting phrase and reads the claim before it (R124); the words of
+# a phrase are no connectors. 예요 and 이에요 end a stated value (R124), verify reads every one as a claim.
+REPORT_VERBS = ("적혀", "적혔", "적힌", "쓰여", "쓰였", "쓰인", "나와", "나왔", "나온", "안내되어", "안내되었", "안내돼", "안내됐",
+                "안내된", "기록되어", "기록되었", "기록돼", "기록됐", "기록된")
+REPORT_PARTICIPLES = tuple(v for v in REPORT_VERBS if v.endswith(("힌", "인", "온", "된")))  # 기록된 처방: no predicate
+REPORT_PLACES = ("안내문", "기록", "문서", "결과지", "처방전", "사진", "메모")
+REPORT_PHRASE = (r"(?<![가-힣])(?:(?:" + "|".join(REPORT_PLACES) + r")(?:에서|에)\s*)?(?:" + "|".join(REPORT_VERBS)
+                 + r")(?:\s*있었?(?:습니다|어요|음|다)|(?:습니다|어요|요|음|다))?(?![가-힣])")
 
 _FINALS = "ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ"  # a syllable's final consonant, in Unicode order
 _ALL_PARTICLES = sorted(set(PARTICLES + STACKED_PARTICLES), key=len, reverse=True)

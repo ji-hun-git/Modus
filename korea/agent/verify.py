@@ -23,8 +23,8 @@ import json
 import re
 import unicodedata
 
-from korea.agent.lexicon import (CONNECTORS, REPORT_ENDINGS, REPORT_VERBS, Word, _bare, _stems, clauses, read_particles, read_words, supported,
-                                 vocabulary_of)
+from korea.agent.lexicon import (CONNECTORS, REPORT_PARTICIPLES, REPORT_PHRASE, Word, _bare, _stems, clauses,
+                                 read_particles, read_words, supported, vocabulary_of)
 from korea.agent.model import RULE_BACKED_REASONS, Citation, Decision, Tree
 from korea.agent.proposals import _COLON_TIME, _KOREAN_TIME, check_proposal, moment_spans, printed_moments
 from korea.agent.rules import VERSIONED, rule_backs
@@ -160,19 +160,18 @@ _IMPERATIVE = re.compile(r"(?:세요|십시오|하라|해라)(?![가-힣])")
 # obligation final (…해야 합니다, …셔야 해요). Reported speech (…하라고, …해야 한다고 적혀 있습니다) is not one.
 _OWN_IMPERATIVE = re.compile(r"(?:세요|십시오|하라|해라|하자)(?![가-힣])"
                              r"|(?<=[가-힣])야\s*(?:합니다|해요|한다|함|됩니다|돼요)(?![가-힣])")
-# R76: 적혀 있음 says where a line is written, not a result.
-_WRITTEN_HAS = re.compile(r"(?:적혀|쓰여|나와|안내되어|안내돼|기록\s*되어|기록돼)\s*있음")
-# R80.7: copula endings, the reporting words, and the endings of the word they report (…이라고/…으로 적혀 있습니다).
+# R76, R125: a reporting phrase (적혀 있음, 안내문에 쓰여 있습니다, 안내되었습니다) says where a line is written, not a result
+# and no content word; _claims reads the value it reports.
+_WRITTEN_HAS = re.compile(REPORT_PHRASE)
+# R80.7: copula endings, and the endings of the word a phrase reports (…이라고/…으로 적혀 있습니다).
 _COPULA = ("이에요", "입니다", "이다", "예요", "임")
-_REPORTING = REPORT_VERBS
-# R121a: the reporting phrase as written, apart or joined (적혀 있습니다, 적혀있어요, 안내되어 있음).
-_REPORT_PHRASE = re.compile(r"(?<![가-힣])(?:" + "|".join(REPORT_VERBS) + r")\s*(?:" + "|".join(REPORT_ENDINGS) + ")")
-# R119: the endings a value in the model's own voice is stated with.
-_OWN_VALUE = ("이에요", "입니다", "예요")
-# R121c: the marks a label is followed by, and how many words (none with a digit) a compound label may hold after X.
-_LABEL_MARKS = (":", "：")
-_COMPOUND_LABEL = re.compile(r"(?:\s+[가-힣A-Za-z]+){0,2}")
 _REPORTED = ("이라고", "라고", "으로", "로")
+# R124: the marks a quote may print between a label and its value, the words that may stand between X and the mark
+# (they label X's own value), and the marks a value is quoted in.
+_SEPARATOR = re.compile(r"(?:\s*[:：|=]\s*|\s+-\s+|\s+)$")
+_ATTRIBUTES = ("시간", "일시", "일자", "날짜", "예정", "예정일", "예정일시", "시각", "장소", "결과", "수치", "값")
+_QUOTE_MARKS = "'\"‘’“”「」『』"
+_RANGE_MARKS = r"[\s~∼〜–—-]*"
 _TOPIC = ("은", "는", "이", "가")
 # R103: the bound noun a verb's 는 stands before (드시는 것이, 피하는 게 좋습니다).
 _BOUND = ("것", "게", "걸", "거")
@@ -370,8 +369,9 @@ def _base(w: Word) -> str:
 class _Unit:
     """The quote clause (or, for a quoted span, the clauses of one quote it lies in) a sentence clause rests on."""
 
-    def __init__(self, cs: list[_Clause]):
+    def __init__(self, cs: list[_Clause], record: str = ""):
         self.clauses = cs
+        self.record = record  # the whole cited quote the clauses are of (R124 form 2)
         content = [w for c in cs for w in c.words if not w.negator]
         self.pos = vocabulary_of([_base(w) for w in content if not w.negated])
         self.neg = vocabulary_of([_base(w) for w in content if w.negated])
@@ -396,41 +396,57 @@ def _nouns_of(word: str) -> list[str]:
                               if s.endswith("하") and len(s) >= 3))
 
 
-def _copula(c: _Clause) -> tuple[str | None, list[str], str] | None:
-    """R80.7: (X, the Y-phrase, how Y is said) of a clause that says "X … Y" with a copula (Y입니다, Y이다, Y임, Y이에요,
-    Y예요: "copula") or reports it (Y이라고/Y로/Y으로 적혀 있습니다: "reported"; Y라고: "라고", a noun or, R103, a verb's
-    reported instruction, as 드시라고); X is the nearest word before the phrase carrying 은, 는, 이 or 가, else the word
-    right before Y (None when there is none); the phrase holds the words after X up to Y, Y without its ending. R103:
-    a reported word that starts with a digit as written (3시라고, 2026-11-20 14:00로) is always a copula claim on a value,
-    "value": the phrase is then the one text written from X up to the ending (오후 3시). None when the clause says no
-    such thing."""
-    words = c.words
-    if not words:
-        return None
-    at, y, how = None, "", "copula"
-    last = words[-1].text
-    for e in _COPULA:
-        if last.endswith(e):
-            written = re.search(r"\S*$", c.raw[:words[-1].end]).group()  # the word as written: 3시입니다, not 입니다
-            # R119: a value in the model's own voice (a dated moment or a range is judged as one, not as a label)
-            if e in _OWN_VALUE and written[:1].isdigit() and not c.moments and not re.search("부터|까지", c.raw):
-                return _reported_value(c, len(words) - 1, len(e))
-            if len(last) > len(e):
-                at, y = len(words) - 1, last[:-len(e)]
-                break
-    if at is None:
-        phrase = _REPORT_PHRASE.search(c.raw)  # R121a: every reporting verb, joined to its ending or not
-        i = sum(1 for w in words if w.end <= phrase.start()) if phrase else             next((i for i, w in enumerate(words) if i and w.text in _REPORTING), 0)
-        e = next((e for e in _REPORTED if i and words[i - 1].text.endswith(e)), "")
+def _claims(c: _Clause) -> list[tuple[str | None, list[str], str]]:
+    """R80.7, R124, R125: every claim "X … Y" the clause makes, each as (X, the Y-phrase, how Y is said):
+    - a copula after Y (Y입니다, Y이다, Y임, Y이에요, Y예요, glued or as a word of its own): "copula"; X is the nearest word
+      before it carrying 은, 는, 이 or 가, else the word right before Y (None when there is none); the phrase holds the
+      words after X up to Y, Y without its ending. 이에요 and 예요 are read wherever they stand, the other endings at the
+      clause's last word;
+    - a reporting phrase (REPORT_PHRASE: 적혀 있습니다, 안내문에 쓰여 있습니다, 안내되었습니다) after Y이라고, Y라고, Y으로 or Y로:
+      "reported" (Y라고: "라고", a noun or, R103, a verb's reported instruction, as 드시라고);
+    - a word that starts with a digit as written (3시입니다, 3시 입니다, 3시라고, '3시'라고, 2026-11-20 14:00로), however it is
+      said: "value", the phrase being the text written from X up to the ending (오후 3시); R124 holds it to its label.
+    A reporting phrase with nothing before it reads no value: "unreadable" (R125). A phrase after a word that reports
+    nothing (페니실린계 항생제가 적혀 있음) claims nothing."""
+    words, out = c.words, []
+    for i, w in enumerate(words):
+        e = next((e for e in _COPULA if w.text.endswith(e)), "")
         if not e:
-            return None
-        written = re.search(r"\S*$", c.raw[:words[i - 1].end]).group()  # the word as written: 3시라고, not 라고
-        if written[:1].isdigit():
-            return _reported_value(c, i - 1, len(e))
-        if len(words[i - 1].text) <= len(e):
-            return None
-        at, y = i - 1, words[i - 1].text[:-len(e)]
-        how = "라고" if e == "라고" else "reported"
+            continue
+        glued = len(w.text) > len(e)
+        start = w.end - len(e)
+        if _ends_in_value(c.raw[:start]):
+            out.append(_reported_value(c, i, len(e)))
+        elif glued and (e in ("이에요", "예요") or i == len(words) - 1):
+            out.append(_say(words, i, w.text[:-len(e)], "copula"))
+        elif i and not glued and (e in ("이에요", "예요") or i == len(words) - 1):
+            out.append(_say(words, i - 1, words[i - 1].text, "copula"))
+    for m in re.finditer(REPORT_PHRASE, c.raw):
+        i = sum(1 for w in words if w.end <= m.start())
+        if not i:
+            if m.group() not in REPORT_PARTICIPLES:
+                out.append((None, [""], "unreadable"))
+            continue
+        e = next((e for e in _REPORTED if words[i - 1].text.endswith(e)), "")
+        if not e:
+            continue
+        if _ends_in_value(c.raw[:words[i - 1].end - len(e)]):
+            out.append(_reported_value(c, i - 1, len(e)))
+        elif len(words[i - 1].text) > len(e):
+            out.append(_say(words, i - 1, words[i - 1].text[:-len(e)], "라고" if e == "라고" else "reported"))
+    return out
+
+
+def _ends_in_value(before: str) -> bool:
+    """R124: the text ends in a value: its last word starts with a digit (3시, '3시', 2026-11-20 14:00) or its last
+    value is its end (오후 2시, 120 이상)."""
+    before = before.rstrip().rstrip(_QUOTE_MARKS)
+    last = re.search(r"\S*$", before).group().lstrip(_QUOTE_MARKS)
+    return last[:1].isdigit() or any(a.end == len(before) for a in _atoms(before))
+
+
+def _say(words: list[Word], at: int, y: str, how: str) -> tuple[str | None, list[str], str]:
+    """The claim "X … Y" for the word at `at` that says Y (see _claims)."""
     x_at = next((j for j in range(at - 1, -1, -1) if len(words[j].text) > 1 and words[j].text.endswith(_TOPIC)), None)
     if x_at is not None:
         return words[x_at].text[:-1], [w.text for w in words[x_at + 1:at]] + [y], how
@@ -438,16 +454,15 @@ def _copula(c: _Clause) -> tuple[str | None, list[str], str] | None:
 
 
 def _reported_value(c: _Clause, at: int, ending: int) -> tuple[str | None, list[str], str]:
-    """R103: (X, [the value phrase as written], "value") for the reported word at `at`, whose last `ending` characters
-    are the reporting ending (이라고, 라고, 으로, 로) or, R119, the copula ending of a value in the model's own voice
-    (입니다, 이에요, 예요)."""
+    """R103, R119: (X, [the value phrase as written], "value") for the word at `at` whose last `ending` characters are
+    the reporting ending (이라고, 라고, 으로, 로) or the copula ending of a value stated in the model's own voice (입니다,
+    이에요, 예요, 이다, 임); the phrase has the marks it is quoted in taken off."""
     words = c.words
     end = words[at].end - ending
     x_at = next((j for j in range(at - 1, -1, -1) if len(words[j].text) > 1 and words[j].text.endswith(_TOPIC)), None)
-    if x_at is not None:
-        return words[x_at].text[:-1], [c.raw[words[x_at].end:end].strip()], "value"
-    start = words[at - 1].end if at else 0
-    return (words[at - 1].text if at else None), [c.raw[start:end].strip()], "value"
+    start = words[x_at].end if x_at is not None else words[at - 1].end if at else 0
+    x = words[x_at].text[:-1] if x_at is not None else words[at - 1].text if at else None
+    return x, [c.raw[start:end].strip().strip(_QUOTE_MARKS)], "value"
 
 
 def _printed_as_noun(y: str, unit: _Unit) -> bool:
@@ -461,44 +476,172 @@ def _printed_as_noun(y: str, unit: _Unit) -> bool:
             if w.negator or y not in _bare(t):
                 continue
             rest = t[len(y):]
-            if rest.startswith("라") or (rest == "는" and k + 1 < len(ws) and ws[k + 1].text.startswith(_BOUND)):
+            if rest.startswith("라는") or (rest == "는" and k + 1 < len(ws) and ws[k + 1].text.startswith(_BOUND)):
                 continue
             return True
     return False
 
 
+class _Atom:
+    """R124: one value a text prints or states: a dated moment (day, at), a date (day, at ""), a clock time (at) or a
+    count (n, unit), where it stands (start, end, the qualifier 약 before it or 전후 after it), and its connector marks
+    (부터, 까지, 이상, 이하, 미만, 초과, 전, 후 ...; a moment's particles)."""
+
+    def __init__(self, start: int, end: int, kind: str, day: str = "", at: str = "", n: str = "", unit: str = "",
+                 marks: frozenset = frozenset()):
+        self.start, self.end, self.kind, self.day, self.at, self.n, self.unit, self.marks = \
+            start, end, kind, day, at, n, unit, marks
+        self.qual = ""
+
+
+def _atoms(raw: str) -> list[_Atom]:
+    """R124: the values `raw` prints or states, in order (dated moments first, then the clock times, then the counts of
+    what is left, as _read_clause reads them)."""
+    found, rest = _blank_moments(raw)
+    out = []
+    for day, at, spans in found:
+        marks, _, (mend, end) = _moment_tail(raw, spans)
+        out.append(_Atom(min(a for a, _ in spans), end, "moment" if at else "date", day, at, marks=marks))
+        rest = _blank(rest, [(mend, end)])
+    for start, end, at, _, conn, _ in _times(rest):
+        start += len(rest[start:end]) - len(rest[start:end].lstrip())
+        out.append(_Atom(start, end, "time", at=at, marks=frozenset({conn} if conn else ())))
+    rest = _blank(rest, [(a.start, a.end) for a in out if a.kind == "time"])
+    for m in _TRIPLE.finditer(rest):
+        text = m.group().rstrip()
+        out.append(_Atom(m.start(), m.start() + len(text), "num", n=m.group(1), unit=(m.group(2) or "").lower(),
+                         marks=frozenset({_SAME_CONNECTOR.get(m.group(3) or "", m.group(3) or "")} - {""})))
+    out.sort(key=lambda a: a.start)
+    for a in out:
+        if a.marks == {"전"} and raw[a.end:a.end + 1] == "후":  # 3시간 전후
+            a.marks, a.end, a.qual = frozenset(), a.end + 1, "전후"
+        lead = re.search(r"(?<![가-힣])약\s*$", raw[:a.start])
+        if lead and not a.qual:
+            a.start, a.qual = lead.start(), "약"
+    return out
+
+
+def _chains(raw: str, atoms: list[_Atom]) -> list[list[tuple[_Atom, str]]]:
+    """R124: the atoms that stand next to one another (only spaces or a range mark between them) as one value each, every
+    atom with its role in it: "start" when a range mark goes on to the next, "end" when one comes before it."""
+    chains: list[list[tuple[_Atom, str]]] = []
+    for a in atoms:
+        if chains and re.fullmatch(_RANGE_MARKS, raw[chains[-1][-1][0].end:a.start]):
+            joined = bool(raw[chains[-1][-1][0].end:a.start].strip())
+            chains[-1][-1] = (chains[-1][-1][0], "start" if joined else chains[-1][-1][1])
+            chains[-1].append((a, "end" if joined else ""))
+        else:
+            chains.append([(a, "")])
+    return chains
+
+
+def _day_equal(a: str, b: str) -> bool:
+    """The same day; a day given without a year (0004-) is that month and day of any year (_moment_in)."""
+    return a == b or (f"{_NO_YEAR:04d}-" in (a[:5], b[:5]) and a[4:] == b[4:])
+
+
+def _atom_equal(said: _Atom, said_role: str, printed: _Atom, printed_role: str) -> bool:
+    """R124: the stated atom is the printed one: the same day, time or count as written (a date or a time may be the
+    part of a dated moment), the same qualifier, and the connector the stated one says (its own, else 부터 or 까지 as
+    the start or end of a range) among those the printed one supports."""
+    if said.qual != printed.qual:
+        return False
+    if said.kind == "num" or printed.kind == "num":
+        same = said.kind == printed.kind and (said.n, said.unit) == (printed.n, printed.unit)
+    elif said.kind == "moment":
+        same = printed.kind == "moment" and said.at == printed.at and _day_equal(said.day, printed.day)
+    elif said.kind == "date":
+        same = printed.kind in ("moment", "date") and _day_equal(said.day, printed.day)
+    else:
+        same = printed.kind in ("moment", "time") and said.at == printed.at
+    return same and _said_marks(said.marks, said_role) in _accepted_marks(printed.marks, printed_role)
+
+
+def _comparable(said: _Atom, printed: _Atom) -> bool:
+    """Both are values of one kind: counts with one unit, or a clock time, a date or a moment (a dated moment holds a
+    time and a date)."""
+    if "num" in (said.kind, printed.kind):
+        return said.kind == printed.kind and said.unit == printed.unit
+    return printed.kind == said.kind or "moment" in (said.kind, printed.kind)
+
+
+def _label_before(raw: str, start: int, x: str) -> bool:
+    """R124 form 1: `raw` prints X, zero or more attribute words (시간, 예정 ...), a separator and then the value that
+    starts at `start`. The separators are whitespace, : ： | = and a spaced hyphen; X may carry its own topic or subject
+    particle (검사는 3시) or stand in brackets ([검사] 3시). Any other word between X and the value owns it."""
+    x, before = x.lower(), raw[:start]
+    sep = _SEPARATOR.search(before)
+    head = before[:sep.start()] if sep else before
+    bracket = re.search(r"[\[【]([^\]】]+)[\]】]\s*$", before)
+    if bracket and bracket.group(1).strip().lower() == x:
+        return True
+    while True:
+        w = re.search(r"[가-힣A-Za-z]+$", head)
+        if not w or (w.start() and not head[w.start() - 1].isspace()):
+            return False
+        word = w.group().lower()
+        if word == x or (word[:-1] == x and word[-1] in "은는이가"):
+            return True
+        if word in _ATTRIBUTES or (word[:-1] in _ATTRIBUTES and word[-1] in "은는이가"):
+            head = head[:w.start()].rstrip()
+            continue
+        return False
+
+
 def _value_holds(x: str | None, phrase: str, unit: _Unit) -> bool:
-    """R103: a reported value (3시라고) holds where a clause of the unit has the value phrase as written (spaces aside;
-    never inside a longer number) with X printed as its label right before it (_printed_as_label: 검사: 3시, 검사는 3시,
-    [검사] 3시; a space is no label, R87), or, when X is no word of the unit in any form, where the phrase ends a clause
-    of the unit."""
+    """R124: the value `phrase` states for X holds where a clause of the unit prints it, whole, as X's value:
+    1. label form: X, attribute words, a separator and then the value (_label_before);
+    2. record title form: X is the title of the unit's record (일정: X or its first line) and the value is the same
+       record's 일시, 날짜 or 예정일 field;
+    3. X is printed nowhere in the unit (a generic 일정 or 예약): the unit prints exactly one value of the kind.
+    The printed value is the run of values with only spaces or a range mark between them; it equals the stated one
+    atom by atom (_atom_equal), or opens with it where a range goes on (14시 of 14시~15시). Anything of the phrase that
+    is no value (3시 30분경) is read by no one: it does not hold."""
     if not phrase:
         return True
-    rx = re.compile(r"(?<!\d)" + r"\s+".join(re.escape(p) for p in phrase.split()) + r"(?!\d)")
-    has_x = x is not None and any(_same_word(x, w.text) for c in unit.clauses for w in c.words)
-    for c in unit.clauses:
-        for m in rx.finditer(c.raw):
-            before = [w for w in c.words if w.end <= m.start()]
-            if not has_x and not any(ch.isalnum() for ch in c.raw[m.end():]):
-                return True
-            if has_x and before and _printed_as_label(c.raw, before[-1], str(x), m.start()):
-                return True
-            if has_x and _compound_label(c.raw, before, str(x), m.start()):
-                return True
-    return False
-
-
-def _compound_label(raw: str, before: list[Word], x: str, start: int) -> bool:
-    """R121c: the value at `start` is printed as X, at most two words without a digit, a label mark (: or ：) and the
-    value (검사 시간: 3시 labels 3시 for 검사); `before` holds the clause's words ending before the value."""
-    if not before or raw[before[-1].end:start].strip() not in _LABEL_MARKS:
+    said = _atoms(phrase)
+    if not said or any(ch.isalnum() for ch in _blank(phrase, [(a.start, a.end) for a in said])):
         return False
-    for k in (1, 2, 3):  # X is the word before the last one, or the one before that
-        if len(before) < k:
-            break
-        if before[-k].text.lower() == x.lower():
-            gap = raw[before[-k].end:before[-1].end]
-            return k > 1 and _COMPOUND_LABEL.fullmatch(gap) is not None
+    chains = _chains(phrase, said)
+    if len(chains) != 1:
+        return False
+    roles = [r for _, r in chains[0]]
+    has_x = x is not None and (any(_same_word(x, w.text) for c in unit.clauses for w in c.words)
+                               or any(_same_word(x, w) for w in re.findall(r"[가-힣A-Za-z]+", unit.record)))
+    same_kind = []
+    for c in unit.clauses:
+        for chain in _chains(c.raw, _atoms(c.raw)):
+            same_kind += [chain] if _comparable(said[0], chain[0][0]) else []
+            if has_x and _chain_equal(said, roles, chain) and _label_before(c.raw, chain[0][0].start, str(x)):
+                return True
+    if not has_x:
+        return len(same_kind) == 1 and _chain_equal(said, roles, same_kind[0])
+    return _title_holds(x, said, roles, unit)
+
+
+def _chain_equal(said: list[_Atom], roles: list[str], chain: list[tuple[_Atom, str]]) -> bool:
+    """The stated atoms are the printed chain, or its start where the chain is a range (a stated 14시 is the start of
+    14:00~15:00, but 3시 is no part of 3시 30분)."""
+    if len(said) > len(chain) or (len(said) < len(chain) and chain[len(said) - 1][1] != "start"):
+        return False
+    return all(_atom_equal(s, r, p, pr) for s, r, (p, pr) in zip(said, roles, chain))
+
+
+_TITLE = re.compile(r"(?m)^\s*(?:일정|제목|SUMMARY)\s*[:：]\s*(.+?)\s*$")
+_WHEN_FIELD = re.compile(r"(?m)^\s*(?:일시|날짜|예정일|예정일시|DTSTART)\s*[:：]\s*(.+?)\s*$")
+
+
+def _title_holds(x: str | None, said: list[_Atom], roles: list[str], unit: _Unit) -> bool:
+    """R124 form 2: X is a word of the title of the unit's record and the value is its own 일시, 날짜 or 예정일 field."""
+    record = unit.record
+    first = record.strip().splitlines()[0] if record.strip() else ""
+    titles = [m.group(1) for m in _TITLE.finditer(record)] or [first]
+    if x is None or not any(x.lower() == w.lower() for t in titles for w in re.split(r"[\s,]+", t)):
+        return False
+    for m in _WHEN_FIELD.finditer(record):
+        for chain in _chains(m.group(1), _atoms(m.group(1))):
+            if _chain_equal(said, roles, chain):
+                return True
     return False
 
 
@@ -574,12 +717,13 @@ def _mark_problems(said: frozenset, accepts: list[set[frozenset]]) -> set[str]:
     return {"particle_dropped" if any(said < m for a in accepts for m in a) else "particle_unsupported"}
 
 
-def _judge(unit: _Unit, content: list[Word], negators: list[str], items: list, copula) -> tuple[int, list[str]]:
+def _judge(unit: _Unit, content: list[Word], negators: list[str], items: list, claims) -> tuple[int, list[str]]:
     """(how many of the clause's content words and numbers the unit lacks, the R80 problems it has with the rest):
     a word negated on one side only (negation_dropped, negation_unsupported), a word or dated moment whose restriction
     or boundary marks are not those of the quote word or moment that supports it (R84: particle_dropped,
     particle_unsupported), a 하다 predicate whose noun does not end its quote clause (noun_as_instruction), a negator of
-    the sentence that the unit has not (unsupported_word), a copula the unit does not print (copula_claim)."""
+    the sentence that the unit has not (unsupported_word), a claim "X … Y" the unit does not print as such (_claims;
+    copula_claim), a reporting phrase with nothing before it (unsupported_word)."""
     missing, probs = 0, set()
     for w in content:
         base = _base(w)
@@ -613,8 +757,11 @@ def _judge(unit: _Unit, content: list[Word], negators: list[str], items: list, c
             missing += 1
     if any(n not in unit.negators for n in negators):
         probs.add("unsupported_word")
-    if copula and not _copula_holds(copula, unit):
-        probs.add("copula_claim")
+    for claim in claims or ():
+        if claim[2] == "unreadable":
+            probs.add("unsupported_word")
+        elif not _copula_holds(claim, unit):
+            probs.add("copula_claim")
     return missing, sorted(probs, key=_CLAUSE_CODES.index)
 
 
@@ -628,12 +775,12 @@ def _clause_verdict(sentence: _Clause, units: list[_Unit], every: list[_Unit], f
     items = ([("triple", t) for t in sentence.triples if printed("triple", t)]
              + [("time", t) for t in sentence.times if printed("time", t)]
              + [("moment", m) for m in sentence.moments if printed("moment", m)])
-    if not (content or negators or items):
+    claims = _claims(sentence)
+    if not (content or negators or items or claims):
         return []
-    copula = _copula(sentence)
     best = None
     for unit in units:
-        missing, probs = _judge(unit, content, negators, items, copula)
+        missing, probs = _judge(unit, content, negators, items, claims)
         if missing:
             continue
         if not probs:
@@ -656,7 +803,7 @@ def _span_units(text: str, spans, quotes: list[str], read: list[list[tuple[list,
             for o in _occurrences(q, span):
                 picked += [i for i, (ranges, _) in enumerate(cs) if any(a < o + len(span) and o < b for a, b in ranges)]
         if picked:
-            units.append(_Unit([cs[i][1] for i in sorted(set(picked))]))
+            units.append(_Unit([cs[i][1] for i in sorted(set(picked))], q))
     return units
 
 
@@ -729,7 +876,7 @@ def support_problems(text: str, quotes: list[str], labels: list[str] = (), value
     for q in quotes:
         qc = _blank_all(CONTACT, q)
         read.append([(r, _read_clause("".join(qc[a:b] for a, b in r))) for r in clauses(qc)])
-    every = [_Unit([c]) for cs in read for _, c in cs]
+    every = [_Unit([c], q) for q, cs in zip(quotes, read) for _, c in cs]
     whole = _Unit([c for cs in read for _, c in cs])
     shown = [_read_clause(v) for v in values]
     words_free = vocabulary_of(list(labels) + list(CONNECTORS))
@@ -749,6 +896,7 @@ def support_problems(text: str, quotes: list[str], labels: list[str] = (), value
     said = []
     for r in clauses(own, [(a, b) for a, b, _ in spans]):
         sentence = _read_clause("".join(own[a:b] for a, b in r))
+        sentence.raw = "".join(text[a:b] for a, b in r)  # a quoted value is read where it stands (R124)
         said.append(sentence)
         mine = [s for s in spans if any(a <= s[0] < b for a, b in r)]
         units = _span_units(text, mine, quotes, read) if mine else every
