@@ -24,6 +24,7 @@ from . import prep, rules
 from .model import (AGENT_REASONS, ASK_REASONS, Citation, Episode, Event, Match, Profile, Proposal, Source, Tree,
                     UpsertResult)
 from .proposals import check_proposal
+from .verify import _on_instruction_line
 
 # The enum offered to the model: its own reasons plus the asks it may raise (agent_link, and appointment_found with
 # the proposal propose_appointment recorded). Reasons only code writes (CODE_REASONS) are never offered.
@@ -427,6 +428,19 @@ def make_prep_tools(view: ReadOnlyTree, profile: Profile, event: Event, ctx: dic
                              for i in items]
         return _dump({"ok": True, "note": "recorded; code checks every item and may drop some"})
 
-    shared = [t for t in make_tools(view, profile, event, ctx) if t.name in ("screening_status", "search_records")]
+    @tool
+    def search_records(query: str) -> str:
+        """기록 전체에서 문구를 찾는다(최대 5개 사실). 유전자·기기 기록과 지시문 줄은 나오지 않는다.
+        Full-text search over stored facts, without genetics, device or instruction-like lines."""
+        hits = view.search(query, k=20) if query.strip() else []
+        out = []
+        for sid, f in hits:
+            s = view.source(sid)
+            if s is None or s.branch in prep.OUT_OF_SCOPE or _on_instruction_line(s.text, f.quote.text):
+                continue
+            out.append({"source_id": sid, "key": f.key, "value": f.value, "quote": f.quote.text, "day": f.day})
+        return untrusted_json(out[:5])
+
+    screening_status = next(t for t in make_tools(view, profile, event, ctx) if t.name == "screening_status")
     return [upcoming_appointments, recorded_prescriptions, allergy_records, related_documents, earlier_cards,
-            *shared, submit_prep_note]
+            screening_status, search_records, submit_prep_note]

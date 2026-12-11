@@ -21,6 +21,7 @@ from .sources._common import instruction_lines, lines_with_offsets
 from .verify import _on_instruction_line, fingerprint, item_problems
 
 MAX_MODEL_ITEMS = 12
+OUT_OF_SCOPE = ("genetics", "device")  # never cited in a prep note
 NOT_RELATED = ("calendar", "medication", "allergy", "device", "genetics")
 SECTIONS = (("schedule", "일정"), ("bring", "챙길 것"), ("ask_doctor", "의사에게 물을 것"), ("check", "확인할 기록"))
 _MOMENT_LINE = re.compile(r"^일시: .+$", re.MULTILINE)
@@ -214,6 +215,7 @@ def check_note(raw: list[dict], tree: Tree, a: Appointment) -> tuple[list[NoteIt
     with `item:<i>:<code>` for each reason. The caller holds the note when no model or code schedule item remains."""
     kept: list[NoteItem] = []
     dropped: list[str] = []
+    seen: set[tuple[str, str]] = set()
     sections = {s for s, _ in SECTIONS}
     for i, item in enumerate(raw):
         problems: list[str] = []
@@ -237,6 +239,8 @@ def check_note(raw: list[dict], tree: Tree, a: Appointment) -> tuple[list[NoteIt
             quote = str(c.get("quote", "")) if isinstance(c, dict) else ""
             if source is None:
                 problems.append("citation_unknown_source")
+            elif source.branch in OUT_OF_SCOPE:
+                problems.append("citation_out_of_scope")
             elif not quote.strip() or quote not in source.text:
                 problems.append("citation_not_verbatim")
             elif _on_instruction_line(source.text, quote):
@@ -252,6 +256,9 @@ def check_note(raw: list[dict], tree: Tree, a: Appointment) -> tuple[list[NoteIt
                 problems.append("schedule_not_appointment")
         if problems:
             dropped += [f"item:{i}:{p}" for p in dict.fromkeys(problems)]
+        elif (section, text) in seen:
+            dropped.append(f"item:{i}:duplicate")
         else:
+            seen.add((section, text))
             kept.append(NoteItem(section, tuple(good), text, "model"))
     return code_items(tree, a) + kept, dropped

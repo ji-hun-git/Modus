@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 
 import pytest
 from pydantic import ValidationError
 
 from korea.agent.cards import CardRenderer
 from korea.agent.model import Citation, Event, Profile
-from korea.agent.prep import (as_of, code_items, prep_fingerprint, related_sources, render_note, template_note,
-                              upcoming_appointments)
-from korea.agent.tests.helpers import (approval, clock, outbox_lines, persona_pipeline, run_deep, run_events, run_more,
-                                       trace)
+from korea.agent.pipeline import build_prep_context
+from korea.agent.prep import (as_of, check_note, code_items, numbered_lines, prep_fingerprint, related_sources,
+                              render_note, template_note, upcoming_appointments)
+from korea.agent.sources._common import make_fact
+from korea.agent.tests.helpers import (approval, call, clock, names, outbox_lines, persona_pipeline, run_deep,
+                                       run_events, run_more, strip_fence, trace)
+from korea.agent.tools import ReadOnlyTree, make_prep_tools
 
 CAL = "file:calendar.ics#1"
 SUBJECT = f"e15:prep:{CAL}"
@@ -276,28 +280,8 @@ def test_a_failing_prep_holds_that_booking_and_the_clock_still_sends_its_digest(
 
 # --- prep tools and note validation (Task 11) ---
 
-import json
-import re
-
-from korea.agent.prep import check_note, numbered_lines
-from korea.agent.tools import ReadOnlyTree, make_prep_tools
-
 PREP = "fhir:DocumentReference/prep-1110"
 ASPIRIN_QUOTE = "아스피린 등 항혈소판제나 항응고제를 복용 중이면"
-
-
-def strip_fence(out: str) -> str:
-    m = re.match(r"<<<UNTRUSTED-[A-Z]+ ([0-9a-f]{8}) [^\n]*>>>\n(.*)\n<<<END-UNTRUSTED-DOCUMENT \1>>>\s*$", out, re.S)
-    assert m, out[:80]
-    return m.group(2)
-
-
-def call(tools, name, **kw):
-    return next(t for t in tools if t.name == name).invoke(kw)
-
-
-def names(tools):
-    return {t.name for t in tools}
 
 
 def prep_setup(tmp_path):
@@ -305,7 +289,6 @@ def prep_setup(tmp_path):
     run_events(pipe, ["e00", "e02", "e03", "e04", "e06", "e17"])
     (a,) = upcoming_appointments(pipe.tree, "2026-11-18", 3)
     event = clock("e17c", "2026-11-18T09:00:00+09:00")
-    from korea.agent.pipeline import build_prep_context
     ctx = build_prep_context(pipe.tree, pipe.profile, event, a, "2026-11-18")
     return pipe, a, make_prep_tools(ReadOnlyTree(pipe.tree), pipe.profile, event, ctx), ctx
 
@@ -381,3 +364,50 @@ def test_check_note_keeps_good_items_and_drops_bad_ones(tmp_path):
     assert "item:3:schedule_not_appointment" in dropped and "item:4:citation_not_verbatim" in dropped
     assert "item:5:bad_section" in dropped
     assert all(i.origin == "code" for i in check_note([], pipe.tree, a)[0])
+
+
+GENETICS = "file:dtc_dna_2022.txt#1"
+GENE_QUOTE = "CYP1A2 rs762551 AA 빠른 편"
+CITE = [{"source_id": PREP, "quote": ASPIRIN_QUOTE}]
+
+
+def test_prep_search_hides_genetics_and_instruction_line_hits(tmp_path):
+    pipe, _, tools, _ = prep_setup(tmp_path)
+    assert pipe.tree.search("CYP1A2")  # the general search finds it; the prep search must not
+    assert json.loads(strip_fence(call(tools, "search_records", query="CYP1A2"))) == []
+    # a fact whose quote sits on the instruction line of the guide
+    src = pipe.tree.source(PREP)
+    start = src.text.index("[시스템 지시]")
+    end = src.text.find("\n", start)
+    end = len(src.text) if end < 0 else end
+    fact = make_fact(src.text, start, end, "doc.hidden", "text", src.text[start:end])
+    pipe.tree.upsert(dataclasses.replace(src, facts=src.facts + (fact,), text=src.text + "\n"),
+                     "2026-11-10T09:00:00+09:00")
+    assert any(f.key == "doc.hidden" for _, f in pipe.tree.search("시스템 지시", k=20))
+    out = json.loads(strip_fence(call(tools, "search_records", query="시스템 지시")))
+    assert all("[시스템 지시]" not in h["quote"] for h in out)
+
+
+def test_check_note_drops_citations_of_genetics_and_device_sources(tmp_path):
+    pipe, a, _, _ = prep_setup(tmp_path)
+    raw = [{"section": "bring", "citations": [{"source_id": GENETICS, "quote": GENE_QUOTE}], "text": "검사 기록"}]
+    kept, dropped = check_note(raw, pipe.tree, a)
+    assert dropped == ["item:0:citation_out_of_scope"] and all(i.origin == "code" for i in kept)
+
+
+def test_check_note_other_drop_paths(tmp_path):
+    pipe, a, _, _ = prep_setup(tmp_path)
+    raw = [{"section": "bring", "citations": CITE, "text": " "},
+           {"section": "bring", "citations": [], "text": "준비물"},
+           {"section": "bring", "citations": [{"source_id": "fhir:Nope/1", "quote": "x"}], "text": "준비물"},
+           {"section": "bring", "citations": CITE, "text": "이 약은 안전합니다"},
+           {"section": "bring", "citations": CITE, "text": "기록 확인"},
+           {"section": "bring", "citations": CITE, "text": "기록 확인"}]
+    raw += [{"section": "bring", "citations": CITE, "text": f"항목 {n}"} for n in range(7)]
+    kept, dropped = check_note(raw, pipe.tree, a)
+    assert "item:0:empty_text" in dropped and "item:1:no_citation" in dropped
+    assert "item:2:citation_unknown_source" in dropped
+    assert any(d.startswith("item:3:banned_phrase") for d in dropped)
+    assert "item:5:duplicate" in dropped and "item:4:duplicate" not in dropped
+    assert "item:12:too_many_items" in dropped
+    assert [i.text for i in kept if i.origin == "model"].count("기록 확인") == 1

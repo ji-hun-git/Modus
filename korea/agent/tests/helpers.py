@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from pathlib import Path
 from typing import Callable
 
@@ -97,3 +98,18 @@ def outbox_lines(tmp_path: Path) -> list[dict]:
 def load_one(path: Path) -> Source:
     [src] = load_any(Path(path))
     return src
+
+
+def strip_fence(out: str) -> str:
+    """The body of an untrusted fence (`untrusted_json` / `untrusted_block`), checking both delimiters carry one nonce."""
+    m = re.match(r"<<<UNTRUSTED-[A-Z]+ ([0-9a-f]{8}) [^\n]*>>>\n(.*)\n<<<END-UNTRUSTED-DOCUMENT \1>>>\s*$", out, re.S)
+    assert m, out[:80]
+    return m.group(2)
+
+
+def call(tools, name, **kw):
+    return next(t for t in tools if t.name == name).invoke(kw)
+
+
+def names(tools):
+    return {t.name for t in tools}
