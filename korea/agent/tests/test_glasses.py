@@ -7,7 +7,8 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from korea.agent.glasses import (code_states, frame_source, josa_iga, load_frame, menu_items, photo_kind)
+from korea.agent.glasses import (Frame, _PRICE, _hit, code_states, frame_source, josa_iga, load_frame, menu_items, photo_kind)
+from korea.agent.lexicon import GLASSES_BANNED
 from korea.agent.tests.helpers import EVAL_FIXTURES, PERSONA, persona_pipeline, run_events
 
 PHOTOS = PERSONA / "photos"
@@ -161,3 +162,64 @@ def test_photo_fixtures_are_synthetic_and_documented():
             e = entries[f"photos/{path.name}"]
             assert e["synthetic"] is True and e["imitates"] and e["notes"] and e["retrieved"] and "spec_ref" in e
             assert set(e["opened"]) <= set(e["urls"]) and all(u.startswith("https://") for u in e["urls"])
+
+
+def _frame(lines, fid="probe"):
+    return Frame(fid, "합성 가게", {"engine": "none"}, tuple(lines))
+
+
+def _probe(frame, kind, tmp_path, at="2026-11-25T12:00:00+09:00"):
+    tree = persona_tree(("e00", "e03", "e04"), tmp_path)
+    src = frame_source(frame, kind)
+    tree.upsert(src, at)
+    return code_states(frame, kind, src, tree, datetime.fromisoformat(at))[0]
+
+
+def test_recorded_allergen_inside_a_compound_word_is_a_record_match(tmp_path):
+    menu = _frame([("합성 메뉴", 0.9), ("땅콩버터빵 3,500", 0.9), ("땅콩잼토스트 4,000", 0.9), ("땅콩빵 2,000", 0.9), ("김밥 3,500", 0.9)])
+    s = {i.name: i for i in _probe(menu, "restaurant", tmp_path)}
+    assert [s[n].state for n in ("땅콩버터빵", "땅콩잼토스트", "땅콩빵", "김밥")] == ["record_match"] * 3 + ["no_overlap_printed"]
+    assert s["땅콩버터빵"].basis == "표시된 '땅콩버터빵'에 기록된 알레르기 낱말 '땅콩'이 들어 있습니다"
+    assert s["땅콩버터빵"].next_step == "직원에게 확인: 땅콩이 들어가나요?" and len(s["땅콩버터빵"].citations) == 2
+    for tail in ("밀, 땅콩버터", "땅콩류", "땅콩함유"):
+        bakery = _frame([(f"합성 빵 — 알레르기: {tail}", 0.9)])
+        assert [i.state for i in _probe(bakery, "franchise_bakery", tmp_path)] == ["record_match"], tail
+    package = _frame([("제품명: 합성 과자", 0.9), ("원재료명: 땅콩버터", 0.9)])
+    assert [i.state for i in _probe(package, "package", tmp_path)] == ["record_match"]
+
+
+def test_one_syllable_allergen_words_match_only_at_the_token_start():
+    ids = {"crab": ("게", None)}
+    assert _hit("가게 맛있게", ids) is None and _hit("게장 3,000", ids) == ("게", "게장")
+    assert _hit("김치 볶음밥", {"peanut": ("땅콩", None)}) is None
+
+
+def test_prep_foods_stay_whole_token(tmp_path):
+    assert states("bunsik_menu.json", "2026-11-18T12:30:00+09:00", tmp_path)["김치 볶음밥"] == "no_overlap_printed"   # 김치 is not 김
+
+
+def test_an_unreadable_label_line_never_reads_as_no_overlap(tmp_path):
+    package = _frame([("제품명: 합성 과자", 0.9), ("원재료명: 쌀", 0.9), ("알레르기 유발물질: 땅콩 함유", 0.3)])
+    [item] = _probe(package, "package", tmp_path)
+    assert item.state == "unreadable" and item.citations == ()
+    menu = _frame([("합성 메뉴", 0.9), ("김밥 3,500", 0.9), ("원산지 표시", 0.9), ("쌀: 국내산", 0.3)])
+    assert [i.state for i in _probe(menu, "restaurant", tmp_path)] == ["unreadable"]
+    bakery = _frame([("합성 빵 — 알레르기: 밀", 0.3), ("단팥빵 — 알레르기: 밀", 0.9)])
+    assert [i.state for i in _probe(bakery, "franchise_bakery", tmp_path)] == ["unreadable", "no_overlap_printed"]
+
+
+def test_price_forms_and_years(tmp_path):
+    for p in ("5,500", "5,500원", "5,500 원", "₩5,500", "₩ 5,500", "5500 원", "500원"):
+        assert _PRICE.search(f"땅콩 라떼 {p}"), p
+    assert not _PRICE.search("소견 2026") and not _PRICE.search("진료일 20261120")
+    menu = _frame([("땅콩 라떼 5,500원", 0.9), ("아메리카노 ₩4,500", 0.9), ("라떼 5500 원", 0.9)])
+    assert [i.name for i in menu_items(menu, "restaurant")] == ["땅콩 라떼", "아메리카노", "라떼"]
+    assert photo_kind(_frame([("합성 진료 기록", 0.9), ("검사 연도 2026", 0.9)])) == "document"
+
+
+def test_no_basis_or_next_step_uses_a_glasses_banned_word(tmp_path):
+    for frame, at, root in [("bunsik_menu.json", "2026-11-19T19:00:00+09:00", PHOTOS), ("bunsik_menu.json", "2026-11-19T12:30:00+09:00", PHOTOS),
+                            ("franchise_bakery.json", "2026-11-22T15:00:00+09:00", PHOTOS), ("snack_package.json", "2026-11-23T10:00:00+09:00", PHOTOS),
+                            ("blurry_menu.json", "2026-11-18T12:30:00+09:00", EVAL_PHOTOS)]:
+        for i in run(frame, at, tmp_path, root=root)[3][0]:
+            assert not any(w in i.basis.replace(c.quote, "") + i.next_step for w in GLASSES_BANNED for c in i.citations), i

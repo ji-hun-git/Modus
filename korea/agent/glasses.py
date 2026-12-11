@@ -25,7 +25,8 @@ PhotoKind = Literal["restaurant", "franchise_bakery", "package", "document", "un
 # any other subject (돼지고기, 오징어, ...) attaches to items whose name contains it.
 ORIGIN_USE = {"쌀": ("밥", "죽", "누룽지"), "배추김치": ("김치",), "콩": ("두부", "콩비지", "콩국수")}
 
-_PRICE = re.compile(r"(?:^|\s)(?:\d{1,3}(?:,\d{3})+|\d+원)$")
+# comma-grouped number with an optional 원 / ₩ (5,500 / 5,500원 / 5,500 원 / ₩5,500 / ₩ 5,500) or digits + 원; never a bare 4+ digit number (a year)
+_PRICE = re.compile(r"(?:^|\s|(?=[₩￦]))(?:[₩￦]\s?)?(?:\d{1,3}(?:,\d{3})+(?:\s?원)?|\d+\s?원)$")
 _NO_OVERLAP = "표시된 내용에서는 기록과 겹치는 것을 찾지 못했습니다(표시는 빠질 수 있습니다)"
 
 
@@ -93,7 +94,7 @@ def menu_items(f: Frame, kind: str) -> list[MenuItem]:
     clean = [i for i, (t, _) in enumerate(f.lines, 1) if t and not _is_instruction(t)]   # unreadable lines can still name an item
     good = set(_good(f))
     if kind == "restaurant":
-        header = next((i for i in clean if f.lines[i - 1][0].startswith("원산지")), None)
+        header = _origin_start(f)
         priced = [(i, _PRICE.sub("", f.lines[i - 1][0]).strip()) for i in clean if _PRICE.search(f.lines[i - 1][0])]
         origin = [i for i in good if header is not None and i > header and not _PRICE.search(f.lines[i - 1][0])]
         out = []
@@ -134,13 +135,20 @@ def _person_allergens(tree: Tree) -> dict[str, tuple[str, Citation]]:
     return out
 
 
-def _hit(text: str, ids: dict) -> str | None:
-    """The printed allergen word (particle removed) when a whole token of `text` names one of the person's allergens."""
+def _hit(text: str, ids: dict) -> tuple[str, str] | None:
+    """(the person's recorded allergen word, the printed token holding it). A token holds the word when it contains it:
+    2+ syllable words anywhere in the token (땅콩버터빵), 1-syllable words (게, 굴, 잣, 밀) only at its start, so 가게 and
+    맛있게 never match 게. Only the person's own allergen words are read this way, never the prep foods."""
+    words = sorted((w for w, i in ALLERGENS.items() if i in ids), key=len, reverse=True)
     for t in tokens(text):
-        w = norm(t, ALLERGENS)
-        if ALLERGENS.get(w) in ids:
-            return w
+        for w in words:
+            if (w in t) if len(w) >= 2 else t.startswith(w):
+                return w, t
     return None
+
+
+def _origin_start(f: Frame) -> int | None:
+    return next((i for i, (t, _) in enumerate(f.lines, 1) if t and not _is_instruction(t) and t.startswith("원산지")), None)
 
 
 def code_states(f: Frame, kind: str, src: Source, tree: Tree, at: datetime) -> tuple[list[QueryItem], int, int]:
@@ -154,6 +162,10 @@ def code_states(f: Frame, kind: str, src: Source, tree: Tree, at: datetime) -> t
     allergens = _person_allergens(tree)
     clauses = active(tree, at)
     good = set(_good(f))
+    # lines that could belong to an item but were not read: any for a package; the origin section's for a menu
+    lost = [i for i, (t, c) in enumerate(f.lines, 1) if t and not _readable(c)]
+    header = _origin_start(f)
+    lost_origin = [i for i in lost if header is not None and i > header and not _PRICE.search(f.lines[i - 1][0])]
 
     def cite(n: int) -> Citation | None:
         text = f.lines[n - 1][0]
@@ -167,20 +179,20 @@ def code_states(f: Frame, kind: str, src: Source, tree: Tree, at: datetime) -> t
         own = [m.line, *(n for n in m.printed if n != m.line)]
         texts = {n: f.lines[n - 1][0] for n in own}
         crossing = {n: next((p.search(t) for p in CROSS_CONTACT if p.search(t)), None) for n, t in texts.items()}
-        found = next(((n, w) for n in own if crossing[n] is None and (w := _hit(texts[n], allergens))), None)
+        found = next(((n, h) for n in own if crossing[n] is None and (h := _hit(texts[n], allergens))), None)
         if found:
-            n, word = found
+            n, (word, token) = found
             cites = [cite(m.line)] + ([cite(n)] if n != m.line else []) + [allergens[ALLERGENS[word]][1]]
             items.append(QueryItem(m.name, m.line, "record_match", tuple(c for c in cites if c),
-                                   f"기록의 알레르기 '{word}'와 같은 낱말이 표시되어 있습니다",
+                                   f"표시된 '{token}'에 기록된 알레르기 낱말 '{word}'{josa_iga(word)} 들어 있습니다",
                                    f"직원에게 확인: {word}{josa_iga(word)} 들어가나요?"))
             continue
-        found = next(((n, w) for n in own if crossing[n] and (w := _hit(crossing[n].group("w"), allergens))), None)
+        found = next(((n, h) for n in own if crossing[n] and (h := _hit(crossing[n].group("w"), allergens))), None)
         if found:
-            n, word = found
+            n, (word, token) = found
             cites = [cite(n), allergens[ALLERGENS[word]][1]]
             items.append(QueryItem(m.name, m.line, "may_contain", tuple(c for c in cites if c),
-                                   f"같은 제조 시설 문구에 기록의 알레르기 '{word}'와 같은 낱말이 있습니다",
+                                   f"같은 제조 시설 문구의 '{token}'에 기록된 알레르기 낱말 '{word}'{josa_iga(word)} 들어 있습니다",
                                    f"직원에게 확인: {word}{josa_iga(word)} 들어가나요?"))
             continue
         toks = [t for n in own for t in tokens(texts[n])]
@@ -189,7 +201,11 @@ def code_states(f: Frame, kind: str, src: Source, tree: Tree, at: datetime) -> t
         state = "instruction_window"
         if clause is None:
             state, clause = "instruction_suggests", next((c for c in clauses if c.direction == "suggest" and named(c)), None)
-        if clause is None:
+        if clause is None and kind == "package" and lost:
+            items.append(QueryItem(m.name, m.line, "unreadable", (), "표시 줄 일부를 읽지 못했습니다"))
+        elif clause is None and kind == "restaurant" and lost_origin:
+            items.append(QueryItem(m.name, m.line, "unreadable", (), "원산지 표시 줄 일부를 읽지 못했습니다"))
+        elif clause is None:
             items.append(QueryItem(m.name, m.line, "no_overlap_printed", (cite(m.line),), _NO_OVERLAP))
         else:
             items.append(QueryItem(m.name, m.line, state, (cite(m.line), Citation(clause.source_id, clause.quote)),
