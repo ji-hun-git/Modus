@@ -1,5 +1,8 @@
 """SQLite health tree: sources with versions, facts with quote spans, typed edges, FTS5 search, decisions.
 
+An older version never becomes current again: text this source (or its identity) already held is a duplicate, and so is a
+final, preliminary or registered version that arrives after an amended, corrected or appended one.
+
 Two clocks: Source.recorded_day (the day the document records) is stored apart from available_at (the processing
 clock when the tree first held that version). Nothing here derives one from the other. available_at never goes
 backwards: a version is stamped with max(the event's time, the latest available_at already stored), so an events
@@ -17,6 +20,8 @@ from pathlib import Path
 from .model import Decision, Event, Fact, Quote, Source, UpsertResult
 
 PERSON = "person:self"
+FIRST_STATUSES = ("registered", "preliminary", "final")  # a document's status before any change to it
+CHANGED_STATUSES = ("amended", "corrected", "appended")
 KST = timezone(timedelta(hours=9))
 _VERSIONED = re.compile(r"^(.+)@v(\d+)$")
 
@@ -84,7 +89,7 @@ class SqliteTree:
         available_at = self._monotonic(available_at)
         ident = json.dumps(list(source.identity), ensure_ascii=False)
         prior = self._db.execute(
-            "SELECT source_id, version, content_hash FROM source WHERE identity=? ORDER BY available_at DESC, rowid DESC LIMIT 1",
+            "SELECT source_id, version, content_hash, status FROM source WHERE identity=? ORDER BY available_at DESC, rowid DESC LIMIT 1",
             (ident,)).fetchone()
         if prior is None:
             state, prior_id, version = "new", "", 1
@@ -94,6 +99,14 @@ class SqliteTree:
         elif prior["content_hash"] == source.content_hash:
             return UpsertResult("duplicate", prior["source_id"], prior["source_id"], prior["version"])
         else:
+            seen = self._db.execute(  # the same text held earlier (a late or redelivered older version) never revises
+                "SELECT source_id, version FROM source WHERE (source_id=? OR identity=?) AND content_hash=? "
+                "ORDER BY version DESC, rowid DESC LIMIT 1", (source.source_id, ident, source.content_hash)).fetchone()
+            if seen is not None:
+                return UpsertResult("duplicate", seen["source_id"], seen["source_id"], seen["version"])
+            if source.status in FIRST_STATUSES and prior["status"] in CHANGED_STATUSES:
+                # an earlier-stage version of a document already amended: not stored, the amended one stays current
+                return UpsertResult("duplicate", prior["source_id"], prior["source_id"], prior["version"], "older_version")
             state = "supersedes" if source.status in ("amended", "corrected") else "revision"
             prior_id = prior["source_id"]
             version = (self._db.execute("SELECT MAX(version) FROM source WHERE source_id=?",

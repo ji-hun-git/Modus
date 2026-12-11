@@ -427,7 +427,7 @@ def test_decision_without_new_fields_keeps_defaults():
 
 def test_ask_reasons_fit_only_ask():
     assert reason_fits("ask", "agent_link") and reason_fits("ask", "appointment_found")
-    assert reason_fits("ask", "new_result") and reason_fits("act", "new_result")
+    assert reason_fits("act", "new_result") and not reason_fits("ask", "new_result")
     assert not reason_fits("act", "agent_link") and not reason_fits("silent", "appointment_found")
 
 
@@ -453,7 +453,7 @@ def test_approval_helper_defaults_to_after_the_last_persona_event():
     ("act", "allergy_match", "interrupt"), ("act", "document_mentions_medication", "interrupt"),
     ("act", "deadline_near", "interrupt"), ("act", "new_result", "interrupt"), ("act", "correction", "interrupt"),
     ("act", "visit_prep", "interrupt"), ("ask", "agent_link", "digest"), ("ask", "appointment_found", "digest"),
-    ("ask", "new_result", "digest"), ("ask", "allergy_match", "digest"),
+    ("ask", "new_result", "digest"), ("ask", "allergy_match", "interrupt"),
     ("act", "digest", "digest"), ("silent", "on_track", ""), ("hold", "unverified_output", ""),
     ("hold", "split_vote", ""), ("act", "query_answer", ""), ("act", "chat_answer", "")])
 def test_tier_of_follows_the_reason_code(decision, reason, tier):
@@ -609,3 +609,145 @@ def test_unverified_or_held_rows_are_not_collected(tmp_path, profile):
     _seed_ask(pipe, "old:hold", decision="hold")
     _seed_ask(pipe, "old:ok")
     assert [r["decision"]["trace_id"] for r in pending_digest(pipe.tree, "2027-01-17T21:00:00+09:00")] == ["old:ok"]
+
+
+def test_allergy_match_is_interrupt_even_as_ask():
+    from korea.agent.tiers import tier_of
+    assert tier_of(Decision("x", "ask", "allergy_match")) == "interrupt"
+    assert tier_of(Decision("x", "act", "allergy_match")) == "interrupt"
+    assert tier_of(Decision("x", "silent", "allergy_match")) == ""
+
+
+# ---- arrival integrity: late versions, redelivery after a crash, one subject for each document ---------------------
+def test_redelivered_original_after_amendment_raises_no_correction(tmp_path):
+    from korea.agent.tests.helpers import persona_pipeline, run_events
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, ["e00", "e03", "e13"])
+    before = pipe.tree.source("fhir:DiagnosticReport/path-1127").text
+    out = run_events(pipe, ["e11"])
+    assert [(d.decision, d.reason_code) for d in out["e11"]] == [("silent", "duplicate")]
+    assert not [r for r in pipe.tree.decisions() if r["event_id"] == "e11" and r["decision"]["reason_code"] == "correction"]
+    assert pipe.tree.source("fhir:DiagnosticReport/path-1127").text == before and "0.8 cm" in before
+    assert not pipe.outbox.path.exists() or not pipe.outbox.path.read_text(encoding="utf-8").strip()
+
+
+def test_a_crash_between_upsert_and_commit_does_not_silence_the_allergy_on_redelivery(tmp_path):
+    from korea.agent.tests.helpers import persona_pipeline, run_events
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, ["e00", "e03"])
+    real, calls = pipe.tree.record_decision, []
+
+    def crash_once(event, decision):
+        if event.event_id == "e06" and not calls:
+            calls.append(1)
+            raise RuntimeError("crash")
+        return real(event, decision)
+    pipe.tree.record_decision = crash_once
+    with pytest.raises(RuntimeError):
+        run_events(pipe, ["e06"])
+    [d] = run_events(pipe, ["e06"])["e06"]
+    assert (d.decision, d.reason_code, d.tier) == ("act", "allergy_match", "interrupt")
+    [again] = run_events(pipe, ["e06"])["e06"]  # decided now: a third delivery is a plain duplicate
+    assert (again.decision, again.reason_code) == ("silent", "duplicate")
+
+
+def test_a_model_hold_is_retried_when_the_event_is_redelivered(tmp_path):
+    from korea.agent.tests.helpers import persona_pipeline, run_events
+    from korea.agent.tests.test_agent import fails
+    pipe = persona_pipeline(tmp_path, lambda tree, prof: DeepAgentRunner(
+        scripted(ai(("read_event", {})), fails(TimeoutError)), tree, prof))
+    run_events(pipe, ["e00", "e03", "e04"])
+    held = [r["decision"] for r in pipe.tree.decisions() if r["event_id"] == "e04"]
+    assert [(h["decision"], h["reason_code"]) for h in held] == [("hold", "agent_error")]
+    pipe.runner = TemplateRunner(pipe.tree, pipe.profile)
+    [d] = run_events(pipe, ["e04"])["e04"]
+    assert (d.decision, d.reason_code) == ("act", "document_mentions_medication")
+    assert d.source_ids == ["fhir:DocumentReference/prep-1110"]
+
+
+def test_a_crash_after_send_never_sends_the_memo_twice(tmp_path):
+    from korea.agent.tests.helpers import approval, outbox_lines, persona_pipeline, run_events, run_more
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, ["e00", "e03", "e06"])
+    real = pipe.tree.record_decision
+
+    def crash_after_send(event, decision):
+        if decision.approval == "approved":
+            raise RuntimeError("crash")
+        return real(event, decision)
+    pipe.tree.record_decision = crash_after_send
+    with pytest.raises(RuntimeError):
+        run_more(pipe, [approval("a1", "e06", "approve")])
+    assert len(outbox_lines(tmp_path)) == 1
+    pipe.tree.record_decision = real
+    run_more(pipe, [approval("a2", "e06", "approve")])
+    assert len(outbox_lines(tmp_path)) == 1
+    assert latest_by_subject(pipe.tree)["e06"]["decision"]["approval"] == "send_unknown"  # approved is the only other honest state
+
+
+def test_a_send_that_reports_failure_leaves_the_draft_pending_for_a_retry(tmp_path):
+    from korea.agent.tests.helpers import approval, persona_pipeline, run_events, run_more
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, ["e00", "e03", "e06"])
+    real = pipe.outbox.send
+    pipe.outbox.send = lambda text, *, event_ref="", at="": {"ok": False}
+    assert run_more(pipe, [approval("a1", "e06", "approve")]) == []
+    assert latest_by_subject(pipe.tree)["e06"]["decision"]["approval"] == "pending"
+    pipe.outbox.send = real
+    [d] = run_more(pipe, [approval("a2", "e06", "approve")])
+    assert d.approval == "approved"
+
+
+MULTI = {"paths": ["fhir/prep_instructions.json", "fhir/amoxicillin_request.json", "food_label_snack.txt"]}
+
+
+def _multi(tmp_path, **profile):
+    from korea.agent.tests.helpers import persona_pipeline, run_events
+    pipe = persona_pipeline(tmp_path, **profile)
+    run_events(pipe, ["e00", "e03"])
+    return pipe
+
+
+def test_a_multi_document_event_gives_each_row_its_own_subject_and_trace_id(tmp_path):
+    pipe = _multi(tmp_path)
+    ds = pipe.process(Event("m1", "2026-11-16T14:00:00+09:00", "source_arrived", MULTI))
+    assert len(ds) == 3 and len({d.trace_id for d in ds}) == len(ds) and len({d.event_id for d in ds}) == len(ds)
+    assert all(d.event_id.startswith("m1:") and d.source_ids == [d.event_id[3:]] for d in ds)
+    single = pipe.process(Event("m2", "2026-11-16T15:00:00+09:00", "source_arrived", {"path": "fhir/pathology_report.json"}))
+    assert [d.event_id for d in single] == ["m2"]  # one document keeps the plain event id
+
+
+def test_approving_one_row_of_a_multi_document_event_sends_that_rows_memo(tmp_path):
+    from korea.agent.tests.helpers import outbox_lines
+    pipe = _multi(tmp_path)
+    ds = pipe.process(Event("m1", "2026-11-16T14:00:00+09:00", "source_arrived", MULTI))
+    first = ds[0]
+    assert first.approval == "pending"
+    [done] = pipe.process(Event("a1", "2026-11-16T14:10:00+09:00", "approval", {"event_ref": first.event_id, "choice": "approve"}))
+    assert done.event_id == first.event_id and done.approval == "approved"
+    assert [(x["event_ref"], x["text"]) for x in outbox_lines(tmp_path)] == [(first.event_id, first.kakao_draft)]
+    others = [r["decision"]["approval"] for r in pipe.tree.decisions() if r["type"] != "approval"
+              and r["decision"]["event_id"] != first.event_id and r["decision"]["event_id"].startswith("m1:")]
+    assert others and set(others) == {"pending"}
+
+
+def test_cap_counts_rows_of_the_same_event(tmp_path):
+    pipe = _multi(tmp_path, max_interrupts_per_day=1)
+    ds = pipe.process(Event("m1", "2026-11-16T14:00:00+09:00", "source_arrived",
+                            {"paths": ["fhir/prep_instructions.json", "fhir/pathology_report.json"]}))
+    assert [(d.reason_code, d.tier, d.approval) for d in ds] == [("document_mentions_medication", "interrupt", "pending"),
+                                                                   ("new_result", "digest", "")]
+
+
+def test_digest_lists_every_row_of_a_multi_document_event(tmp_path):
+    from korea.agent.tests.helpers import clock, run_more
+    from korea.agent.tiers import pending_digest
+    pipe = _multi(tmp_path, max_interrupts_per_day=0)
+    ds = pipe.process(Event("m1", "2026-11-16T14:00:00+09:00", "source_arrived",
+                            {"paths": ["fhir/prep_instructions.json", "fhir/pathology_report.json"]}))
+    assert [d.tier for d in ds] == ["digest", "digest"]
+    assert len(pending_digest(pipe.tree, "2026-11-16T20:00:00+09:00")) == 2
+    [dg] = [d for d in run_more(pipe, [clock("c1", "2026-11-16T20:00:00+09:00")]) if d.reason_code == "digest"]
+    assert dg.card.title == "오늘 모아 둔 알림 2건"
+    assert pending_digest(pipe.tree, "2026-11-16T21:00:00+09:00") == []
+

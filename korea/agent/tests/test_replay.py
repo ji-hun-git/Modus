@@ -151,7 +151,9 @@ def test_deep_replay_survives_a_model_server_that_went_away(tmp_path, monkeypatc
     assert (e04["decision"], e04["reason_code"], e04["agent_error"]) == ("hold", "agent_error", "ConnectionError")
     assert {x["event_id"] for x in trace} >= {"e13", "e14"}  # the timeline ran to the end
     acts = [x for x in trace if x["decision"] == "act" and x["type"] not in ("approval", "chat_message")]
-    assert acts == []  # the prep note is model-written now: no model, no note
+    # the prep note is model-written now: no model, no note; the only acts are the code floor under the two allergy matches
+    assert [(x["event_id"], x["reason_code"], x["allergy_floor"]) for x in acts] == [
+        ("e06", "allergy_match", "hold/agent_error"), ("e09", "allergy_match", "hold/agent_error")]
     chat = [x for x in trace if x["type"] == "chat_message"]  # the code answers to the photos need no model
     photos = [x for x in chat if x["event_id"] not in ("e30", "e31")]
     assert [x["event_id"] for x in photos] == ["e18", "e20", "e21", "e24", "e25", "e26"] and {x["reason_code"] for x in photos} == {"query_answer"}
@@ -160,7 +162,7 @@ def test_deep_replay_survives_a_model_server_that_went_away(tmp_path, monkeypatc
         ("e30", "hold", "agent_error", "ConnectionError"), ("e31", "hold", "agent_error", "ConnectionError")]
     note = [x for x in trace if x["event_id"] == "e15:prep:file:calendar.ics#1"][-1]
     assert (note["decision"], note["reason_code"], note["agent_error"]) == ("hold", "agent_error", "ConnectionError")
-    assert lines(out / "outbox.jsonl") == []
+    assert [x["event_ref"] for x in lines(out / "outbox.jsonl")] == ["e06"]  # the person approved that code card (e07)
     assert "scripted model failure" not in (out / "trace.jsonl").read_text(encoding="utf-8")
 
 

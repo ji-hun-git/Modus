@@ -14,7 +14,7 @@ DecisionKind = Literal["act", "silent", "hold", "ask"]
 UpsertState = Literal["new", "duplicate", "revision", "supersedes"]
 FactKind = Literal["result", "finding", "plan", "ingredient", "allergen", "appointment", "genotype",
                    "measurement", "instruction", "status", "medication", "condition", "deadline"]
-ApprovalState = Literal["", "pending", "approved", "edited", "rejected", "send_unknown"]
+ApprovalState = Literal["", "pending", "sending", "approved", "edited", "rejected", "send_unknown"]
 Tier = Literal["", "interrupt", "digest"]
 NoteSection = Literal["schedule", "bring", "ask_doctor", "check"]
 QueryState = Literal["record_match", "may_contain", "label_interaction", "instruction_window", "agent_guess",
@@ -59,8 +59,8 @@ def reason_fits(decision: str, reason_code: str) -> bool:
     """True when an agent-submitted reason code belongs to the submitted decision kind."""
     if decision == "act":
         return reason_code in ACT_REASONS
-    if decision == "ask":
-        return reason_code in ACT_REASONS + ASK_REASONS
+    if decision == "ask":  # a reason a rule backs is an act: the model cannot soften it into a question
+        return reason_code in ASK_REASONS
     if decision == "silent":
         return reason_code in AGENT_SILENT_REASONS
     return decision == "hold" and reason_code in AGENT_HOLD_REASONS
@@ -140,6 +140,7 @@ class UpsertResult:
     source_id: str
     prior_source_id: str = ""        # the source this one duplicates, revises or supersedes
     prior_version: int = 0           # its version number; a retired version stays readable as "<id>@v<n>"
+    reason: str = ""                 # "older_version": a duplicate because a lower-status version arrived after an amended one
 
 
 @dataclass(frozen=True)
@@ -227,13 +228,16 @@ class Decision:
     card: Card | None = None
     kakao_draft: str = ""
     verified: bool = False           # True only for an act/ask the verifier checked, with >=1 verbatim citation
-    approval: ApprovalState = ""     # send_unknown: the send raised, delivery unknown; never resent automatically
+    approval: ApprovalState = ""     # sending: written before the send, so a crash leaves a never-resend marker;
+                                     # send_unknown: the send raised or its result was lost, delivery unknown; never resent
     trace_id: str = ""
     tier: Tier = ""
     proposal: Proposal | None = None
     note: tuple[NoteItem, ...] = ()
     query: QueryAnswer | None = None
     chat: ChatTurn | None = None
+    source_ids: list[str] = field(default_factory=list)  # the stored sources this row decided (ids only), so a redelivery
+                                                          # of one of them knows it was decided
 
 
 @dataclass(frozen=True)

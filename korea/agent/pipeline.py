@@ -2,7 +2,13 @@
 
 Approval events resume a pending KakaoTalk draft; only approve/edit sends, exactly once, through the outbox.
 An edited memo is the person's own text: it is sent as written, and the verifier's reasons are traced only.
-A send that raises may or may not have been delivered: it is recorded as approval "send_unknown" and never resent.
+A row with approval "sending" is committed before the send. A send that raises, or a crash that leaves "sending" as the
+latest row, may or may not have been delivered: it is recorded as approval "send_unknown" and never resent.
+"Decided", not "stored", is the idempotency key: a redelivered document whose stored text has no decided row is decided
+as new (no new version); a hold of agent_error, no_decision or split_vote is not a decision. A fingerprint is marked
+notified only after the decision is committed. An event that stages several documents gives each row its own subject
+id `<event>:<source>`. A rule-found allergy match is never lost to the model: when the checked decision is anything
+but an allergy_match act, code commits the TemplateRunner's card (trace: allergy_floor).
 Quiet-hours holds (sources, and clocks that would act) wait in memory and are re-evaluated by the next clock event
 at the clock's own time. A source file that cannot be read makes its event a hold (load_error); the run goes on.
 The JSONL trace never stores document text, card text or memo text: quotes are reduced to their lengths, and
@@ -22,7 +28,7 @@ from typing import Any, Callable
 from . import kakao
 from . import prep
 from .sources import foodsafety
-from .cards import ADVICE_QUESTION, CardRenderer, render_answer
+from .cards import ADVICE_QUESTION, CardRenderer, TemplateRunner, render_answer
 from .gates import in_quiet_hours, post_gate, pre_gate
 from .glasses import (answer_problems, barcode_lines, check_guess, code_states, frame_source, guess_item, guess_target, hud_lines,
                       load_frame, phone_body, photo_kind, reply_hud, uses_barcode)
@@ -40,6 +46,7 @@ from .verify import checked_citations, explain, fingerprint, verify
 SOURCE_EVENTS = ("source_arrived", "device_changes", "calendar_changed")
 APPROVAL = {"approve": "approved", "edit": "edited", "reject": "rejected"}
 INSTRUCTION_FLAG = "instruction_line_present"
+UNDECIDED_HOLDS = ("agent_error", "no_decision", "split_vote")  # a hold that decided nothing: a redelivery decides again
 # Fixed sentences of a chat reply that code writes (the card's title and body are the same sentence).
 PHOTO_UNREADABLE = "사진 파일을 읽지 못했습니다."
 NO_PHOTO_READER = "이 컴퓨터에서는 사진을 읽을 수 없습니다."
@@ -138,7 +145,8 @@ def decision_from_dict(d: dict) -> Decision:
                     proposal=_proposal(d["proposal"]) if d.get("proposal") else None,
                     note=tuple(_note_item(n) for n in d.get("note") or ()),
                     query=_query(d["query"]) if d.get("query") else None,
-                    chat=_chat_turn(d["chat"]) if d.get("chat") else None)
+                    chat=_chat_turn(d["chat"]) if d.get("chat") else None,
+                    source_ids=[str(s) for s in d.get("source_ids") or ()])
 
 
 def _open_decision(rows: list[Decision]) -> Decision | None:
@@ -165,7 +173,8 @@ def _info(**over: Any) -> dict:
     return {"runner": "", "tool_calls": [], "verifier": [], "untrusted_instructions": [], "memo_dropped": "",
             "memo_citations": [], "agent_stop": {}, "usage": {}, "agent_error": "", "load_error": "", "citations_dropped": 0,
             "rationale_chars": 0, "votes": {}, "plan": {}, "note_items": {}, "plan_seed": "", "chat": {},
-            "glasses_ms": {}, "item_states": {}, "hook_error": "", "guesses": {}, **over}
+            "glasses_ms": {}, "item_states": {}, "hook_error": "", "guesses": {}, "allergy_floor": "", "notify": "",
+            **over}
 
 
 def build_prep_context(tree: Tree, profile: Profile, event: Event, a: prep.Appointment, today: str) -> dict:
@@ -231,10 +240,25 @@ class Pipeline:
         except Exception as exc:  # noqa: BLE001 - any parser failure: the event holds, the run goes on
             raise _LoadFailed(type(exc).__name__) from None
 
-    def _stage(self, event: Event, loaded: list[Source]) -> list[Staged]:
+    def _decided(self, source_id: str) -> bool:
+        """A committed row decided this stored source: anything but a hold that decided nothing."""
+        for r in self.tree.decisions():
+            d = r["decision"]
+            if source_id in (d.get("source_ids") or ()) and not (
+                    d["decision"] == "hold" and d["reason_code"] in UNDECIDED_HOLDS):
+                return True
+        return False
+
+    def _stage(self, event: Event, loaded: list[Source], *, resume: bool = False) -> list[Staged]:
+        """Upsert each source. `resume`: a duplicate of the current stored text that no committed row decided (a crash
+        between upsert and commit, or a model failure) is decided as new, with no new version."""
         staged = []
         for src in loaded:
             up = self.tree.upsert(src, event.at)
+            if resume and up.state == "duplicate" and not up.reason and not self._decided(up.source_id):
+                stored = self.tree.source(up.source_id)
+                if stored is not None and stored.content_hash == src.content_hash:
+                    up = UpsertResult("new", up.source_id, reason="undecided_redelivery")
             prior = None
             if up.state in ("revision", "supersedes") and up.prior_source_id and up.prior_version:
                 # the same document's earlier version is retired and cited as "<id>@v<n>"; a different document it
@@ -277,12 +301,20 @@ class Pipeline:
                     agent_stop=dict(ctx.get("agent_stop") or {}), agent_error=str(ctx.get("agent_error") or ""),
                     usage=dict(ctx.get("usage") or {}), votes=dict(ctx.get("votes") or {}))
         checked = verify(raw, self.tree, today=today, lead_days=self.profile.lead_days, subject_id=subject_id)
+        if ctx.get("allergy_matches") and (checked.decision, checked.reason_code) != ("act", "allergy_match"):
+            # a floor under what the rules found: whatever the model did (silence, a hold, a failure, an ask), the
+            # person gets the code-written card; the replaced decision is traced by kind and reason only
+            info["allergy_floor"] = f"{checked.decision}/{checked.reason_code}"
+            raw = dataclasses.replace(TemplateRunner(self.tree, self.profile)(event, ctx), event_id=event.event_id)
+            info["verifier"] = explain(raw, self.tree, today=today, lead_days=self.profile.lead_days,
+                                       subject_id=subject_id)
+            checked = verify(raw, self.tree, today=today, lead_days=self.profile.lead_days, subject_id=subject_id)
         info["citations_dropped"] = len(raw.citations) - len(checked.citations)  # a count only, never the text
         if chat:
             return self._settle(checked, at, chat=True), info
         decision = self._settle(post_gate(checked, self.tree), at)
         if decision.verified and decision.decision in ("act", "ask"):
-            self.tree.mark_notified(fingerprint(decision), event.event_id)
+            info["notify"] = event.event_id  # marked by _commit, after the row exists: a crash in between loses nothing
         return decision, info
 
     def _settle(self, d: Decision, at: str, chat: bool = False) -> Decision:
@@ -302,17 +334,21 @@ class Pipeline:
     def _commit(self, trigger: Event, subject: Event, decision: Decision, *, at: str, staged: list[Staged],
                 info: dict) -> Decision:
         decision = dataclasses.replace(decision, event_id=subject.event_id,
-                                       trace_id=decision.trace_id or f"{trigger.event_id}:{subject.event_id}")
+                                       trace_id=decision.trace_id or f"{trigger.event_id}:{subject.event_id}",
+                                       source_ids=list(dict.fromkeys(s.source_id for s in staged)))
         self.tree.record_decision(trigger, decision)
+        if info["notify"]:
+            self.tree.mark_notified(fingerprint(decision), info["notify"])
         untrusted = info["untrusted_instructions"]
         usage = {"usage": info["usage"]} if info["usage"] else {}
         votes = {"votes": info["votes"]} if info["votes"] else {}
-        prep_counts = {k: info[k] for k in ("plan", "note_items", "plan_seed", "chat", "glasses_ms", "item_states", "hook_error", "guesses")
-                       if info[k]}  # counts and timings only, never item or question text
+        prep_counts = {k: info[k] for k in ("plan", "note_items", "plan_seed", "chat", "glasses_ms", "item_states", "hook_error", "guesses",
+                                            "allergy_floor") if info[k]}  # counts, timings and kinds only, never text
         self._trace({**usage, **votes, **prep_counts, "event_id": subject.event_id, "at": at, "type": subject.type,
                      "trigger": trigger.event_id,
                      "upsert": [{"state": s.upsert.state, "source_id": s.upsert.source_id,
-                                 "prior_source_id": s.upsert.prior_source_id} for s in staged],
+                                 "prior_source_id": s.upsert.prior_source_id, **({"reason": s.upsert.reason} if s.upsert.reason else {})}
+                                for s in staged],
                      "gate": decision.gate, "tier": decision.tier, "runner": info["runner"],
                      "tool_calls": info["tool_calls"], "rationale_chars": info["rationale_chars"],
                      "decision": decision.decision, "reason_code": decision.reason_code,
@@ -350,18 +386,29 @@ class Pipeline:
             loaded = self._load(event)
         except _LoadFailed as exc:
             return self._load_error(event, exc.kind)
-        staged = self._stage(event, loaded)
+        staged = self._stage(event, loaded, resume=True)
         today = self.today_fn(event.at)
         self._link(staged, today)
-        results = [(st, *self._decide(event, st, at=event.at, today=today)) for st in staged] or \
-                  [(None, *self._decide(event, None, at=event.at, today=today))]
-        held = [st for st, d, _ in results if st is not None and (d.decision, d.reason_code) == ("hold", "quiet_hours")]
-        if held:
-            self._held.append((event, held))
-        if len(results) > 1:  # one event, several sources: keep what speaks or holds, else one silent row
-            results = [r for r in results if r[1].decision != "silent"] or results[:1]
-        return [self._commit(event, event, d, at=event.at, staged=[st] if st else [], info=info)
-                for st, d, info in results]
+        if not staged:
+            d, info = self._decide(event, None, at=event.at, today=today)
+            return [self._commit(event, event, d, at=event.at, staged=[], info=info)]
+        out: list[Decision] = []
+        silent: list[tuple[Event, Staged, Decision, dict]] = []
+        for st in staged:  # one event, several sources: keep what speaks or holds, else one silent row
+            # each row of a multi-document event has its own subject (thread, trace id, approval ref), and is committed
+            # before the next is decided, so the daily cap and the notified fingerprints see the rows before it
+            subject = dataclasses.replace(event, event_id=f"{event.event_id}:{st.source_id}") if len(staged) > 1 else event
+            d, info = self._decide(subject, st, at=event.at, today=today)
+            if d.decision == "silent" and len(staged) > 1:
+                silent.append((subject, st, d, info))
+                continue
+            if (d.decision, d.reason_code) == ("hold", "quiet_hours"):
+                self._held.append((subject, [st]))
+            out.append(self._commit(event, subject, d, at=event.at, staged=[st], info=info))
+        if not out:
+            subject, st, d, info = silent[0]
+            out.append(self._commit(event, subject, d, at=event.at, staged=[st], info=info))
+        return out
 
     def _clock(self, event: Event) -> list[Decision]:
         today = self.today_fn(event.at)
@@ -424,7 +471,7 @@ class Pipeline:
             info["citations_dropped"] = len(raw.citations) - len(checked.citations)
             decision = self._settle(post_gate(checked, self.tree), event.at)
             if decision.verified and decision.decision == "act":
-                self.tree.mark_notified(fingerprint(decision), subject.event_id)
+                info["notify"] = subject.event_id  # marked after the note is committed
             out.append(self._commit(event, subject, dataclasses.replace(decision, trace_id=subject.event_id),
                                     at=event.at, staged=[], info=info))
         return out
@@ -447,6 +494,12 @@ class Pipeline:
         if base is not None and base.approval == "send_unknown":
             self._trace({**line, "note": "send_unknown_refused"})  # it may have arrived: never resent automatically
             return []
+        if base is not None and base.approval == "sending":
+            # an earlier approval wrote "sending" and nothing after it: the send may or may not have gone out
+            unknown = dataclasses.replace(base, approval="send_unknown", trace_id=f"{event.event_id}:{ref}")
+            self.tree.record_decision(event, unknown)
+            self._trace({**line, "approval": "send_unknown", "note": "send_unknown_interrupted"})
+            return [unknown]
         if base is None or base.approval != "pending":
             self._trace({**line, "note": "no_pending_draft"})  # already answered, never drafted, or unknown
             return []
@@ -471,6 +524,9 @@ class Pipeline:
                         edit_verifier=explain(dataclasses.replace(base, kakao_draft=final_text), self.tree,
                                               today=self.today_fn(event.at), lead_days=self.profile.lead_days))
         if choice in ("approve", "edit"):
+            # the marker is committed before the send: a crash after the send leaves "sending", never a pending draft
+            self.tree.record_decision(event, dataclasses.replace(base, approval="sending", kakao_draft=final_text,
+                                                                  trace_id=f"{event.event_id}:{ref}"))
             try:
                 result = self.outbox.send(final_text, event_ref=ref, at=event.at)
             except Exception as exc:  # noqa: BLE001 - e.g. a timeout after the request left: delivery unknown
@@ -480,7 +536,8 @@ class Pipeline:
                 self._trace({**line, "approval": "send_unknown", "note": f"send_unknown:{type(exc).__name__}"})
                 return [unknown]
             if not result.get("ok"):
-                self._trace({**line, "note": "send_failed"})  # stays pending; a later approval may retry
+                self.tree.record_decision(event, base)  # nothing was sent: the draft waits again for a later approval
+                self._trace({**line, "note": "send_failed"})
                 return []
             line["sent"] = True
         decision = dataclasses.replace(base, approval=APPROVAL[choice], kakao_draft=final_text,  # type: ignore[arg-type]

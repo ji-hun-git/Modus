@@ -188,3 +188,29 @@ def test_available_at_never_goes_backwards(tree):
     tree.upsert(third, "2026-12-05T01:00:00+00:00")  # 10:00 KST: later instant in another offset wins as written
     assert tree._db.execute("SELECT available_at FROM source WHERE source_id='file:n2.txt#1'").fetchone()[0] == \
         "2026-12-05T01:00:00+00:00"
+
+def test_an_older_version_arriving_late_is_a_duplicate_not_a_revision(tree):
+    sid = "fhir:DiagnosticReport/path-1"
+    original = make_source(source_id=sid, identity=("path-1",), status="final", quote="0.6 cm", key="path.conclusion",
+                           text="합성병원 병리 결과: 용종 0.6 cm" + chr(10) + "검사일 2026-11-20")
+    amended = make_source(source_id=sid, identity=("path-1",), status="amended", quote="0.8 cm", key="path.conclusion",
+                          text="합성병원 병리 결과: 용종 0.8 cm" + chr(10) + "검사일 2026-11-20")
+    assert tree.upsert(original, "2026-12-01T09:00:00+09:00").state == "new"
+    assert tree.upsert(amended, "2026-12-01T10:00:00+09:00").state == "supersedes"
+    late = tree.upsert(original, "2026-12-01T11:00:00+09:00")
+    assert late.state == "duplicate"
+    assert "0.8 cm" in tree.source(sid).text
+    assert sum(e["rel"] == "SUPERSEDES" for e in tree.graph()["edges"]) == 1
+    assert tree._latest_version(sid) == 2
+
+
+def test_a_lower_status_with_new_text_never_replaces_an_amended_version(tree):
+    tree.upsert(make_source(), "2026-12-05T09:00:00+09:00")
+    tree.upsert(make_source(status="amended", text="합성병원 FIT 결과: 양성 (정정)" + chr(10) + "검사일 2026-11-20"),
+                "2026-12-05T10:00:00+09:00")
+    for status in ("registered", "preliminary", "final"):
+        late = tree.upsert(make_source(status=status, text=f"합성병원 FIT 결과: 양성 ({status})" + chr(10) + "검사일 2026-11-20"),
+                           "2026-12-05T11:00:00+09:00")
+        assert (late.state, late.reason) == ("duplicate", "older_version")
+    assert "(정정)" in tree.source("fhir:Observation/fit-702").text
+    assert len(tree.sources()) == 1

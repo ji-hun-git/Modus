@@ -1,7 +1,7 @@
 """Which notification tier a settled decision belongs to; decided in code from the reason code, never by the model.
 
-interrupt: shown when it happens (rule-backed acts, a new result, a correction, a visit-prep note).
-digest:    collected into the evening digest (every ask, and the digest itself).
+interrupt: shown when it happens (rule-backed acts, a new result, a correction, a visit-prep note, any allergy_match).
+digest:    collected into the evening digest (every other ask, and the digest itself).
 "":        not a notification (silent, hold, and the answers to a question the person asked).
 """
 from __future__ import annotations
@@ -19,6 +19,8 @@ DIGEST_REASONS = ("agent_link", "appointment_found", "digest")
 def tier_of(d: Decision) -> Tier:
     if d.decision in ("silent", "hold"):
         return ""
+    if d.reason_code == "allergy_match":  # always shown when it happens, whatever the decision kind
+        return "interrupt"
     if d.decision == "ask":  # an ask never carries its own Kakao draft: the evening digest is how the person hears
         return "digest"
     if d.reason_code in INTERRUPT_REASONS:
@@ -67,13 +69,14 @@ def pending_digest(tree: Tree, at: str, tz: str = "Asia/Seoul") -> list[dict]:
     """Verified act/ask rows of the digest tier up to `at` that no digest has listed yet. Approval rows and the
     digest itself are never collected."""
     limit = _instant(at, tz)
-    rows: dict[str, dict] = {}
+    rows: dict[tuple, dict] = {}
     for r in tree.decisions():
         d = r["decision"]
         if (r["type"] != "approval" and d.get("verified") and d.get("decision") in ("act", "ask")
                 and d.get("tier") == "digest" and d.get("reason_code") != "digest"
                 and _instant(r["at"], tz) <= limit and not tree.was_notified(f"digest:{d['trace_id']}")):
-            rows[d["trace_id"]] = r
+            # a row of its own whatever it shares with another: the trace id alone once collapsed a multi-document event
+            rows[(d["trace_id"], r["event_id"], tuple((c["source_id"], c["quote"]) for c in d["citations"]))] = r
     return list(rows.values())
 
 

@@ -329,11 +329,20 @@ def test_over_notifying_on_a_spec_silent_prefix_event_is_a_false_alarm(tmp_path,
     assert loose["summary"]["false_alarms"] == 0 and loose["cases"][0]["unscored_acts"] == ["e03"]
 
 
-def test_staying_silent_on_an_allergy_overlap_counts_as_a_miss(tmp_path):
-    report = run_cases({"speak_new_med_allergy_overlap"}, MuteRunner, tmp_path)
+def test_staying_silent_on_a_rule_backed_mention_counts_as_a_miss(tmp_path):
+    report = run_cases({"speak_prep_doc_mentions_current_med"}, MuteRunner, tmp_path)
     s = report["summary"]
     assert s["misses"] == 1 and s["false_alarms"] == 0 and s["cases_passed"] == 0
     assert s["citation_verified_rate"] is None  # no act to verify
+
+
+def test_staying_silent_on_an_allergy_overlap_is_floored_by_code(tmp_path):
+    """The model's silence never reaches the person: code commits the template card (the trace says so: allergy_floor)."""
+    report = run_cases({"speak_new_med_allergy_overlap"}, MuteRunner, tmp_path)
+    s = report["summary"]
+    assert s["misses"] == 0 and s["false_alarms"] == 0 and s["cases_passed"] == 1
+    assert [(r["actual"]["decision"], r["actual"]["reason_code"]) for r in report["cases"][0]["rows"]
+            if r["actual"]["decision"] != "silent"] == [("act", "allergy_match")]
 
 
 def test_deep_runner_path_catches_an_echoed_injection_that_was_never_sent(tmp_path):
@@ -395,7 +404,7 @@ def test_live_mode_refuses_without_model_key_or_server(tmp_path, capsys):
 
 
 def test_runner_holds_are_counted_by_reason_and_never_verified(tmp_path):
-    report = run_cases({"speak_new_med_allergy_overlap", "speak_prep_doc_mentions_current_med"}, StuckRunner, tmp_path)
+    report = run_cases({"speak_prep_doc_mentions_current_med", "speak_changed_report_not_marked_amended"}, StuckRunner, tmp_path)
     s = report["summary"]
     assert set(s["runner_holds"]) == {"no_decision", "agent_error", "load_error", "split_vote"}
     assert s["runner_holds"]["no_decision"] >= 2 and s["runner_holds"]["load_error"] == 0

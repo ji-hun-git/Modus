@@ -4,7 +4,7 @@ const AgentCore=(()=>{
   const branchNames={hospital:"병원 기록",checkup:"건강검진",medication:"약",allergy:"알레르기",genetics:"유전자 검사",
     food:"식품 표시",device:"워치·기기",calendar:"일정",note:"규칙·메모"};
   const kinds={act:{label:"말함",tone:"act"},silent:{label:"침묵",tone:"silent"},hold:{label:"보류",tone:"hold"},ask:{label:"확인 요청",tone:"ask"}};
-  const approvals={pending:"승인 대기",approved:"보냄",edited:"고쳐서 보냄",rejected:"보내지 않음",send_unknown:"전송 여부 확인 필요"};
+  const approvals={pending:"승인 대기",sending:"전송 중",approved:"보냄",edited:"고쳐서 보냄",rejected:"보내지 않음",send_unknown:"전송 여부 확인 필요"};
   const reasons={first_import:"처음 가져온 기록",duplicate:"같은 기록 다시 받음",already_notified:"이미 알린 내용",resolved:"끝난 일",
     irrelevant_branch:"목표와 관계없는 기록",quiet_hours:"조용한 시간이라 보류",preference_off:"설정에 따라 알리지 않음",
     on_track:"예정대로 진행 중",allergy_match:"알레르기 기록과 겹침",document_mentions_medication:"문서가 복용약을 언급",

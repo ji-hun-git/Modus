@@ -1040,3 +1040,43 @@ def test_a_note_with_no_schedule_item_holds_unverified_output(tmp_path, monkeypa
     monkeypatch.undo()
     (a,) = prep.upcoming_appointments(out.pipe.tree, "2026-11-17", 3)
     assert not out.pipe.tree.was_notified(prep.prep_fingerprint(a))
+
+
+# ---- a code floor under rule-found allergy matches --------------------------------------------------------------
+ALLERGY_E06 = ["e00", "e03", "e06"]
+
+
+def _silent_allergy(decision="silent", reason="on_track", citations=()):
+    return [ai(("submit_decision", {"rationale": "이미 확인됨", "decision": decision, "reason_code": reason,
+                                    "citations": list(citations)})), ai(text="끝")]
+
+
+def test_a_model_that_silences_an_allergy_match_still_yields_the_code_card(tmp_path):
+    from korea.agent.tests.helpers import run_deep, trace
+    out = run_deep(tmp_path, ALLERGY_E06, _silent_allergy())
+    [d] = out["e06"]
+    assert (d.decision, d.reason_code, d.tier, d.approval, d.verified) == ("act", "allergy_match", "interrupt", "pending", True)
+    assert d.card is not None and d.kakao_draft
+    line = trace(tmp_path, "e06")
+    assert line["allergy_floor"] == "silent/on_track" and line["runner"].startswith("deep_agent")
+    assert "이미 확인됨" not in (tmp_path / "trace.jsonl").read_text(encoding="utf-8")
+
+
+def test_ask_with_a_rule_backed_reason_is_refused(tmp_path):
+    from korea.agent.model import ACT_REASONS, ASK_REASONS, reason_fits
+    from korea.agent.tests.helpers import run_deep, trace
+    assert not any(reason_fits("ask", r) for r in ACT_REASONS) and all(reason_fits("ask", r) for r in ASK_REASONS)
+    out = run_deep(tmp_path, ALLERGY_E06, _silent_allergy("ask", "allergy_match", [{"source_id": "fhir:MedicationRequest/amox-1112", "quote": "x"}]))
+    [d] = out["e06"]
+    assert (d.decision, d.reason_code, d.tier) == ("act", "allergy_match", "interrupt")  # the code card, not an ask
+    assert trace(tmp_path, "e06")["allergy_floor"] == "hold/unverified_output"
+
+
+def test_a_model_failure_on_an_allergy_event_still_yields_the_code_card(tmp_path):
+    from korea.agent.tests.helpers import run_deep, trace
+    out = run_deep(tmp_path, ALLERGY_E06, [ai(("read_event", {})), fails(TimeoutError)])
+    [d] = out["e06"]
+    assert (d.decision, d.reason_code, d.tier, d.approval) == ("act", "allergy_match", "interrupt", "pending")
+    line = trace(tmp_path, "e06")
+    assert line["allergy_floor"] == "hold/agent_error" and line["agent_error"] == "TimeoutError"
+
