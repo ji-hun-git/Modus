@@ -544,7 +544,7 @@ class Pipeline:
         barcode = self._barcode(event, frame, paths[0], meta) if kind == "package" else []
         items, excluded, unreadable = code_states(frame, kind, src, self.tree, datetime.fromisoformat(event.at), barcode)
         code = QueryAnswer(frame.place, kind, tuple(items), hud_lines(items, unreadable), excluded, unreadable,
-                           uses_barcode(frame, kind, items, barcode_lines(barcode)))
+                           uses_barcode(kind, items, barcode_lines(barcode)))
         code_ms = _ms(started)
         info = _info(chat=meta)
         problems = answer_problems(code, self.tree)  # the code items are the ones that must hold
@@ -597,7 +597,11 @@ class Pipeline:
             except Exception as exc:  # noqa: BLE001 - the type only; the answer goes on without this response
                 errors.append(type(exc).__name__)
         numbers = {r["PRDLST_REPORT_NO"] for k, r in parsed if k == "c005" and r["BAR_CD"] == code}
-        out = [foodsafety.response_source(k, r, frame.frame_id) for k, r in parsed if r["PRDLST_REPORT_NO"] in numbers]
+        out, seen = [], {"c005": 0, "c002": 0}
+        for k, r in parsed:
+            seen[k] += 1
+            if r["PRDLST_REPORT_NO"] in numbers:
+                out.append(foodsafety.response_source(k, r, frame.frame_id, seen[k]))
         for s in out:
             self.tree.upsert(s, event.at)
         if errors:

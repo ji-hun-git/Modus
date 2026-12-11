@@ -42,15 +42,17 @@ def parse_c002(data: dict) -> list[dict]:
     return rows
 
 
-def response_source(kind: str, row: dict, frame_id: str) -> Source:
-    """One row as a food source. `kind` is `c005` or `c002`; the source says nothing about allergies."""
+def response_source(kind: str, row: dict, frame_id: str, index: int = 1) -> Source:
+    """One row as a food source. `kind` is `c005` or `c002`; the source says nothing about allergies. The row's own order
+    number (RAWMTRL_ORDNO) or else its position `index` keeps rows of one report number apart."""
     if kind not in SERVICE:
         raise ValueError(f"unknown response kind {kind!r}")
     name, number = (nfc(str(row[k]).strip()) for k in ("PRDLST_NM", "PRDLST_REPORT_NO"))
     lines = [f"제품명: {name}", f"품목보고번호: {number}"]
     if kind == "c002":
         lines.append(f"{LEAD}{nfc(str(row['RAWMTRL_NM']).strip())}")
-    return Source(source_id=f"barcode:{frame_id}:{kind}:{number}", branch="food", title=f"바코드 조회 응답({SERVICE[kind]}) {name}",
-                  issuer="바코드 조회 응답",   # not the service's own name: cards quote the issuer, and the glasses never say 안전
-                  text="\n".join(lines), recorded_day="", identity=("barcode", frame_id, kind, number), facts=(),
+    order = str(row.get("RAWMTRL_ORDNO") or index).strip() if kind == "c002" else str(index)
+    return Source(source_id=f"barcode:{frame_id}:{kind}:{number}:{order}", branch="food", title=f"식품안전나라 {SERVICE[kind]} 응답 {name}",
+                  issuer="식품안전나라",
+                  text="\n".join(lines), recorded_day="", identity=("barcode", frame_id, kind, number, order), facts=(),
                   raw_format=f"foodsafety-{kind}", synthetic=True)

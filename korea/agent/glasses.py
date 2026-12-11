@@ -184,9 +184,10 @@ def barcode_lines(sources: tuple[Source, ...] | list[Source]) -> list[Citation]:
     return out
 
 
-def uses_barcode(f: Frame, kind: str, items: list[QueryItem], extra: list[Citation]) -> bool:
-    """Whether a C002 line was joined to an item's printed lines (a package item whose own line was read)."""
-    return bool(extra) and kind == "package" and any(i.line in set(_good(f)) for i in items)
+def uses_barcode(kind: str, items: list[QueryItem], extra: list[Citation]) -> bool:
+    """Whether a C002 line was joined to an item that reached a finding: a package item left `unreadable` or at
+    `no_overlap_printed` says nothing from it."""
+    return bool(extra) and kind == "package" and any(i.state not in ("unreadable", "no_overlap_printed") for i in items)
 
 
 def code_states(f: Frame, kind: str, src: Source, tree: Tree, at: datetime,
@@ -408,12 +409,15 @@ def answer_problems(answer: QueryAnswer, tree: Tree) -> list[str]:
     if len(answer.hud) > MAX_HUD_LINES:
         out.append("hud_too_long")
     names = [n for i in answer.items for n in (i.name, _short(i.name))]
-    own = [*answer.hud, phone_body(answer, CardRenderer(tree))]
+    cards = CardRenderer(tree)
+    own = [*answer.hud, phone_body(answer, cards)]
+    # where a cited document came from is a label, not the agent's words: the exact `where` strings are set aside like quotes
+    wheres = [cards.where(c.source_id) for i in answer.items for c in i.citations]
     for text in own:
-        for q in sorted(set(quotes + names), key=len, reverse=True):
+        for q in sorted(set(quotes + names + wheres), key=len, reverse=True):
             text = text.replace(q, " ")
         out += [f"glasses_banned:{w}" for w in GLASSES_BANNED if w in text]
-    flat_quotes = [_flat(q) for q in quotes + names]
+    flat_quotes = [_flat(q) for q in quotes + names + wheres]
     for text in own:
         out += [f"banned_phrase:{name}" for name in _own_words_hits(text, flat_quotes)]
     return list(dict.fromkeys(out))
