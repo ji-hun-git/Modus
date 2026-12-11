@@ -293,7 +293,7 @@ def check_answer(raw: list[dict], tree: Tree) -> tuple[list[AnswerItem], list[st
         return [], ["answer_not_a_list"]
     kept: list[AnswerItem] = []
     dropped: list[str] = []
-    seen: set[str] = set()
+    seen: set[tuple[str, tuple[Citation, ...]]] = set()
     for i, item in enumerate(raw):
         text = item.get("text") if isinstance(item, dict) else None
         cites = item.get("citations") if isinstance(item, dict) else None
@@ -314,9 +314,9 @@ def check_answer(raw: list[dict], tree: Tree) -> tuple[list[AnswerItem], list[st
             problems += [f"banned_phrase:{w}" for w in GLASSES_BANNED if w in text and f"banned_phrase:{w}" not in problems]
         if problems:
             dropped += [f"item:{i}:{p}" for p in dict.fromkeys(problems)]
-        elif text in seen:
+        elif (text, tuple(good)) in seen:  # the same sentence on the same lines; one sentence may rest on different lines
             dropped.append(f"item:{i}:duplicate")
         else:
-            seen.add(text)
+            seen.add((text, tuple(good)))
             kept.append(AnswerItem(tuple(good), text, "model"))
     return kept, dropped

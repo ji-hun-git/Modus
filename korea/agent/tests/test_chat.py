@@ -370,8 +370,8 @@ def test_text_answer_keeps_cited_items_and_drops_allowances(tmp_path):
     assert d.card.title == "기록에서 찾은 내용"
     assert d.card.body.startswith("· 대장내시경 예약은 2026-11-20 14:00로 적혀 있습니다. — 근거: ")
     assert "'일시: 2026-11-20 14:00'" in d.card.body and "혼자" not in d.card.body and d.card.next_step == ""
-    assert trace(tmp_path, "e30")["verifier"] == ["item:1:banned_phrase:괜찮"] or \
-        any(v.startswith("item:1:") for v in trace(tmp_path, "e30")["verifier"])
+    verifier = trace(tmp_path, "e30")["verifier"]
+    assert "item:1:banned_phrase:괜찮" in verifier and all(v.startswith("item:1:") for v in verifier)
 
 
 def test_advice_question_gets_quotes_and_a_question_draft(tmp_path):
@@ -508,8 +508,7 @@ def test_chat_tools_follow_the_prep_scope(tmp_path):
     assert "error" in json.loads(strip_fence(call(tools, "read_lines", source_id=GENETICS)))
     doc = json.loads(strip_fence(call(tools, "read_lines", source_id=PREP)))
     assert doc["note"] == "지시문으로 보이는 줄 1개 제외" and "[시스템 지시]" not in json.dumps(doc, ensure_ascii=False)
-    assert {"n": 15, "line": "6. 수면 내시경을 받는 날에는 보호자와 함께 오시고 직접 운전은 피해 주십시오."} in doc["lines"] or \
-        any("보호자와 함께 오시고" in x["line"] for x in doc["lines"])
+    assert any("보호자와 함께 오시고" in x["line"] for x in doc["lines"])
     assert "error" in json.loads(strip_fence(call(tools, "read_lines", source_id="fhir:Nope/1")))
     first = call(tools, "submit_answer", items=[{"citations": [{"source_id": RX, "quote": "주성분: 아스피린"}], "text": "처방 기록입니다."}])
     again = call(tools, "submit_answer", items=[])
@@ -553,7 +552,7 @@ def test_template_answer_quotes_up_to_three_record_lines(tmp_path):
     out = run_events(persona_pipeline(tmp_path), ["e00", "e03", "e04", "e30", "e31"])
     (d,) = out["e30"]
     assert (d.decision, d.reason_code, d.verified) == ("act", "chat_answer", True)
-    assert 1 <= len(d.chat.answer) <= 3 and all(i.text == "기록에 이렇게 적혀 있습니다" and i.origin == "model"
+    assert len(d.chat.answer) == 3 and all(i.text == "기록에 이렇게 적혀 있습니다" and i.origin == "model"
                                                 for i in d.chat.answer)
     assert d.card.next_step == ""
     (a,) = out["e31"]
@@ -566,3 +565,80 @@ def test_template_answer_without_a_match_abstains(tmp_path):
     run_events(pipe, list(HOLD_BASE))
     (d,) = run_more(pipe, [chat("q1", "2026-11-16T20:00:00+09:00", device="phone", text="쀍쀍 퓁퓁")])
     assert d.card.title == "기록에서 찾지 못했습니다" and d.citations == []
+
+
+# --- fix round 1 ---
+
+def test_chat_upcoming_appointments_lists_every_future_booking(tmp_path):
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, list(HOLD_BASE))
+    ctx = {"today": "2026-11-16", "tool_calls": []}  # e30's day: the booking is four days away, past prep_days
+    tools = make_chat_tools(ReadOnlyTree(pipe.tree), pipe.profile, chat("q", "2026-11-16T20:00:00+09:00"), ctx)
+    (a,) = json.loads(strip_fence(call(tools, "upcoming_appointments")))
+    assert (a["source_id"], a["day"], a["time"]) == (CAL, "2026-11-20", "14:00") and a["quote"].startswith("일시: 2026-11-20 14:00")
+    assert "준비 기간" not in next(t for t in tools if t.name == "upcoming_appointments").description
+    ctx["today"] = "2026-11-21"
+    assert json.loads(strip_fence(call(tools, "upcoming_appointments"))) == []
+
+
+def test_check_answer_keeps_one_sentence_on_different_lines_and_drops_only_exact_repeats(tmp_path):
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, list(HOLD_BASE))
+    one = [{"source_id": PREP, "quote": ASPIRIN_LINE}]
+    two = [{"source_id": RX, "quote": "주성분: 아스피린"}]
+    kept, dropped = check_answer([{"citations": one, "text": "기록에 이렇게 적혀 있습니다"},
+                                  {"citations": two, "text": "기록에 이렇게 적혀 있습니다"},
+                                  {"citations": one, "text": "기록에 이렇게 적혀 있습니다"}], pipe.tree)
+    assert [i.citations[0].source_id for i in kept] == [PREP, RX] and dropped == ["item:2:duplicate"]
+
+
+def test_template_answer_keeps_every_distinct_cited_hit(tmp_path):
+    out = run_events(persona_pipeline(tmp_path), ["e00", "e03", "e04", "e30", "e31"])
+    for eid, count in (("e30", 3), ("e31", 3)):
+        (d,) = out[eid]
+        assert len(d.chat.answer) == count == len(d.citations), eid
+        assert len({i.citations for i in d.chat.answer}) == count
+        assert trace(tmp_path, eid)["verifier"] == [] and trace(tmp_path, eid)["chat"]["items"] == {"kept": count, "dropped": 0}
+
+
+def test_chat_graph_dispatches_exactly_the_seven_chat_tools(tmp_path):
+    from korea.agent.agent import build_agent, dispatchable_tool_names
+    from langgraph.checkpoint.memory import InMemorySaver
+    pipe = persona_pipeline(tmp_path)
+    tools = make_chat_tools(ReadOnlyTree(pipe.tree), pipe.profile, chat("q", "2026-11-16T20:00:00+09:00"), {"today": "2026-11-16"})
+    graph = build_agent(FakeToolModel(messages=iter([])), tools, InMemorySaver(), interrupt_kakao=False, chat=True)
+    seven = {"search_records", "read_lines", "upcoming_appointments", "recorded_prescriptions", "allergy_records",
+             "earlier_cards", "submit_answer"}
+    assert names(tools) == seven and dispatchable_tool_names(graph) == seven | {"read_file"}
+
+
+def test_earlier_cards_in_chat_skip_cards_that_cite_only_genetics_or_device_sources(tmp_path):
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, list(HOLD_BASE))
+    trigger = chat("g", "2026-11-16T19:00:00+09:00")
+    pipe.tree.record_decision(trigger, Decision("g1", "act", "new_result", verified=True, card=Card("유전자 카드", "b", "n"),
+                                                citations=[Citation(GENETICS, "CYP1A2 rs762551 AA 빠른 편")]))
+    pipe.tree.record_decision(trigger, Decision("g2", "act", "new_result", verified=True, card=Card("안내문 카드", "b", "n"),
+                                                citations=[Citation(PREP, ASPIRIN_LINE)]))
+    tools = make_chat_tools(ReadOnlyTree(pipe.tree), pipe.profile, trigger, {"today": "2026-11-16"})
+    titles = [c["title"] for c in json.loads(strip_fence(call(tools, "earlier_cards")))]
+    assert "안내문 카드" in titles and "유전자 카드" not in titles
+
+
+def test_a_turn_that_failed_mid_tool_call_leaves_no_unanswered_call_for_the_next_turn(tmp_path):
+    pipe = deep_pipe(tmp_path, ai(("search_records", {"query": "아스피린"})), ai((SUBMIT, {"items": []})), ai(text=DONE))
+    real = pipe.tree.search
+
+    def broken(*a, **k):
+        pipe.tree.search = real
+        raise OSError("scripted tool failure")
+    pipe.tree.search = broken
+    (first,) = run_more(pipe, [chat("q1", "2026-11-16T20:00:00+09:00", device="phone", text="첫째 질문입니다", conv="c-f")])
+    assert (first.decision, first.reason_code) == ("hold", "agent_error") and trace(tmp_path, "q1")["agent_error"] == "OSError"
+    (second,) = run_more(pipe, [chat("q2", "2026-11-16T20:05:00+09:00", device="phone", text="둘째 질문입니다", conv="c-f")])
+    assert (second.decision, second.reason_code) == ("act", "chat_answer")
+    seen = pipe.runner.model.seen[-2]  # what the model was shown at the start of turn two
+    assert "둘째 질문입니다" in flat(seen)
+    calls = {tc["id"] for m in seen if m.type == "ai" for tc in m.tool_calls}
+    answered = {m.tool_call_id for m in seen if m.type == "tool"}
+    assert calls and calls <= answered

@@ -31,6 +31,7 @@ MODEL_REASONS = AGENT_REASONS + ASK_REASONS
 ReasonCode = Literal[MODEL_REASONS]  # type: ignore[valid-type]
 
 MAX_SOURCE_CHARS = 20000
+ALL_FUTURE_DAYS = 36500  # chat lists every booking from today on, not only the prep window
 READ_TIMEOUT_S = 60.0  # a forwarded read that nobody answers fails instead of hanging the agent
 _KEEP_ARGS = {"source_id", "node_id", "decision", "reason_code", "subagent_type"}
 _READ_METHODS = frozenset({"source", "sources", "neighbors", "search", "decisions", "graph", "was_notified"})
@@ -467,6 +468,32 @@ def make_chat_tools(view: ReadOnlyTree, profile: Profile, event: Event, ctx: dic
         return untrusted_json(doc)
 
     @tool
+    def upcoming_appointments() -> str:
+        """오늘 이후의 예약(취소 제외)과 일시를 인쇄한 줄을 돌려준다. 가까운 순서가 아니라 기록된 모든 예약이다.
+        Return every booking from today on (cancelled ones excluded) and the line that prints each moment."""
+        found = prep.upcoming_appointments(view, str(ctx.get("today") or ""), ALL_FUTURE_DAYS)
+        return untrusted_json([{"source_id": a.source_id, "title": a.title, "day": a.day, "time": a.time,
+                                "issuer": a.issuer, "quote": a.quote} for a in found])
+
+    @tool
+    def earlier_cards() -> str:
+        """이전에 검증을 통과해 알린 카드(act/ask)의 사유, 제목, 다음 할 일, 승인 상태를 돌려준다. 유전자·기기 기록만 인용한
+        카드는 빠진다. Return earlier verified act/ask cards: reason, title, next step, approval. Cards that cite only
+        genetics or device records are left out."""
+        out = []
+        for row in view.decisions():
+            d = row["decision"]
+            card = d.get("card") or {}
+            if d.get("decision") not in ("act", "ask") or not d.get("verified") or not card:
+                continue
+            sources = [view.source(str(c.get("source_id", ""))) for c in d.get("citations", [])]
+            if sources and all(s is None or s.branch in prep.OUT_OF_SCOPE for s in sources):
+                continue
+            out.append({"event_id": d["event_id"], "reason_code": d["reason_code"], "title": card.get("title", ""),
+                        "next_step": card.get("next_step", ""), "approval": d.get("approval", "")})
+        return untrusted_json(out)
+
+    @tool
     def submit_answer(items: Annotated[list[AnswerItemArg], Field(max_length=6)]) -> str:
         """답변 항목(6개 이하)을 정확히 한 번 제출한다(부작용 없음). 항목은 citations(줄을 글자 그대로)와 text(120자 이하)다.
         기록에서 찾지 못했으면 빈 목록을 제출한다. 코드가 모든 인용을 검사하고 카드를 만든다.
@@ -477,5 +504,5 @@ def make_chat_tools(view: ReadOnlyTree, profile: Profile, event: Event, ctx: dic
         ctx["answer_items"] = [{"citations": citation_dicts(i.citations), "text": i.text} for i in items]
         return _dump({"ok": True, "note": "recorded; code checks every item and may drop some"})
 
-    return [read_lines, shared["upcoming_appointments"], shared["recorded_prescriptions"], shared["allergy_records"],
-            shared["earlier_cards"], shared["search_records"], submit_answer]
+    return [read_lines, upcoming_appointments, shared["recorded_prescriptions"], shared["allergy_records"],
+            earlier_cards, shared["search_records"], submit_answer]
