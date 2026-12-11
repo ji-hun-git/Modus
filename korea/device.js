@@ -1,7 +1,7 @@
 const Device = (() => {
-  let token="", password="", revision=0, profile="";
+  let token="", password="", revision=0, profile="", session=0;  // session counts token changes; it is not the token
   async function request(path,options) {
-    if (!/^\/(?:device\/(?:create|unlock|save|previous|lock)|personal-evidence|medical-excerpt|report-row-reader|report-ocr|agent\/chat|review-proposal|question-comparison)$/.test(path)) throw Error("지원하지 않는 로컬 요청입니다.");
+    if (!/^\/(?:device\/(?:create|unlock|save|previous|lock)|personal-evidence|medical-excerpt|report-row-reader|report-ocr|agent\/chat|review-proposal|question-comparison|agent\/state|agent\/approve)$/.test(path)) throw Error("지원하지 않는 로컬 요청입니다.");
     return fetch(path,{...options,redirect:"error",cache:"no-store",
       headers:{...options.headers,...(token?{Authorization:"Bearer "+token}:{})}});
   }
@@ -17,7 +17,7 @@ const Device = (() => {
     const proof=Array.from(new Uint8Array(bits),b=>b.toString(16).padStart(2,"0")).join("");
     const body={name,proof}; if(create) body.blob=await HistoryVault.seal(HistoryCore.empty(),pw);
     const result=await post(create?"create":"unlock",body);
-    token=result.token;
+    token=result.token;session++;
     try {
       const source=restorePrevious?await post("previous",{}):result;
       if(source.revision!==result.revision) throw Error("저장본이 바뀌었습니다. 공간을 다시 여세요.");
@@ -39,7 +39,7 @@ const Device = (() => {
   }
   async function lock() {
     try {if(token) await post("lock",{});}
-    finally {token="";password="";revision=0;profile="";}
+    finally {token="";password="";revision=0;profile="";session++;}
   }
-  return {open,save,previous,lock,request,get profile(){return profile;}};
+  return {open,save,previous,lock,request,get profile(){return profile;},get session(){return session;}};
 })();

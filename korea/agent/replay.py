@@ -22,6 +22,7 @@ OLLAMA_TAGS = "http://127.0.0.1:11434/api/tags"
 SQLITE_MAGIC = b"SQLite format 3\x00"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PROJECT = "modus-health-agent"
+SYNTHETIC_PERSONA = Path(__file__).resolve().parents[1] / "fixtures" / "persona"
 
 
 class ReplayError(Exception):
@@ -62,21 +63,32 @@ def _check_model(runner: str, model: str) -> None:
 TRACING_FLAGS = ("LANGSMITH_TRACING", "LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING")
 
 
-def _langsmith() -> bool:
+def _langsmith(trace: bool = False, persona: Path | None = None) -> bool:
     """Whether this run will send traces to LangSmith, read from the current and the legacy LangChain variables.
 
-    An API key (LANGSMITH_API_KEY or legacy LANGCHAIN_API_KEY) turns tracing on; a tracing flag set to true without
-    a key is reported as on too, because LangChain will try. The project defaults to LANGCHAIN_PROJECT, then
-    modus-health-agent. Traces carry the synthetic persona's content; for real records set LANGSMITH_HIDE_INPUTS and
-    LANGSMITH_HIDE_OUTPUTS.
+    Tracing is opt-in. A tracing flag set to anything but true is an off switch: the answer is False and the
+    environment is left untouched. Tracing turns on only with `trace` (the --trace flag): without it every present
+    flag is set to false. With it, a flag already true or an API key (LANGSMITH_API_KEY or legacy LANGCHAIN_API_KEY)
+    turns it on. The project
+    defaults to LANGCHAIN_PROJECT, then modus-health-agent. Traces carry what the agent reads, so outside the
+    synthetic persona (korea/fixtures/persona) LANGSMITH_HIDE_INPUTS and LANGSMITH_HIDE_OUTPUTS default to true.
     """
-    key = os.environ.get("LANGSMITH_API_KEY") or os.environ.get("LANGCHAIN_API_KEY")
-    flagged = any(os.environ.get(name, "").strip().lower() == "true" for name in TRACING_FLAGS)
-    if not (key or flagged):
+    present = [name for name in TRACING_FLAGS if name in os.environ]
+    if not trace:  # no --trace, no tracing: a flag exported in the shell is switched off for this run
+        for name in present:
+            os.environ[name] = "false"
         return False
-    if key:
+    if any(os.environ[name].strip().lower() != "true" for name in present):
+        return False
+    key = os.environ.get("LANGSMITH_API_KEY") or os.environ.get("LANGCHAIN_API_KEY")
+    if not (present or key):
+        return False
+    if key and trace:
         os.environ["LANGSMITH_TRACING"] = "true"
     os.environ.setdefault("LANGSMITH_PROJECT", os.environ.get("LANGCHAIN_PROJECT") or DEFAULT_PROJECT)
+    if persona is None or Path(persona).resolve() != SYNTHETIC_PERSONA:
+        os.environ.setdefault("LANGSMITH_HIDE_INPUTS", "true")
+        os.environ.setdefault("LANGSMITH_HIDE_OUTPUTS", "true")
     return True
 
 
@@ -97,7 +109,7 @@ def _json(path: Path, data: object) -> None:
 
 def run_replay(persona: Path, db: Path, out: Path, runner: str = "template", model: str = "",
                events: str = "events.jsonl", approvals: dict[str, str] | None = None,
-               send_kakao: bool = False, fresh: bool = False) -> dict:
+               send_kakao: bool = False, fresh: bool = False, trace: bool = False) -> dict:
     persona, db, out = Path(persona), Path(db), Path(out)
     approvals = dict(approvals or {})
     # ---- every refusal happens before anything is written -------------------------------------
@@ -147,7 +159,7 @@ def run_replay(persona: Path, db: Path, out: Path, runner: str = "template", mod
     out.mkdir(parents=True, exist_ok=True)
     for name in OUTPUTS:
         (out / name).unlink(missing_ok=True)
-    langsmith = _langsmith()
+    langsmith = _langsmith(trace, persona)
     print(f"LangSmith tracing: {'on, project ' + os.environ['LANGSMITH_PROJECT'] if langsmith else 'off'}")
     started = _now()
     tree = open_tree(db)

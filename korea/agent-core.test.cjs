@@ -52,14 +52,14 @@ test("decision, approval, reason, branch and relation labels are exact and unkno
   assert.deepEqual(["act","silent","hold","ask"].map(k=>A.decisionKind(k).label),["말함","침묵","보류","확인 요청"]);
   assert.deepEqual(new Set(["act","silent","hold","ask"].map(k=>A.decisionKind(k).tone)).size,4);
   assert.deepEqual(A.decisionKind("maybe"),{label:"maybe",tone:"unknown"});
-  assert.deepEqual(["pending","approved","edited","rejected","send_unknown","superseded",""].map(A.approvalLabel),
-    ["승인 대기","보냄","고쳐서 보냄","보내지 않음","전송 여부 확인 필요","근거가 바뀌어 보내지 않음",""]);
+  assert.deepEqual(["pending","approved","edited","rejected","send_unknown","superseded",""].map(s=>A.approvalLabel(s)),
+    ["승인 대기","승인됨","고쳐서 승인됨","보내지 않음","전송 여부 확인 필요","근거가 바뀌어 보내지 않음",""]);
   const reasons={first_import:"처음 가져온 기록",duplicate:"같은 기록 다시 받음",already_notified:"이미 알린 내용",resolved:"끝난 일",
     irrelevant_branch:"목표와 관계없는 기록",quiet_hours:"조용한 시간이라 보류",preference_off:"설정에 따라 알리지 않음",
     on_track:"예정대로 진행 중",allergy_match:"알레르기 기록과 겹침",document_mentions_medication:"문서가 복용약을 언급",
     deadline_near:"기한이 다가옴",new_result:"새 결과",correction:"정정본",unverified_output:"근거 확인 실패로 보류",
     preference_changed:"알림 설정 바뀜",no_decision:"에이전트가 판단을 내지 않아 보류",
-    agent_error:"모델 호출 오류로 보류",load_error:"원문을 읽지 못해 보류",
+    agent_error:"에이전트에 연결하지 못해 답하지 못했습니다",load_error:"원문을 읽지 못해 보류",
     instruction_line_present:"문서에 지시문 같은 줄 있음(인용 불가)"};
   for(const [code,label] of Object.entries(reasons))assert.equal(A.reasonLabel(code),label,code);
   assert.equal(A.reasonLabel("injection_ignored"),"injection_ignored");  // retired flag name: no label
@@ -207,7 +207,8 @@ test("the board is wired after the existing workspace scripts and never parses r
   assert.match(desk,/<div id="deskContent"><\/div><section id="agentBoard"[^>]*hidden[^>]*><\/section>/);
   const ui=fs.readFileSync(path.join(__dirname,"agent-ui.js"),"utf8");
   assert.doesNotMatch(ui,/innerHTML|outerHTML|insertAdjacentHTML|document\.write|DOMParser|createContextualFragment/);
-  assert.match(ui,/fetch\("\/agent\/state"/);
+  assert.match(ui,/Device\.request\("\/agent\/state"/);
+  assert.doesNotMatch(ui,/fetch\("\/agent\/state"/);  // the state needs the workspace token, which only Device.request adds
 });
 
 test("every gate the pipeline records has a Korean label; an unknown gate stays visible as a code",()=>{
@@ -221,4 +222,107 @@ test("every gate the pipeline records has a Korean label; an unknown gate stays 
   assert.equal(A.gateLabel("brand_new"),"규칙 관문 brand_new");
   assert.equal(A.gateLabel("constructor"),"규칙 관문 constructor");
   assert.equal(A.gateLabel(""),"");
+});
+
+// ---- approvals on the board, chat bookkeeping, titles ----------------------------------------------------------
+test("approval labels say what really happened: a dry run is not a send",()=>{
+  assert.equal(A.approvalLabel("approved","dry_run"),"승인됨 · 시험 모드라 보내지 않음");
+  assert.equal(A.approvalLabel("approved","kakao"),"보냄");
+  assert.equal(A.approvalLabel("approved"),"승인됨");  // an older row that never said how: no claim that it left
+  assert.equal(A.approvalLabel("edited","dry_run"),"고쳐서 승인됨 · 시험 모드라 보내지 않음");
+  assert.equal(A.approvalLabel("edited","kakao"),"고쳐서 보냄");
+  assert.equal(A.approvalLabel("sending"),"보내는 중");
+  assert.equal(A.approvalLabel("send_unknown"),"전송 여부 확인 필요");
+  assert.equal(A.approvalLabel("superseded"),"근거가 바뀌어 보내지 않음");
+  assert.equal(A.approvalLabel("approved","constructor"),"승인됨");
+});
+
+test("the draft heading names KakaoTalk 나에게 보내기 and adds the dry-run note only in dry-run mode",()=>{
+  const head="카카오톡 나에게 보내기 초안 · 승인하면 이 글이 내 카카오톡으로 전송됩니다";
+  assert.equal(A.draftHeading("kakao"),head);
+  assert.equal(A.draftHeading(""),head);
+  assert.equal(A.draftHeading("dry_run"),head+" (지금은 시험 모드라 실제로 보내지 않습니다)");
+  const draftRow=row("e04","2026-11-10T09:10:00+09:00","source_arrived",{decision:"act",verified:true,approval:"approved",kakao_draft:"메모",sent_via:"dry_run"});
+  const [entry]=A.logEntries({decisions:[draftRow],send_mode:"dry_run"});
+  assert.deepEqual([entry.draft.approvalLabel,entry.draft.sendMode],["승인됨 · 시험 모드라 보내지 않음","dry_run"]);
+});
+
+test("a draft or a proposal still waiting can be answered; an answered, replaced or superseded one cannot",()=>{
+  const prop=status=>({day:"2026-12-18",time:"10:30",title:"합성 내과 외래",citation:{source_id:"photo:chat-1",quote:"12월 18일 10:30"},status});
+  const waiting=(id,extra)=>row(id,"2026-11-10T09:10:00+09:00","source_arrived",{decision:"ask",verified:true,...extra});
+  const log=A.logEntries({decisions:[
+    waiting("d1",{kakao_draft:"메모",approval:"pending"}),
+    waiting("d2",{kakao_draft:"메모",approval:"pending"}),
+    row("a2","2026-11-10T09:20:00+09:00","approval",{event_id:"d2",verified:true,kakao_draft:"메모",approval:"approved",sent_via:"dry_run"}),
+    waiting("p1",{reason_code:"appointment_found",proposal:prop("pending")}),
+    waiting("p2",{reason_code:"appointment_found",proposal:prop("pending")}),
+    row("a3","2026-11-10T09:21:00+09:00","approval",{event_id:"p2",verified:true,approval:"superseded",proposal:prop("pending")}),
+    waiting("p3",{reason_code:"appointment_found",proposal:prop("approved")}),
+    row("c1","2026-11-10T09:30:00+09:00","chat_message",{decision:"act",verified:true,chat:{conversation_id:"c-1",device:"phone",answer:[]}})]});
+  const by=id=>log.find(e=>e.eventId===id);
+  assert.deepEqual(["d1","d2","a2","p1","p2","a3","p3","c1"].map(id=>by(id).actionable),[true,false,false,true,false,false,false,false]);
+  assert.equal(by("d1").ref,"d1");assert.equal(by("p1").ref,"p1");
+  // a proposal whose approval row is superseded still says "pending" in storage: the board shows only the superseded label
+  assert.equal(by("a3").proposal.statusLabel,"근거가 바뀌어 보내지 않음");
+  assert.equal(by("a3").proposal.status,"superseded");
+  assert.equal(by("p1").proposal.statusLabel,"승인 대기");
+  // every earlier record of that proposal reads as history too: no 승인 대기 and no buttons
+  assert.equal(by("p2").proposal.statusLabel,"이후 근거가 바뀌어 대체됨");
+  assert.equal(by("p2").proposal.status,"superseded");
+  assert.equal(by("p3").proposal.statusLabel,"기록에 들어감");
+  assert.doesNotMatch(JSON.stringify([by("a3").proposal,by("a3").draft]),/승인 대기/);
+});
+
+test("the tally leaves chat answers out of every count",()=>{
+  const chat=row("c1","2026-12-11T09:00:00+09:00","chat_message",{decision:"act",reason_code:"chat_answer",verified:true,
+    chat:{conversation_id:"c-1",device:"phone",answer:[]}});
+  const held=row("c2","2026-12-11T09:05:00+09:00","chat_message",{decision:"hold",reason_code:"agent_error",chat:{conversation_id:"c-1",device:"phone",answer:[]}});
+  const t=A.tally(A.logEntries({decisions:[decisions[1],chat,held]}));
+  assert.deepEqual([t.total,t.act,t.hold],[1,1,0]);
+  assert.deepEqual(A.tally(A.logEntries({decisions:[chat,held]})),{total:0,act:0,silent:0,hold:0,ask:0,other:0,pending:0,approved:0,edited:0,rejected:0,send_unknown:0});
+  assert.equal(A.statusText({tree:{nodes,edges},decisions:[chat]}),"에이전트 기록을 읽었습니다. 원문 5건, 판단 0건.");
+});
+
+test("a model connection failure in chat is named plainly",()=>{
+  assert.equal(A.reasonLabel("agent_error"),"에이전트에 연결하지 못해 답하지 못했습니다");
+});
+
+test("the 에이전트 문장 mark is shown once: the board's tag only where the stored text lacks it",()=>{
+  const mark=" (에이전트 문장)";
+  const chat=row("c3","2026-12-11T09:00:00+09:00","chat_message",{decision:"act",reason_code:"chat_answer",verified:true,
+    card:{title:"기록에서 찾은 내용",body:"모델이 쓴 문장"+mark+"\n코드가 쓴 문장",next_step:""},
+    chat:{conversation_id:"c-1",device:"phone",answer:[{text:"모델이 쓴 문장",origin:"model",citations:[]},
+      {text:"코드가 쓴 문장",origin:"code",citations:[]},{text:"이미 표시된 문장"+mark,origin:"model",citations:[]}]}});
+  const view=A.replyView(chat.decision);
+  assert.deepEqual(view.answer.map(a=>a.tag),["에이전트 문장","","" ]);
+  const prep=row("e20","2026-12-11T08:00:00+09:00","clock",{decision:"act",reason_code:"visit_prep",verified:true,
+    card:{title:"내일 진료 준비",body:"일정 문장"+mark,next_step:""},
+    note:[{section:"schedule",citations:[],text:"일정 문장",origin:"model"},{section:"bring",citations:[],text:"코드 문장",origin:"code"}]});
+  const [entry]=A.logEntries({decisions:[prep]});
+  assert.deepEqual(entry.note.flatMap(s=>s.items.map(i=>i.tag)),["",""]);  // the body already carries the mark
+  const [bare]=A.logEntries({decisions:[{...prep,decision:{...prep.decision,card:{title:"t",body:"일정 문장",next_step:""}}}]});
+  assert.deepEqual(bare.note.flatMap(s=>s.items.map(i=>i.tag)),["에이전트 문장",""]);
+});
+
+test("a conversation is titled from the person's first question kept in this page, else 새 대화 and its time",()=>{
+  const turn=(id,at,conv,title)=>({event_id:id,at,type:"chat_message",decision:{event_id:id,decision:"act",reason_code:"chat_answer",
+    card:{title,body:"",next_step:""},chat:{conversation_id:conv,device:"phone",answer:[]}}});
+  const state={decisions:[turn("chat-1","2026-12-11T09:05:00+09:00","c-1","기록에서 찾은 내용"),turn("chat-2","2026-12-11T09:10:00+09:00","c-1","기록에서 찾은 내용"),
+    turn("chat-3","2026-12-11T10:20:00+09:00","c-2","기록에서 찾은 내용")]};
+  const sent={"chat-1":{text:"내 알레르기 기록이 뭐였지?",photo:false},"chat-2":{text:"두 번째 질문",photo:false}};
+  const [second,first]=A.conversations(state,sent);
+  assert.deepEqual([first.id,first.title],["c-1","내 알레르기 기록이 뭐였지?"]);
+  assert.deepEqual([second.id,second.title],["c-2","새 대화 10:20"]);  // after a reload the question is gone
+  const long=A.conversations({decisions:[state.decisions[0]]},{"chat-1":{text:"가".repeat(60),photo:false}})[0];
+  assert.equal(long.title,"가".repeat(24)+"…");
+  assert.equal(A.conversations({decisions:[state.decisions[0]]},{"chat-1":{text:"",photo:true}})[0].title,"새 대화 09:05");
+  assert.equal(A.conversations({decisions:[{...state.decisions[0],at:"어제"}]},{})[0].title,"새 대화");
+});
+
+test("a chat photo's appointment proposal still waiting can be answered on the board",()=>{
+  const prop=status=>({day:"2026-12-18",time:"10:30",title:"합성 내과 외래",citation:{source_id:"photo:chat-1",quote:"12월 18일 10:30"},status});
+  const chatAsk=(id,status)=>row(id,"2026-12-11T09:00:00+09:00","chat_message",{decision:"ask",reason_code:"appointment_found",verified:true,
+    proposal:prop(status),chat:{conversation_id:"c-1",device:"phone",answer:[]}});
+  const log=A.logEntries({decisions:[chatAsk("chat-1","pending"),chatAsk("chat-2","approved")]});
+  assert.deepEqual(log.map(e=>[e.eventId,e.actionable,e.ref]),[["chat-2",false,"chat-2"],["chat-1",true,"chat-1"]]);
 });

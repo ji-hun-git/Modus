@@ -311,6 +311,10 @@ dialog:has(.receive-row) {width:min(41rem,94vw);}
 .agent-chat-error:empty {display:none;}
 .agent-proposal,.agent-note {margin:.6rem 0;padding:.7rem 1rem;border:1px solid var(--silver);background:#fff;}
 .agent-proposal-head {display:flex;flex-wrap:wrap;align-items:baseline;gap:.2rem .7rem;}
+.agent-actions {display:flex;flex-wrap:wrap;align-items:center;gap:.5rem .8rem;margin:.6rem 0;}
+.agent-action-error {color:var(--ink);font-weight:650;}
+.agent-action-error:empty {display:none;}
+.agent-chat-announce {position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0;}
 .agent-note-section h4 {font-size:1.02rem;margin:.6rem 0 .2rem;}
 @media(max-width:900px){.agent-chat-body {grid-template-columns:minmax(0,1fr);}}
 @media(max-width:900px){.agent-panels {grid-template-columns:minmax(0,1fr);}}
