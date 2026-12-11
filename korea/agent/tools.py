@@ -24,7 +24,6 @@ from . import prep, rules
 from .model import (AGENT_REASONS, ASK_REASONS, Citation, Episode, Event, Match, Profile, Proposal, Source, Tree,
                     UpsertResult)
 from .proposals import check_proposal
-from .verify import _on_instruction_line
 
 # The enum offered to the model: its own reasons plus the asks it may raise (agent_link, and appointment_found with
 # the proposal propose_appointment recorded). Reasons only code writes (CODE_REASONS) are never offered.
@@ -432,15 +431,51 @@ def make_prep_tools(view: ReadOnlyTree, profile: Profile, event: Event, ctx: dic
     def search_records(query: str) -> str:
         """기록 전체에서 문구를 찾는다(최대 5개 사실). 유전자·기기 기록과 지시문 줄은 나오지 않는다.
         Full-text search over stored facts, without genetics, device or instruction-like lines."""
-        hits = view.search(query, k=20) if query.strip() else []
-        out = []
-        for sid, f in hits:
-            s = view.source(sid)
-            if s is None or s.branch in prep.OUT_OF_SCOPE or _on_instruction_line(s.text, f.quote.text):
-                continue
-            out.append({"source_id": sid, "key": f.key, "value": f.value, "quote": f.quote.text, "day": f.day})
-        return untrusted_json(out[:5])
+        return untrusted_json([{"source_id": sid, "key": f.key, "value": f.value, "quote": f.quote.text, "day": f.day}
+                               for sid, f in prep.citable_hits(view, query, 5)])
 
     screening_status = next(t for t in make_tools(view, profile, event, ctx) if t.name == "screening_status")
     return [upcoming_appointments, recorded_prescriptions, allergy_records, related_documents, earlier_cards,
             screening_status, search_records, submit_prep_note]
+
+
+class AnswerItemArg(BaseModel):
+    citations: list[CitationArg]
+    text: Annotated[str, Field(max_length=120)]
+
+
+def make_chat_tools(view: ReadOnlyTree, profile: Profile, event: Event, ctx: dict) -> list[BaseTool]:
+    """Read-only tools for a text question in chat. The record tools are the prep tools (same scope: no genetics or
+    device source, no instruction-like line); there is no read_source. The only final tool records the answer items
+    into ctx["answer_items"]; check_answer judges them afterwards."""
+    view = view if isinstance(view, ReadOnlyTree) else ReadOnlyTree(view)
+    shared = {t.name: t for t in make_prep_tools(view, profile, event, ctx)}
+
+    @tool
+    def read_lines(source_id: str) -> str:
+        """저장된 기록 하나를 줄 번호와 함께 돌려준다. 지시문으로 보이는 줄은 빼고 개수만 알린다. 줄은 글자 그대로 인용한다.
+        유전자·기기 기록은 읽지 않는다. Return one stored record as numbered lines; instruction-like lines are
+        removed and counted. Quote lines verbatim. Genetics and device records are not read."""
+        s = view.source(source_id)
+        if s is None or s.branch in prep.OUT_OF_SCOPE:
+            return untrusted_json({"error": "unknown source_id"})
+        lines, hidden = prep.numbered_lines(s)
+        doc = {"source_id": s.source_id, "title": s.title, "issuer": s.issuer, "recorded_day": s.recorded_day,
+               "lines": lines}
+        if hidden:
+            doc["note"] = f"지시문으로 보이는 줄 {hidden}개 제외"
+        return untrusted_json(doc)
+
+    @tool
+    def submit_answer(items: Annotated[list[AnswerItemArg], Field(max_length=6)]) -> str:
+        """답변 항목(6개 이하)을 정확히 한 번 제출한다(부작용 없음). 항목은 citations(줄을 글자 그대로)와 text(120자 이하)다.
+        기록에서 찾지 못했으면 빈 목록을 제출한다. 코드가 모든 인용을 검사하고 카드를 만든다.
+        Submit the answer items exactly once (no side effect): citations (verbatim lines) and text (<=120 chars). Submit
+        an empty list when the records do not answer. Code checks every quote and writes the card."""
+        if "answer_items" in ctx:
+            return _dump({"error": "already submitted; the first submission is kept"})
+        ctx["answer_items"] = [{"citations": citation_dicts(i.citations), "text": i.text} for i in items]
+        return _dump({"ok": True, "note": "recorded; code checks every item and may drop some"})
+
+    return [read_lines, shared["upcoming_appointments"], shared["recorded_prescriptions"], shared["allergy_records"],
+            shared["earlier_cards"], shared["search_records"], submit_answer]

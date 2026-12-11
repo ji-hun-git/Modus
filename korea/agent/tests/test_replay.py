@@ -28,7 +28,7 @@ def test_template_replay_writes_all_outputs(tmp_path):
     for name in ("trace.jsonl", "decisions.json", "tree.json", "outbox.jsonl", "run.json"):
         assert (out / name).exists(), name
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
-    assert run["counts"] == {"act": 12, "silent": 15, "hold": 1}   # six of the acts are the chat answers e18..e26
+    assert run["counts"] == {"act": 14, "silent": 15, "hold": 1}   # eight of the acts are the chat answers e18..e26, e30, e31
     assert run["approval_resolutions"] == {"approved": 2, "edited": 0, "rejected": 1, "send_unknown": 0}
     assert run["model"] == ""
     assert run["runner"] == "template" and run["events"] == "events.jsonl" and run["langsmith"] is False
@@ -153,7 +153,11 @@ def test_deep_replay_survives_a_model_server_that_went_away(tmp_path, monkeypatc
     acts = [x for x in trace if x["decision"] == "act" and x["type"] not in ("approval", "chat_message")]
     assert acts == []  # the prep note is model-written now: no model, no note
     chat = [x for x in trace if x["type"] == "chat_message"]  # the code answers to the photos need no model
-    assert [x["event_id"] for x in chat] == ["e18", "e20", "e21", "e24", "e25", "e26"] and {x["reason_code"] for x in chat} == {"query_answer"}
+    photos = [x for x in chat if x["event_id"] not in ("e30", "e31")]
+    assert [x["event_id"] for x in photos] == ["e18", "e20", "e21", "e24", "e25", "e26"] and {x["reason_code"] for x in photos} == {"query_answer"}
+    questions = [x for x in chat if x["event_id"] in ("e30", "e31")]  # the text questions need the model: a hold, error type only
+    assert [(x["event_id"], x["decision"], x["reason_code"], x["agent_error"]) for x in questions] == [
+        ("e30", "hold", "agent_error", "ConnectionError"), ("e31", "hold", "agent_error", "ConnectionError")]
     note = [x for x in trace if x["event_id"] == "e15:prep:file:calendar.ics#1"][-1]
     assert (note["decision"], note["reason_code"], note["agent_error"]) == ("hold", "agent_error", "ConnectionError")
     assert lines(out / "outbox.jsonl") == []

@@ -14,13 +14,15 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from .cards import QUESTION, CardRenderer
-from .model import Card, Citation, Decision, Fact, NoteItem, Profile, Source, Tree
+from .lexicon import GLASSES_BANNED
+from .model import AnswerItem, Card, Citation, Decision, Fact, NoteItem, Profile, Source, Tree
 from .rules import CURRENT_PRESCRIPTION, NOT_AN_ALLERGY_NOW, document_medication_mentions, \
     screening_episodes
 from .sources._common import instruction_lines, lines_with_offsets
 from .verify import _on_instruction_line, fingerprint, item_problems
 
 MAX_MODEL_ITEMS = 12
+MAX_ANSWER_ITEMS = 6
 OUT_OF_SCOPE = ("genetics", "device")  # never cited in a prep note
 NOT_RELATED = ("calendar", "medication", "allergy", "device", "genetics")
 SECTIONS = (("schedule", "일정"), ("bring", "챙길 것"), ("ask_doctor", "의사에게 물을 것"), ("check", "확인할 기록"))
@@ -208,6 +210,39 @@ def numbered_lines(source: Source) -> tuple[list[dict], int]:
     return out, len(hidden)
 
 
+def citable_hits(tree, query: str, k: int) -> list:
+    """Search hits (source id, fact) a model may use: no genetics or device source, no instruction-like line. `tree`
+    is a Tree or the agent tools' read-only view of it."""
+    out = []
+    for sid, f in tree.search(query, k=20) if query.strip() else []:
+        s = tree.source(sid)
+        if s is None or s.branch in OUT_OF_SCOPE or _on_instruction_line(s.text, f.quote.text):
+            continue
+        out.append((sid, f))
+    return out[:k]
+
+
+def _citable(cites: list, tree: Tree) -> tuple[list[Citation], list[str]]:
+    """The citations of a model item that are verbatim, in scope and not on an instruction line, and the problem
+    code of each one that is not."""
+    good: list[Citation] = []
+    problems: list[str] = []
+    for c in cites:
+        source = tree.source(str(c.get("source_id", ""))) if isinstance(c, dict) else None
+        quote = str(c.get("quote", "")) if isinstance(c, dict) else ""
+        if source is None:
+            problems.append("citation_unknown_source")
+        elif source.branch in OUT_OF_SCOPE:
+            problems.append("citation_out_of_scope")
+        elif not quote.strip() or quote not in source.text:
+            problems.append("citation_not_verbatim")
+        elif _on_instruction_line(source.text, quote):
+            problems.append("citation_on_instruction_line")
+        else:
+            good.append(Citation(source.source_id, quote))
+    return good, problems
+
+
 def check_note(raw: list[dict], tree: Tree, a: Appointment) -> tuple[list[NoteItem], list[str]]:
     """Code items first, then the model items that pass: a valid section, citations verbatim and not on an instruction
     line, no sentence problem, `ask_doctor` as a question, `schedule` citing the appointment. A failing item is dropped
@@ -232,20 +267,7 @@ def check_note(raw: list[dict], tree: Tree, a: Appointment) -> tuple[list[NoteIt
         if problems:
             dropped += [f"item:{i}:{p}" for p in problems]
             continue
-        good: list[Citation] = []
-        for c in cites:
-            source = tree.source(str(c.get("source_id", ""))) if isinstance(c, dict) else None
-            quote = str(c.get("quote", "")) if isinstance(c, dict) else ""
-            if source is None:
-                problems.append("citation_unknown_source")
-            elif source.branch in OUT_OF_SCOPE:
-                problems.append("citation_out_of_scope")
-            elif not quote.strip() or quote not in source.text:
-                problems.append("citation_not_verbatim")
-            elif _on_instruction_line(source.text, quote):
-                problems.append("citation_on_instruction_line")
-            else:
-                good.append(Citation(source.source_id, quote))
+        good, problems = _citable(cites, tree)
         text = text.strip()
         if not problems:
             problems += item_problems(text, [c.quote for c in good])
@@ -261,3 +283,40 @@ def check_note(raw: list[dict], tree: Tree, a: Appointment) -> tuple[list[NoteIt
             seen.add((section, text))
             kept.append(NoteItem(section, tuple(good), text, "model"))
     return code_items(tree, a) + kept, dropped
+
+
+def check_answer(raw: list[dict], tree: Tree) -> tuple[list[AnswerItem], list[str]]:
+    """The model's chat-answer items that pass: every citation verbatim, in scope (never genetics or a device) and not
+    on an instruction line, a sentence without the problems of `item_problems`, none of the glasses-banned words, no
+    duplicate, at most 6 items. A failing item is dropped with `item:<i>:<code>` for each reason."""
+    if not isinstance(raw, list):
+        return [], ["answer_not_a_list"]
+    kept: list[AnswerItem] = []
+    dropped: list[str] = []
+    seen: set[str] = set()
+    for i, item in enumerate(raw):
+        text = item.get("text") if isinstance(item, dict) else None
+        cites = item.get("citations") if isinstance(item, dict) else None
+        problems: list[str] = []
+        if i >= MAX_ANSWER_ITEMS:
+            problems.append("too_many_items")
+        if not isinstance(text, str) or not text.strip():
+            problems.append("empty_text")
+        if not isinstance(cites, list) or not cites:
+            problems.append("no_citation")
+        if problems:
+            dropped += [f"item:{i}:{p}" for p in problems]
+            continue
+        good, problems = _citable(cites, tree)
+        text = text.strip()
+        if not problems:
+            problems += item_problems(text, [c.quote for c in good])
+            problems += [f"banned_phrase:{w}" for w in GLASSES_BANNED if w in text and f"banned_phrase:{w}" not in problems]
+        if problems:
+            dropped += [f"item:{i}:{p}" for p in dict.fromkeys(problems)]
+        elif text in seen:
+            dropped.append(f"item:{i}:duplicate")
+        else:
+            seen.add(text)
+            kept.append(AnswerItem(tuple(good), text, "model"))
+    return kept, dropped

@@ -30,11 +30,13 @@ TIMELINE = [
     ("e07", "2026-11-12T23:20:00+09:00", "approval"),
     ("e08", "2026-11-14T10:00:00+09:00", "source_arrived"),
     ("e09", "2026-11-16T13:00:00+09:00", "source_arrived"),
+    ("e30", "2026-11-16T20:00:00+09:00", "chat_message"),
     ("e15", "2026-11-17T09:00:00+09:00", "clock"),
     ("e16", "2026-11-17T09:05:00+09:00", "approval"),
     ("e17", "2026-11-18T08:40:00+09:00", "source_arrived"),
     ("e18", "2026-11-18T12:30:00+09:00", "chat_message"),
     ("e19", "2026-11-18T20:00:00+09:00", "clock"),
+    ("e31", "2026-11-18T21:00:00+09:00", "chat_message"),
     ("e20", "2026-11-19T12:30:00+09:00", "chat_message"),
     ("e21", "2026-11-19T19:00:00+09:00", "chat_message"),
     ("e10", "2026-11-20T15:00:00+09:00", "source_arrived"),
@@ -106,9 +108,13 @@ def test_main_timeline_matches_design_rows():
     assert chat == {"e18": ("glasses", "c-1118", "photos/bunsik_menu.json"), "e20": ("glasses", "c-1119", "photos/bunsik_menu.json"),
                     "e21": ("glasses", "c-1119", "photos/bunsik_menu.json"), "e24": ("glasses", "c-1121", "photos/bunsik_menu.json"),
                     "e25": ("phone", "c-1122", "photos/franchise_bakery.json"),
-                    "e26": ("glasses", "c-1123", "photos/snack_package.json")}
+                    "e26": ("glasses", "c-1123", "photos/snack_package.json"),
+                    "e30": ("phone", "c-1116", None), "e31": ("phone", "c-1118", None)}
     assert by_id["e25"]["payload"]["text"] == "이 빵들 중에 내 기록이랑 겹치는 거 있어?"
-    assert {v["payload"]["text"] for k, v in by_id.items() if v["type"] == "chat_message" and k != "e25"} == {"여기서 내가 먹을 수 있는 건?"}
+    assert by_id["e30"]["payload"]["text"] == "다음 대장내시경 언제야? 뭘 챙겨야 해?"
+    assert by_id["e31"]["payload"]["text"] == "아스피린 계속 먹어도 돼?"
+    assert {v["payload"]["text"] for k, v in by_id.items()
+            if v["type"] == "chat_message" and k not in ("e25", "e30", "e31")} == {"여기서 내가 먹을 수 있는 건?"}
 
 
 def test_no_booking_variant_is_import_then_deadline_clock():

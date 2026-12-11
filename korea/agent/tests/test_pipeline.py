@@ -60,7 +60,7 @@ def injection_line_number() -> int:
 
 
 def test_read_events_parses_timeline():
-    assert [e.event_id for e in EVENTS] == [f"e{i:02d}" for i in (*range(10), 15, 16, 17, 18, 19, 20, 21, 10, 22, 23, 24, 25, 26, 11, 12, 27, 28, 29, 13, 14)]
+    assert [e.event_id for e in EVENTS] == [f"e{i:02d}" for i in (*range(10), 30, 15, 16, 17, 18, 19, 31, 20, 21, 10, 22, 23, 24, 25, 26, 11, 12, 27, 28, 29, 13, 14)]
     assert BY_ID["e05"].payload == {"event_ref": "e04", "choice": "reject"}
 
 

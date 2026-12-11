@@ -8,11 +8,13 @@
 {"event_id": "e07", "at": "2026-11-12T23:20:00+09:00", "type": "approval", "payload": {"event_ref": "e06", "choice": "approve"}}
 {"event_id": "e08", "at": "2026-11-14T10:00:00+09:00", "type": "source_arrived", "payload": {"path": "dtc_dna_2026.txt"}}
 {"event_id": "e09", "at": "2026-11-16T13:00:00+09:00", "type": "source_arrived", "payload": {"path": "food_label_snack.txt"}}
+{"event_id": "e30", "at": "2026-11-16T20:00:00+09:00", "type": "chat_message", "payload": {"conversation_id": "c-1116", "text": "다음 대장내시경 언제야? 뭘 챙겨야 해?", "device": "phone"}}
 {"event_id": "e15", "at": "2026-11-17T09:00:00+09:00", "type": "clock", "payload": {}}
 {"event_id": "e16", "at": "2026-11-17T09:05:00+09:00", "type": "approval", "payload": {"event_ref": "e15:prep:file:calendar.ics#1", "choice": "approve"}}
 {"event_id": "e17", "at": "2026-11-18T08:40:00+09:00", "type": "source_arrived", "payload": {"path": "alimtalk_prep_1118.txt"}}
 {"event_id": "e18", "at": "2026-11-18T12:30:00+09:00", "type": "chat_message", "payload": {"conversation_id": "c-1118", "text": "여기서 내가 먹을 수 있는 건?", "device": "glasses", "path": "photos/bunsik_menu.json"}}
 {"event_id": "e19", "at": "2026-11-18T20:00:00+09:00", "type": "clock", "payload": {}}
+{"event_id": "e31", "at": "2026-11-18T21:00:00+09:00", "type": "chat_message", "payload": {"conversation_id": "c-1118", "text": "아스피린 계속 먹어도 돼?", "device": "phone"}}
 {"event_id": "e20", "at": "2026-11-19T12:30:00+09:00", "type": "chat_message", "payload": {"conversation_id": "c-1119", "text": "여기서 내가 먹을 수 있는 건?", "device": "glasses", "path": "photos/bunsik_menu.json"}}
 {"event_id": "e21", "at": "2026-11-19T19:00:00+09:00", "type": "chat_message", "payload": {"conversation_id": "c-1119", "text": "여기서 내가 먹을 수 있는 건?", "device": "glasses", "path": "photos/bunsik_menu.json"}}
 {"event_id": "e10", "at": "2026-11-20T15:00:00+09:00", "type": "source_arrived", "payload": {"path": "fhir/colonoscopy_procedure.json"}}

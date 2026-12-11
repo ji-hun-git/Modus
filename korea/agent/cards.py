@@ -8,9 +8,10 @@ document ("…에 '…'라고 적혀 있습니다"); next steps are question dra
 from __future__ import annotations
 
 import dataclasses
+import re
 
 from . import kakao
-from .model import Card, Citation, Decision, Episode, Event, Match, Profile, QueryItem, Source, Tree
+from .model import AnswerItem, Card, Citation, Decision, Episode, Event, Match, Profile, QueryItem, Source, Tree
 from .rules import VERSIONED, covers, deadline_due, due_episode, genetic_diff, genotype, told_before
 
 AGENT_LINK_NOTE = "이 둘을 이은 것은 에이전트의 판단이며 코드 규칙으로 확인하지 않았습니다."
@@ -34,6 +35,12 @@ QUESTION = {
     "new_result_genetics": "검사기관에 물을 질문 초안: 이번 결과지의 항목과 결과 구분이 어떤 기준으로 정해졌는지 설명해 주실 수 "
                            "있을까요?",
 }
+
+
+ADVICE_QUESTION = re.compile(r"먹어도|복용해도|끊어도|먹으면 안|괜찮(아|을까|나)|해도 (돼|되|될까)")
+NOTHING_FOUND = "기록에서 찾지 못했습니다"
+TEMPLATE_ITEM = "기록에 이렇게 적혀 있습니다"
+_WORD = re.compile(r"[0-9A-Za-z가-힣]{2,}")
 
 
 def is_versioned(source_id: str) -> bool:
@@ -185,6 +192,19 @@ class CardRenderer:
         return [v for v in [ep.deadline, *days, fit.recorded_day if fit is not None else ""] if v]
 
 
+def render_answer(items: list[AnswerItem], advice: bool, cards: CardRenderer) -> Card:
+    """A chat answer written by code: each item's sentence with the record lines it rests on, and, for a question that
+    asks whether to take or stop something, a question for the doctor or pharmacist about the first quoted line. The
+    model never writes the next step, and nothing here says whether the person may take anything."""
+    if not items:
+        return Card(NOTHING_FOUND, NOTHING_FOUND + ".", "")
+    lines = [f"· {i.text} — 근거: " + " / ".join(f"{cards.where(c.source_id)} '{c.quote}'" for c in i.citations)
+             for i in items]
+    step = (f"의사·약사에게 물을 질문 초안: 기록의 '{items[0].citations[0].quote}'에 대해 제 경우 어떻게 하면 될지 "
+            "알려 주실 수 있을까요?") if advice else ""
+    return Card("기록에서 찾은 내용", "\n".join(lines), step)
+
+
 # ---- Template baseline -------------------------------------------------------------------------
 def _facts(source: Source | None, key: str) -> list:
     return [f for f in source.facts if f.key == key] if source is not None else []
@@ -265,6 +285,19 @@ class TemplateRunner:
     def query(self, event: Event, ctx: dict) -> list[QueryItem]:
         """Estimates for a photo's items beyond what code matched: none without a model."""
         return []
+
+    def answer(self, event: Event, ctx: dict) -> list[dict]:
+        """A chat answer without a model: up to three record lines that contain a word of the question (words of two
+        characters or more), each quoted under one fixed sentence. The template cannot judge relevance."""
+        from . import prep
+        ctx["answer_submitted"] = True
+        out: list[dict] = []
+        for word in dict.fromkeys(_WORD.findall(str(event.payload.get("text", "") or ""))):
+            for sid, fact in prep.citable_hits(self.tree, word, 3):
+                item = {"citations": [{"source_id": sid, "quote": fact.quote.text}], "text": TEMPLATE_ITEM}
+                if item["citations"] not in [x["citations"] for x in out]:
+                    out.append(item)
+        return out[:3]
 
     def __call__(self, event: Event, ctx: dict) -> Decision:
         picked = self._pick(event, ctx)

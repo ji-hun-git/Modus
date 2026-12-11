@@ -21,7 +21,7 @@ from typing import Any, Callable
 
 from . import kakao
 from . import prep
-from .cards import CardRenderer
+from .cards import ADVICE_QUESTION, CardRenderer, render_answer
 from .gates import in_quiet_hours, post_gate, pre_gate
 from .glasses import (answer_problems, code_states, frame_source, hud_lines, load_frame, phone_body, photo_kind,
                       reply_hud)
@@ -40,7 +40,6 @@ APPROVAL = {"approve": "approved", "edit": "edited", "reject": "rejected"}
 INSTRUCTION_FLAG = "instruction_line_present"
 # Fixed sentences of a chat reply that code writes (the card's title and body are the same sentence).
 PHOTO_UNREADABLE = "사진 파일을 읽지 못했습니다."
-NOT_IN_RECORDS = "기록에서 찾지 못했습니다."
 FILED_NOTHING_NEW = "기록에 넣어 두었습니다. 새로 알릴 내용은 찾지 못했습니다."
 
 
@@ -509,9 +508,8 @@ class Pipeline:
         p = event.payload
         conv, device = str(p.get("conversation_id", "")), "glasses" if p.get("device") == "glasses" else "phone"
         meta = {"device": device, "kind": "text", "text_chars": len(str(p.get("text", "") or ""))}
-        if not p.get("path"):  # the model's text answer arrives with Task 16; until then nothing is found
-            d = Decision(event.event_id, "act", "chat_answer", gate="agent", verified=True, card=_sentence(NOT_IN_RECORDS))
-            return [self._reply(event, d, conv, device, _info(chat=meta), started)]
+        if not p.get("path"):
+            return [self._text_answer(event, conv, device, meta, started)]
         paths = self._paths(event)  # a path outside the persona directory is refused, not a load error
         try:
             frame = load_frame(paths[0])
@@ -563,6 +561,34 @@ class Pipeline:
                          verified=True)
         return [self._reply(event, d, conv, device, info, started, code_ms=code_ms)]
 
+    def _text_answer(self, event: Event, conv: str, device: str, meta: dict, started: float) -> Decision:
+        """A text question: the runner's cited items, every one checked by code, the card and any question draft written
+        by code. A model that fails or submits nothing holds; a submission that leaves no item says nothing was found."""
+        today = self.today_fn(event.at)
+        ctx: dict = {"event": event, "today": today, "profile": profile_summary(self.profile), "tool_calls": []}
+        answer = getattr(self.runner, "answer", None)
+        raw: list = []
+        error = ""
+        if callable(answer):
+            try:
+                raw = list(answer(event, ctx))
+            except Exception as exc:  # noqa: BLE001 - the type only; messages may echo document text
+                error = type(exc).__name__
+        info = _info(chat=meta, runner=self.runner_label if callable(answer) else "", tool_calls=list(ctx.get("tool_calls", [])),
+                     agent_stop=dict(ctx.get("agent_stop") or {}), usage=dict(ctx.get("usage") or {}),
+                     agent_error=error)
+        if error or not ctx.get("answer_submitted", True):
+            code = "agent_error" if error else "no_decision"
+            return self._reply(event, Decision(event.event_id, "hold", code, gate="agent"), conv, device, info, started)
+        items, dropped = prep.check_answer(raw, self.tree)
+        info["verifier"] = dropped
+        info["chat"] = {**meta, "items": {"kept": len(items), "dropped": len(raw) - len(items)}}
+        advice = bool(ADVICE_QUESTION.search(str(event.payload.get("text", "") or "")))
+        cites = list(dict.fromkeys(c for i in items for c in i.citations))
+        d = Decision(event.event_id, "act", "chat_answer", gate="chat", citations=cites, verified=True,
+                     card=render_answer(items, advice, self.cards), chat=ChatTurn(conv, device, (), tuple(items)))  # type: ignore[arg-type]
+        return self._reply(event, d, conv, device, info, started)
+
     def _guesses(self, event: Event, today: str, src: Source, frame: Any, kind: str, code: QueryAnswer,
                  info: dict) -> list[QueryItem]:
         """The model's estimates for the photo's items (runner.query); a failing model leaves the code answer alone."""
@@ -588,7 +614,7 @@ class Pipeline:
         if device == "glasses" and d.decision != "hold":  # a held answer shows nothing unchecked
             hud = d.query.hud if d.query is not None else reply_hud(d.card)
         d = dataclasses.replace(d, kakao_draft="", approval="", tier="",
-                                chat=ChatTurn(conv, device, hud))  # type: ignore[arg-type]
+                                chat=ChatTurn(conv, device, hud, d.chat.answer if d.chat else ()))  # type: ignore[arg-type]
         total = _ms(started)
         info = {**info, "glasses_ms": {"code": code_ms, "total": total} if code_ms is not None else {"total": total}}
         return self._commit(event, event, d, at=event.at, staged=staged or [], info=info)
