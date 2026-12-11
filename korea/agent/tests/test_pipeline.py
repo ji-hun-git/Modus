@@ -60,7 +60,7 @@ def injection_line_number() -> int:
 
 
 def test_read_events_parses_timeline():
-    assert [e.event_id for e in EVENTS] == [f"e{i:02d}" for i in (*range(10), 17, 19, 10, 22, 23, 11, 12, 27, 28, 13, 14)]
+    assert [e.event_id for e in EVENTS] == [f"e{i:02d}" for i in (*range(10), 15, 16, 17, 19, 10, 22, 23, 11, 12, 27, 28, 29, 13, 14)]
     assert BY_ID["e05"].payload == {"event_ref": "e04", "choice": "reject"}
 
 
@@ -79,7 +79,7 @@ def test_pipeline_rows_e00_to_e03_never_call_runner(tmp_path, profile):
 
 def test_hold_released_on_clock_after_quiet_hours(tmp_path, profile):
     pipe = make_pipe(tmp_path, profile, lambda tree: TemplateRunner(tree, profile))
-    for ev in EVENTS[:16]:  # e00..e11 (e17, e19 sit between e09 and e10, e22/e23 between e10 and e11)
+    for ev in EVENTS[:18]:  # e00..e11 (e15, e16, e17, e19 sit between e09 and e10, e22/e23 between e10 and e11)
         pipe.process(ev)
     held = latest_by_subject(pipe.tree)["e11"]["decision"]
     assert (held["decision"], held["reason_code"], held["gate"]) == ("hold", "quiet_hours", "quiet_hours")
@@ -129,8 +129,13 @@ def test_template_runner_replay_matches_spec_table(tmp_path, profile):
     # approvals from the timeline: e05 rejects e04, e07 approves e06; exactly one memo leaves, for e06
     assert last["e04"]["event_id"] == "e05" and last["e04"]["decision"]["approval"] == "rejected"
     assert last["e06"]["event_id"] == "e07" and last["e06"]["decision"]["approval"] == "approved"
-    sent = lines(pipe.outbox.path)
-    assert sent == [{"at": BY_ID["e07"].at, "event_ref": "e06", "text": last["e06"]["decision"]["kakao_draft"]}]
+    note = last["e15:prep:file:calendar.ics#1"]["decision"]
+    assert (note["decision"], note["reason_code"], note["approval"]) == ("act", "visit_prep", "approved")
+    assert (last["e15"]["decision"]["decision"], last["e15"]["decision"]["reason_code"]) == ("silent", "on_track")
+    assert (last["e29"]["decision"]["decision"], last["e29"]["decision"]["reason_code"]) == ("silent", "on_track")
+    sent = lines(pipe.outbox.path)  # the booking's note leaves once (e16), the allergy memo once (e07)
+    assert sent == [{"at": BY_ID["e07"].at, "event_ref": "e06", "text": last["e06"]["decision"]["kakao_draft"]},
+                    {"at": BY_ID["e16"].at, "event_ref": "e15:prep:file:calendar.ics#1", "text": note["kakao_draft"]}]
     assert pipe.held_ids == []
     for eid in ("e04", "e06", "e09", "e11", "e13"):
         d = last[eid]["decision"]
@@ -166,7 +171,7 @@ def test_trace_line_per_event_has_gate_tools_decision(tmp_path, profile):
     keys = {"event_id", "at", "type", "upsert", "gate", "tool_calls", "decision", "reason_code", "verified",
             "approval", "citations", "runner", "verifier", "untrusted_instructions", "trigger"}
     assert all(keys <= set(line) for line in trace)
-    assert {line["event_id"] for line in trace} == {e.event_id for e in EVENTS}
+    assert {line["event_id"] for line in trace} == {e.event_id for e in EVENTS} | {"e15:prep:file:calendar.ics#1"}
     by = {}
     for line in trace:
         by.setdefault(line["event_id"], []).append(line)

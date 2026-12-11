@@ -234,7 +234,11 @@ def verify(decision: Decision, tree: Tree, *, today: str | None = None, lead_day
 
 
 def fingerprint(decision: Decision) -> str:
-    """Stable id of the reason plus the cited facts, independent of citation order."""
+    """Stable id of the reason plus the cited facts, independent of citation order. A visit-prep note is one per
+    appointment, whatever else it cites: its id is the appointment (the first citation) only."""
+    if decision.reason_code == "visit_prep" and decision.citations:
+        first = decision.citations[0]
+        return hashlib.sha256(f"visit_prep|{first.source_id}|{first.quote}".encode("utf-8")).hexdigest()
     pairs = sorted((c.source_id, c.quote) for c in decision.citations)
     payload = json.dumps([decision.reason_code, pairs], ensure_ascii=False)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()

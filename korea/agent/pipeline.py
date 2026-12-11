@@ -17,14 +17,15 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import kakao
-from .gates import post_gate, pre_gate
+from . import prep
+from .gates import in_quiet_hours, post_gate, pre_gate
 from .model import (Card, Citation, Decision, Event, NoteItem, Profile, Proposal, QueryAnswer, QueryItem, Source, Tree,
                     UpsertResult)
 from .proposals import proposal_source
 from .rules import allergy_matches, document_medication_mentions, record_links, screening_episodes
 from .sources import load_any
 from .sources._common import INSTRUCTION_PATTERN, instruction_lines  # noqa: F401  (INSTRUCTION_PATTERN: re-export)
-from .tools import build_context
+from .tools import build_context, profile_summary
 from .tiers import build_digest, digest_due, over_cap, pending_digest, tier_of
 from .verify import explain, fingerprint, verify
 
@@ -118,6 +119,14 @@ def _info(**over: Any) -> dict:
     return {"runner": "", "tool_calls": [], "verifier": [], "untrusted_instructions": [], "memo_dropped": "",
             "memo_citations": [], "agent_stop": {}, "usage": {}, "agent_error": "", "load_error": "", "citations_dropped": 0,
             "rationale_chars": 0, "votes": {}, **over}
+
+
+def build_prep_context(tree: Tree, profile: Profile, event: Event, a: prep.Appointment, today: str) -> dict:
+    """What code already knows when a visit-prep note opens: the booking, the items code always adds, the documents
+    that belong to this visit, the screening cases and the day the record is current to."""
+    return {"event": event, "today": today, "appointment": a, "code_items": prep.code_items(tree, a),
+            "related": prep.related_sources(tree, a, today), "as_of": prep.as_of(tree),
+            "episodes": screening_episodes(tree, today), "profile": profile_summary(profile), "tool_calls": []}
 
 
 class Pipeline:
@@ -311,6 +320,7 @@ class Pipeline:
         if (d.decision, d.reason_code) == ("hold", "quiet_hours"):
             self._held.append((event, [None]))  # it would act: wait for the next clock outside quiet hours
         out.append(self._commit(event, event, d, at=event.at, staged=[], info=info))
+        out += self._prep_pass(event, today)
         rows = pending_digest(self.tree, event.at, self.profile.timezone)
         if rows and digest_due(event.at, self.profile, rows):  # one digest of what the day's asks and demoted acts left
             built = build_digest(event, rows, self.profile)
@@ -319,6 +329,32 @@ class Pipeline:
             for r in rows:
                 self.tree.mark_notified(f"digest:{r['decision']['trace_id']}", event.event_id)
             out.append(digest)
+        return out
+
+    def _prep_pass(self, event: Event, today: str) -> list[Decision]:
+        """One visit-prep note for each booking within prep_days that has none yet. Each note has its own subject id
+        (`<clock>:prep:<appointment source>`, like the digest's), so an approval of it never answers another decision
+        of the same clock. In quiet hours the booking waits: nothing is fingerprinted, so the next clock retries."""
+        out = []
+        for a in prep.upcoming_appointments(self.tree, today, self.profile.prep_days):
+            if self.tree.was_notified(prep.prep_fingerprint(a)):
+                continue
+            subject = dataclasses.replace(event, event_id=f"{event.event_id}:prep:{a.source_id}")
+            if in_quiet_hours(event.at, self.profile.quiet_hours, self.profile.timezone):
+                hold = Decision(subject.event_id, "hold", "quiet_hours", gate="quiet_hours", trace_id=subject.event_id)
+                out.append(self._commit(event, subject, hold, at=event.at, staged=[], info=_info()))
+                continue
+            ctx = build_prep_context(self.tree, self.profile, event, a, today)
+            raw = dataclasses.replace(self.runner.prep(subject, ctx), event_id=subject.event_id)  # type: ignore[attr-defined]
+            info = _info(runner=self.runner_label, tool_calls=list(ctx.get("tool_calls", [])),
+                         verifier=explain(raw, self.tree, today=today, lead_days=self.profile.lead_days))
+            checked = verify(raw, self.tree, today=today, lead_days=self.profile.lead_days)
+            info["citations_dropped"] = len(raw.citations) - len(checked.citations)
+            decision = self._settle(post_gate(checked, self.tree), event.at)
+            if decision.verified and decision.decision == "act":
+                self.tree.mark_notified(fingerprint(decision), subject.event_id)
+            out.append(self._commit(event, subject, dataclasses.replace(decision, trace_id=subject.event_id),
+                                    at=event.at, staged=[], info=info))
         return out
 
     def _approval(self, event: Event) -> list[Decision]:

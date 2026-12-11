@@ -8,6 +8,8 @@
 {"event_id": "e07", "at": "2026-11-12T23:20:00+09:00", "type": "approval", "payload": {"event_ref": "e06", "choice": "approve"}}
 {"event_id": "e08", "at": "2026-11-14T10:00:00+09:00", "type": "source_arrived", "payload": {"path": "dtc_dna_2026.txt"}}
 {"event_id": "e09", "at": "2026-11-16T13:00:00+09:00", "type": "source_arrived", "payload": {"path": "food_label_snack.txt"}}
+{"event_id": "e15", "at": "2026-11-17T09:00:00+09:00", "type": "clock", "payload": {}}
+{"event_id": "e16", "at": "2026-11-17T09:05:00+09:00", "type": "approval", "payload": {"event_ref": "e15:prep:file:calendar.ics#1", "choice": "approve"}}
 {"event_id": "e17", "at": "2026-11-18T08:40:00+09:00", "type": "source_arrived", "payload": {"path": "alimtalk_prep_1118.txt"}}
 {"event_id": "e19", "at": "2026-11-18T20:00:00+09:00", "type": "clock", "payload": {}}
 {"event_id": "e10", "at": "2026-11-20T15:00:00+09:00", "type": "source_arrived", "payload": {"path": "fhir/colonoscopy_procedure.json"}}
@@ -17,5 +19,6 @@
 {"event_id": "e12", "at": "2026-11-28T07:00:00+09:00", "type": "clock", "payload": {}}
 {"event_id": "e27", "at": "2026-11-29T11:00:00+09:00", "type": "source_arrived", "payload": {"path": "pathology_scan_ocr.txt"}}
 {"event_id": "e28", "at": "2026-11-30T09:00:00+09:00", "type": "source_arrived", "payload": {"path": "gym_notice.txt"}}
+{"event_id": "e29", "at": "2026-12-01T09:00:00+09:00", "type": "clock", "payload": {}}
 {"event_id": "e13", "at": "2026-12-01T10:00:00+09:00", "type": "source_arrived", "payload": {"path": "fhir/pathology_amended.json"}}
 {"event_id": "e14", "at": "2026-12-01T10:05:00+09:00", "type": "source_arrived", "payload": {"path": "fhir/pathology_amended_repeat.json"}}

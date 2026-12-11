@@ -257,6 +257,11 @@ class TemplateRunner:
             cites = [Citation(src.source_id, x) for x in lines[:1]]
         return cites
 
+    def prep(self, event: Event, ctx: dict) -> Decision:
+        """The visit-prep note built by code alone (korea/agent/prep.py): no model, no judgement of relevance."""
+        from . import prep
+        return prep.code_only_note(event.event_id, self.tree, self.profile, self.cards, ctx)
+
     def __call__(self, event: Event, ctx: dict) -> Decision:
         picked = self._pick(event, ctx)
         rendered = self.cards.render(picked[0], _unique(picked[1]), ctx) if picked else None

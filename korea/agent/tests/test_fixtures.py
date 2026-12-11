@@ -30,6 +30,8 @@ TIMELINE = [
     ("e07", "2026-11-12T23:20:00+09:00", "approval"),
     ("e08", "2026-11-14T10:00:00+09:00", "source_arrived"),
     ("e09", "2026-11-16T13:00:00+09:00", "source_arrived"),
+    ("e15", "2026-11-17T09:00:00+09:00", "clock"),
+    ("e16", "2026-11-17T09:05:00+09:00", "approval"),
     ("e17", "2026-11-18T08:40:00+09:00", "source_arrived"),
     ("e19", "2026-11-18T20:00:00+09:00", "clock"),
     ("e10", "2026-11-20T15:00:00+09:00", "source_arrived"),
@@ -39,6 +41,7 @@ TIMELINE = [
     ("e12", "2026-11-28T07:00:00+09:00", "clock"),
     ("e27", "2026-11-29T11:00:00+09:00", "source_arrived"),
     ("e28", "2026-11-30T09:00:00+09:00", "source_arrived"),
+    ("e29", "2026-12-01T09:00:00+09:00", "clock"),
     ("e13", "2026-12-01T10:00:00+09:00", "source_arrived"),
     ("e14", "2026-12-01T10:05:00+09:00", "source_arrived"),
 ]
@@ -74,7 +77,7 @@ def test_events_reference_existing_files():
                 assert not Path(rel).is_absolute() and ".." not in Path(rel).parts, rel
                 assert (PERSONA / rel).is_file(), f"{name} {event['event_id']} references missing {rel}"
             if event["type"] == "approval":
-                assert event["payload"]["event_ref"] in seen
+                assert event["payload"]["event_ref"].split(":prep:")[0] in seen  # a note's subject id: <clock>:prep:<source>
                 assert event["payload"]["choice"] in {"approve", "edit", "reject"}
             if event["type"] == "clock":
                 assert event["payload"] == {}

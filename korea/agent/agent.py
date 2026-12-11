@@ -324,6 +324,11 @@ class DeepAgentRunner:
         self._decisions[eid] = decision  # a draft on any other decision stays unanswered and unsent
         return decision
 
+    def prep(self, event: Event, ctx: dict) -> Decision:
+        """The visit-prep note. Until the model-written note exists this is the code-only note: no model call."""
+        from . import prep
+        return prep.code_only_note(event.event_id, self.tree, self.profile, self.cards, ctx)
+
     def _sample(self, event: Event, ctx: dict, n: int) -> Decision:
         """One fresh agent run on its own graph and thread (`<event id>#<n>` after the first) over the given context.
         Only sample 1 can carry a KakaoTalk memo draft: it is the one the pipeline resumes after an approval."""

@@ -28,14 +28,14 @@ def test_template_replay_writes_all_outputs(tmp_path):
     for name in ("trace.jsonl", "decisions.json", "tree.json", "outbox.jsonl", "run.json"):
         assert (out / name).exists(), name
     run = json.loads((out / "run.json").read_text(encoding="utf-8"))
-    assert run["counts"] == {"act": 5, "silent": 13, "hold": 1}
-    assert run["approval_resolutions"] == {"approved": 1, "edited": 0, "rejected": 1, "send_unknown": 0}
+    assert run["counts"] == {"act": 6, "silent": 15, "hold": 1}
+    assert run["approval_resolutions"] == {"approved": 2, "edited": 0, "rejected": 1, "send_unknown": 0}
     assert run["model"] == ""
     assert run["runner"] == "template" and run["events"] == "events.jsonl" and run["langsmith"] is False
     assert run["started"] and run["finished"] and "deepagents" in run
     assert summary["counts"] == run["counts"]
     box = lines(out / "outbox.jsonl")
-    assert len(box) == 1 and box[0]["event_ref"] == "e06"
+    assert [b["event_ref"] for b in box] == ["e06", "e15:prep:file:calendar.ics#1"]
     assert json.loads((out / "decisions.json").read_text(encoding="utf-8"))
     assert "nodes" in json.loads((out / "tree.json").read_text(encoding="utf-8"))
 
@@ -60,9 +60,9 @@ def test_fresh_replaces_db(tmp_path):
 
 def test_approve_override_changes_outbox(tmp_path):
     out = tmp_path / "o"
-    summary = run_replay(PERSONA, tmp_path / "a.sqlite3", out, approvals={"e07": "reject"})
+    summary = run_replay(PERSONA, tmp_path / "a.sqlite3", out, approvals={"e07": "reject", "e16": "reject"})
     assert (out / "outbox.jsonl").read_text(encoding="utf-8").strip() == ""
-    assert summary["approvals"] == {"e07": "reject"}
+    assert summary["approvals"] == {"e07": "reject", "e16": "reject"}
     with pytest.raises(ReplayError):
         run_replay(PERSONA, tmp_path / "b.sqlite3", tmp_path / "o2", approvals={"e99": "reject"})
 
@@ -144,13 +144,15 @@ def test_deep_replay_survives_a_model_server_that_went_away(tmp_path, monkeypatc
     e04 = [x for x in trace if x["event_id"] == "e04"][-1]
     assert (e04["decision"], e04["reason_code"], e04["agent_error"]) == ("hold", "agent_error", "ConnectionError")
     assert {x["event_id"] for x in trace} >= {"e13", "e14"}  # the timeline ran to the end
-    assert summary["counts"].get("act", 0) == 0 and (out / "outbox.jsonl").read_text(encoding="utf-8") == ""
+    acts = [x for x in trace if x["decision"] == "act" and x["type"] != "approval"]
+    assert [x["reason_code"] for x in acts] == ["visit_prep"]  # the code-written note: no model call behind it
+    assert [b["event_ref"] for b in lines(out / "outbox.jsonl")] == ["e15:prep:file:calendar.ics#1"]
     assert "scripted model failure" not in (out / "trace.jsonl").read_text(encoding="utf-8")
 
 
 def test_approval_resolutions_count_ambiguous_sends(tmp_path):
     run = run_replay(PERSONA, tmp_path / "a.sqlite3", tmp_path / "o")
-    assert run["approval_resolutions"] == {"approved": 1, "edited": 0, "rejected": 1, "send_unknown": 0}
+    assert run["approval_resolutions"] == {"approved": 2, "edited": 0, "rejected": 1, "send_unknown": 0}
 
 
 @pytest.mark.parametrize("env, on, project", [
