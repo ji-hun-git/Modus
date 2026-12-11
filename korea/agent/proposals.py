@@ -19,6 +19,16 @@ _KOREAN_DATE = re.compile(r"(?<!\d)(\d{1,2})\s*월\s*(\d{1,2})\s*일")
 _COLON_TIME = re.compile(r"(오전|오후)?\s*(?<![\d:])(\d{1,2}):(\d{2})(?![\d:])")
 # "N시" is a clock time only when it is not "N시간" (a duration) or "N시 간…" (the hour is a word's start)
 _KOREAN_TIME = re.compile(r"(오전|오후)?\s*(?<!\d)(\d{1,2})\s*시(?!\s*간)(?:\s*(\d{1,2})\s*분)?")
+# the time forms moment_spans reads: a day part or meridiem word before ("오후 2시", "PM 2:00", "저녁 6시") or after ("2:00 PM"),
+# "H시 MM분", "H시 반" / "H시반", "H:MM"
+_PART = r"(?:오전|오후|낮|저녁|밤|새벽|아침|[AaPp]\.?[Mm]\.?)"
+_AFTER = r"(?:오전|오후|[AaPp]\.?[Mm]\.?)"
+_HALF = r"반(?=$|[^가-힣]|부터|까지|에|쯤|경|이|을|은|는|정|전|후)"
+_TIME_FORM = re.compile(
+    rf"(?:(?<![A-Za-z])(?P<pre>{_PART})(?![A-Za-z가-힣])\s*)?"
+    rf"(?:(?<![\d:])(?P<ch>\d{{1,2}}):(?P<cm>\d{{2}})(?![\d:])"
+    rf"|(?<!\d)(?P<kh>\d{{1,2}})\s*시(?!\s*간)(?:\s*(?:(?P<km>\d{{1,2}})\s*분|(?P<half>{_HALF})))?)"
+    rf"(?:\s*(?P<post>{_AFTER})(?![A-Za-z가-힣])(?!\s*\d))?")
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _TIME = re.compile(r"\d{2}:\d{2}")
 _VISIT_DAY = re.compile(r"(?m)^\s*(?:진료일|작성일)\s*[:：]?\s*(.*)$")
@@ -35,14 +45,33 @@ def _clock(hour: int, minute: int) -> str:
     return f"{hour:02d}:{minute:02d}" if 0 <= hour < 24 and 0 <= minute < 60 else ""
 
 
-def printed_moments(quote: str, default_year: int) -> list[tuple[str, str]]:
+def printed_moments(quote: str, default_year, strict_hours: bool = False) -> list[tuple[str, str]]:
     """(YYYY-MM-DD, HH:MM) pairs a quote prints, in order. A date with no printed time pairs with "" (a time without
-    a date, or an impossible date or time, is dropped). A date without a year takes `default_year`."""
-    return [(day, at) for day, at, _ in moment_spans(quote, default_year)]
+    a date, or an impossible date or time, is dropped). A date without a year takes `default_year`: a year, or a function
+    of (month, day) that gives the year (0: none). `strict_hours`: see moment_spans."""
+    return [(day, at) for day, at, _ in moment_spans(quote, default_year, strict_hours)]
 
 
-def moment_spans(quote: str, default_year: int) -> list[tuple[str, str, list[tuple[int, int]]]]:
-    """printed_moments, each with the spans of the quote it was read from: its date's and, when paired, its time's."""
+def _hour(part: str | None, h: int) -> int | None:
+    """The 24-hour hour a day part or meridiem word gives `h`, or None when the word cannot fix it (밤 12시, 낮 9시)."""
+    part = {"a": "오전", "p": "오후"}.get(part[:1].lower(), part) if part and part[0] in "AaPp" else part
+    if part == "오후":
+        return h + 12 if h < 12 else h
+    if part == "오전":
+        return 0 if h == 12 else h
+    if part == "낮":
+        return 12 if h == 12 else h + 12 if 1 <= h <= 6 else None
+    if part in ("저녁", "밤"):
+        return h + 12 if 5 <= h <= 11 else None
+    if part in ("새벽", "아침"):
+        return h if 0 <= h <= 11 else None
+    return h
+
+
+def moment_spans(quote: str, default_year, strict_hours: bool = False) -> list[tuple[str, str, list[tuple[int, int]]]]:
+    """printed_moments, each with the spans of the quote it was read from: its date's and, when paired, its time's.
+    `strict_hours`: a bare "H시" (1 to 11, no day part, no 오전/오후/AM/PM) gives no time, the date still counts: the hour
+    is morning or evening and only the exam's own reader (windows) refuses to guess it."""
     dates: list[tuple[int, int, str]] = []  # start, end, iso day
     for m in _FULL_DATE.finditer(quote):
         if day := _iso(*(int(g) for g in m.groups())):
@@ -53,25 +82,29 @@ def moment_spans(quote: str, default_year: int) -> list[tuple[str, str, list[tup
             if any(m.start() < b and a < m.end() for a, b in taken):
                 continue
             taken.append((m.start(), m.end()))
-            if default_year > 0 and (day := _iso(default_year, int(m.group(1)), int(m.group(2)))):
+            month, dom = int(m.group(1)), int(m.group(2))
+            year = default_year(month, dom) if callable(default_year) else default_year
+            if year > 0 and (day := _iso(year, month, dom)):
                 dates.append((m.start(), m.end(), day))
     dates.sort()
-    times: list[tuple[int, int, str]] = []  # start, end, HH:MM
-    for rx in (_COLON_TIME, _KOREAN_TIME):
-        for m in rx.finditer(quote):
-            hour = int(m.group(2))
-            if m.group(1) == "오후" and hour < 12:
-                hour += 12
-            elif m.group(1) == "오전" and hour == 12:
-                hour = 0
-            if at := _clock(hour, int(m.group(3) or 0)):
-                times.append((m.start(), m.end(), at))
+    times: list[tuple[int, int, str]] = []  # start, end, HH:MM ("" for a time that was stated but cannot be fixed)
+    for m in _TIME_FORM.finditer(quote):
+        colon = m["ch"] is not None
+        hour, minute = int(m["ch"] if colon else m["kh"]), int((m["cm"] if colon else m["km"]) or (30 if m["half"] else 0))
+        part = m["pre"] or m["post"]
+        fixed = _hour(part, hour)
+        if not _clock(hour, minute):
+            continue
+        if fixed is None or (strict_hours and not colon and not part and 1 <= hour <= 11):
+            times.append((m.start(), m.end(), ""))
+        elif at := _clock(fixed, minute):
+            times.append((m.start(), m.end(), at))
     times.sort()
     out = []
     for i, (start, end, day) in enumerate(dates):
         limit = dates[i + 1][0] if i + 1 < len(dates) else len(quote) + 1
         t = next(((a, b, at) for a, b, at in times if end <= a < limit), None)
-        out.append((day, t[2] if t else "", [(start, end)] + ([(t[0], t[1])] if t else [])))
+        out.append((day, t[2] if t else "", [(start, end)] + ([(t[0], t[1])] if t and t[2] else [])))
     return out
 
 

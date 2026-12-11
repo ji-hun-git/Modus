@@ -771,6 +771,19 @@ def test_only_window_needs_every_token_allowed():
     assert got["물"] == got["맑은 음료"] == "no_overlap_printed"      # every token of the name is an allowed word
 
 
+def test_quantities_and_water_names_do_not_escape_an_only_window_wrongly():
+    names = ["물 500ml", "물 1.5L", "물 500 ml", "생수", "먹는샘물", "정수", "미네랄워터", "물", "맑은 곰탕", "물 냉면", "생수 냉면"]
+    lines = ["합성 식당 메뉴", *(f"{n} 9,000" for n in names)]
+    got = {i.name: i.state for i in photo_items(sheet_tree("검사 전날 18시부터는 물이나 맑은 음료만 드실 수 있습니다."),
+                                                lines, at="2026-11-19T19:00:00+09:00")}
+    assert [got[n] for n in names[:8]] == ["no_overlap_printed"] * 8
+    assert [got[n] for n in names[8:]] == ["instruction_window"] * 3
+    # 생수 is water only when water is allowed: a window that allows 맑은 음료 alone does not
+    got = {i.name: i.state for i in photo_items(sheet_tree("검사 전날 18시부터는 맑은 음료만 드실 수 있습니다."),
+                                                ["합성 식당 메뉴", "생수 9,000", "맑은 음료 9,000"], at="2026-11-19T19:00:00+09:00")}
+    assert got == {"생수": "instruction_window", "맑은 음료": "no_overlap_printed"}
+
+
 def _move_booking(tree, tmp_path, frm="20261120T140000", to="20261127T140000", end=("20261120T150000", "20261127T150000")):
     from korea.agent.sources import load_any
     ics = (PERSONA / "calendar.ics").read_text(encoding="utf-8")
@@ -800,11 +813,12 @@ def test_moved_booking_moves_or_flags_the_windows(tmp_path):
     assert date_mismatches(tree, datetime.fromisoformat("2026-11-28T09:00:00+09:00")) == []     # both days have passed
 
 
-def test_the_booking_time_anchors_the_windows(tmp_path):
+def test_a_booking_at_another_time_on_the_printed_day_is_not_linked(tmp_path):
+    # R129 replaced R57's rule: on the printed day only the booking at the printed time is linked, so the windows stay on the printed moment
     tree = persona_tree(("e00", "e03", "e04"), tmp_path)
     _move_booking(tree, tmp_path, "T140000", "T153000", ("T150000", "T160000"))
     only = [c for c in active(tree, datetime.fromisoformat("2026-11-19T19:00:00+09:00")) if c.direction == "only"]
-    assert [c.end.isoformat()[:16] for c in only] == ["2026-11-20T15:30"]
+    assert [c.end.isoformat()[:16] for c in only] == ["2026-11-20T14:00"]
 
 
 def test_a_booking_on_the_printed_day_leaves_the_sheet_alone(tmp_path):
@@ -823,8 +837,8 @@ def test_unread_instruction_sentence_is_counted(tmp_path):
     assert unread_sentences(persona_tree(("e00", "e03", "e04"), tmp_path), at) == 0
     assert unread_sentences(tree, datetime.fromisoformat("2026-11-21T09:00:00+09:00")) == 0      # the exam has passed
     answer = QueryAnswer("합성", "restaurant", (), (), unread_instruction_lines=3)
-    assert "안내문 문장 3개는 기간을 읽지 못했습니다." in phone_body(answer, CardRenderer(tree))
-    assert "기간을 읽지 못했습니다" not in phone_body(QueryAnswer("합성", "restaurant", (), ()), CardRenderer(tree))
+    assert "안내문 문장 3개는 읽지 못해 표시에 반영하지 않았습니다." in phone_body(answer, CardRenderer(tree))
+    assert "읽지 못해 표시에 반영하지 않았습니다" not in phone_body(QueryAnswer("합성", "restaurant", (), ()), CardRenderer(tree))
 
 
 def two_sheets(second, tmp_path=None):
@@ -844,7 +858,7 @@ def test_disagreeing_instruction_sheets_are_both_quoted():
     # two sheets that say the same stay one quote
     [item] = photo_items(two_sheets(a), ["합성 분식 메뉴", "흰죽 4,000"], at="2026-11-19T18:30:00+09:00")
     assert item.basis == f"안내문: '{a}'" and [c.quote for c in item.citations] == ["흰죽 4,000", a]
-    # two suggestions against a restriction: the restriction shows, both are quoted
+    # before 18:00 only the suggestion sheet is active: its one quote is shown and the state is a suggestion
     c = "검사 전날에는 흰죽을 드세요."
     [item] = photo_items(two_sheets(c), ["합성 분식 메뉴", "흰죽 4,000"], at="2026-11-19T12:30:00+09:00")
     assert item.state == "instruction_suggests" and item.basis == f"안내문: '{c}'"

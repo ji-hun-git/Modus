@@ -13,13 +13,16 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from .lexicon import ALLOWED_DRINKS, FAST, ONLY, PREP_FOODS, RESTRICT, SUGGEST, norm, tokens
+from .lexicon import ALLOW, ALLOWED_DRINKS, EXCEPT_MARKERS, FAST, ONLY, PREP_FOODS, RESTRICT, SUGGEST, norm, tokens
 from .model import Citation, DateMismatch, Source, Tree
 from .proposals import printed_moments
 from .sources._common import instruction_lines
 from .tree import KST  # fixed UTC+09:00, the same offset as Asia/Seoul (no DST); the tz database is not installed here
+
+if TYPE_CHECKING:
+    from .prep import Appointment
 
 # the labelled line that prints the exam moment ("검사 예정일 : 2026.11.20(금) 14:00", "예약 일시: 11/20 14:00"); proposals.printed_moments reads it
 _LABEL = re.compile(r"(?:검사|시술|예약)\s*(?:예정일|일시)\s*[:：]([^\n]*)")
@@ -40,11 +43,16 @@ _DAYS_BEFORE = re.compile(rf"(?:{_PROC}\s*)?(?:(?P<n>\d+)\s*일\s*전|(?P<w>이�
 _POINT = re.compile(rf"(?:(?P<day>전날|당일)\s*)?(?:(?P<tod>{_TOD})\s*)?"
                     r"(?:(?P<mid>자정)|(?P<noon>정오)|(?P<h>\d{1,2})(?:시(?:\s*(?:(?P<min>\d{1,2})\s*분|(?P<half>반)))?|:(?P<m>\d{2})))\s*(?P<conn>부터|이후|까지|이전)")
 _STRAY = re.compile(r"오전|오후|새벽|아침|밤|낮|자정|정오|\d{1,2}\s*시(?!간)|\d{1,2}:\d{2}|\d+\s*일|\d+\s*(?:시간|분)|식사\s*(?:전|후)|직전|직후|취침|기상")  # 저녁 alone is a meal
-# only a negated fast or restrict verb negates a sentence ("금식하지 마십시오", "피하지 않으셔도"), a particle may stand after 지 (금식하지는 마십시오);
-# "섭취하지 마십시오" is a restriction, not a negation
-_NEGATED = re.compile(r"금식\s*[을은는이]?\s*하지[를는도]?\s*(?:마|않)|(?:피하|제한하|삼가)지[를는도]?\s*(?:마|않)|않으셔도|않아도|필요\s*없|안\s*하셔도")
+# a sentence is negated only for a negated FAST or RESTRICT verb ("금식하지 마십시오", "피하지 않으셔도", "금지되지 않습니다"), for "no need"
+# ("금식이 필요하지 않습니다", "피하실 필요는 없습니다") and for "not required" ("금식은 안 하셔도"); an eating verb with 지 마 / 지 않도록 /
+# 면 안 되 ("섭취하지 마십시오", "드시면 안 됩니다") is a restriction, never a negation
+_STEM = r"(?:금식|금지|금하|피하|제한|삼가)"
+_NEGATED = re.compile(rf"{_STEM}\s*[을를은는이가]?\s*(?:하|되)?시?지[를는도만은]?\s*(?:마|않)"
+                      rf"|{_STEM}[^.\n]{{0,8}}?(?:필요[가는도은]?\s*없|필요\s*하지\s*않|않아도|않으셔도|안\s*하셔도)")
 # lexicon.RESTRICT with a particle allowed between 지 and 마/말 (드시지를 마십시오, 먹지는 마세요, 섭취하지도 마십시오) and spaces optional
 _RESTRICT = re.compile("|".join(re.escape(w).replace(r"지\ ", r"지[를는도]?\s*").replace(r"\ ", r"\s*") for w in RESTRICT))
+# "<foods> 외에는 …", "<foods>을 제외한 …": what stands before the marker is the only thing allowed
+_EXCEPT = re.compile("|".join(re.escape(w).replace(r"\ ", r"\s*") for w in sorted(EXCEPT_MARKERS, key=len, reverse=True)))
 # a sentence that names a time (read or not), for counting the sentences the grammar left unread
 _TIME_WORD = re.compile(r"\d+\s*(?:시|일|분)|\d{1,2}:\d{2}|전날|당일|오전|오후|새벽|자정|정오|이틀|사흘|나흘")
 
@@ -71,17 +79,52 @@ def _at(day: str, time: str) -> datetime:
     return datetime.combine(date.fromisoformat(day), datetime.strptime(time, "%H:%M").time(), KST)
 
 
+# a label with one of these right before it on its line names another moment than the exam ("이전 검사 일시:", "재검사 예정일:", "접수 예약일시:")
+_QUALIFIER = re.compile(r"(?:" + "|".join(w.replace(" ", r"\s*") for w in
+                        ("이전", "지난", "직전", "재검사", "재", "다음", "추가", "접수", "수납", "상담", "결과", "외래", "진료", "변경 전", "원래"))
+                        + r")[\s\[\]()·\-:/]*$")
+
+
+def _year_rule(recorded: str):
+    """The year a date printed without one takes: the sheet's recorded year, else the next, whichever puts it within
+    [recorded day - 30 days, recorded day + 180 days]; 0 (unread) when neither does."""
+    try:
+        day = date.fromisoformat(recorded)
+    except ValueError:
+        return lambda month, dom: 0
+
+    def year(month: int, dom: int) -> int:
+        for y in (day.year, day.year + 1):
+            try:
+                found = date(y, month, dom)
+            except ValueError:
+                continue
+            if day - timedelta(days=30) <= found <= day + timedelta(days=180):
+                return y
+        return 0
+    return year
+
+
 def printed_exam(source: Source) -> Printed | None:
-    """The first moment a labelled line (`검사|시술|예약 예정일|일시:`, spacing around the colon free) prints, read by
-    proposals.printed_moments. A line that is instruction-like is data and never counts."""
+    """The moment the sheet's first unqualified exam label (`검사|시술|예약 예정일|일시:`, spacing around the colon free) prints,
+    read by proposals.printed_moments (a bare "H시" gives the day and no time). A label with a qualifier before it on its
+    line ("이전", "재검사", "접수", ...) is skipped, a line that is instruction-like is data, and two unqualified labels that
+    print different moments give nothing."""
     bad = [(s, e) for _, s, e in instruction_lines(source.text)]
-    year = int(source.recorded_day[:4]) if source.recorded_day[:4].isdigit() else 0
+    year = _year_rule(source.recorded_day)
+    found: list[tuple[Printed | None, re.Match]] = []
     for m in _LABEL.finditer(source.text):
-        if any(s < m.end() and m.start() < e for s, e in bad):
+        line_start = source.text.rfind("\n", 0, m.start()) + 1
+        if any(s < m.end() and m.start() < e for s, e in bad) or _QUALIFIER.search(source.text[line_start:m.start()]):
             continue
-        for day, time in printed_moments(m.group(1), year):
-            return Printed(day, time, m.group(0).strip())
-    return None
+        moments = printed_moments(m.group(1), year, strict_hours=True)
+        found.append((Printed(*moments[0], m.group(0).strip()) if moments else None, m))
+    if not found or found[0][0] is None:
+        return None
+    first = found[0][0]
+    if any(p is not None and (p.day, p.time) != (first.day, first.time) for p, _ in found[1:]):
+        return None
+    return first
 
 
 def exam_moment(source: Source) -> datetime | None:
@@ -199,38 +242,77 @@ def _foods(part: str, vocab, upto: int | None = None) -> tuple[str, ...]:
     return tuple(out)
 
 
+_DIRECTION_END = re.compile(r"(?:" + "|".join(sorted((*(re.escape(w) for w in (*SUGGEST, *FAST, *ALLOW)), _RESTRICT.pattern), key=len, reverse=True))
+                            + r")[^,，]{0,8}$")
+
+
+# an eating verb that only links ("흰죽을 드시고", "김을 먹으며"): the piece has a verb, but none that gives a direction
+_EATING_LINK = re.compile(r"(?:드시|먹|먹으|섭취하|복용하)(?:고|며)[\s,，]*$")
+
+
+def _verbal(piece: str) -> bool:
+    """Whether a piece holds a verb: one that gives a direction (restricting, suggesting, only, fast), allows, or an eating
+    verb that links to the next piece. Such a piece stands on its own, so it never lends its foods to the next segment."""
+    return _RESTRICT.search(piece) is not None or any(w in piece for w in (*SUGGEST, *ONLY, *FAST, *ALLOW)) \
+        or _EATING_LINK.search(piece) is not None
+
+
 def split_segments(part: str) -> list[str]:
-    """The direction segments of one part: split after 고 (시고, 지 말고), 되 and 며 before a space."""
-    return [p for p in (x.strip(" ,") for x in _SEGMENT.split(part)) if p]
+    """The direction segments of one part: split after 고 (시고, 지 말고), 되 and 며 before a space, after a direction word
+    followed by a comma ("금지, 권장,"), and at the edges of a parenthetical. A split stays only when the piece to its left
+    holds a verb; a piece with none joins the next segment ("흑미 그리고 견과류는 피해 주십시오" is one segment)."""
+    cuts = {m.end() for m in _SEGMENT.finditer(part)}
+    cuts |= {m.end() for m in re.finditer(r"[,，]\s*", part) if _DIRECTION_END.search(part[:m.start()])}
+    cuts |= {m.start() for m in re.finditer(r"\(", part)} | {m.end() for m in re.finditer(r"\)[\s,，]*", part)}
+    out, begin = [], 0
+    for cut in sorted(cuts):
+        if cut > begin and _verbal(part[begin:cut]):
+            out.append(part[begin:cut])
+            begin = cut
+    out.append(part[begin:])
+    return [p for p in (x.strip(" ,，") for x in out) if p]
+
+
+def _has_direction(segment: str) -> bool:
+    """A word that restricts, suggests, allows only, or fasts (an allow word alone is not a direction)."""
+    return _RESTRICT.search(segment) is not None or any(w in segment for w in (*SUGGEST, *ONLY, *FAST))
 
 
 def _direction(segment: str) -> tuple[Literal["restrict", "suggest", "only"], tuple[str, ...]] | None:
     """The one direction a segment's own verb gives and the foods it names. A segment with no verb, or with verbs of both
-    kinds (restricting and suggesting, or restricting and only/fast), gives nothing."""
+    kinds (restricting and suggesting, or restricting and only/fast), gives nothing. "<foods> 외에는 드시지 마세요" allows
+    only those foods."""
+    restrict = _RESTRICT.search(segment)
+    exception = _EXCEPT.search(segment)
+    if exception and restrict and restrict.start() >= exception.start():
+        if any(w in segment for w in (*SUGGEST, *ONLY, *FAST)):
+            return None
+        return "only", _foods(segment, PREP_FOODS, exception.start())
     only_i = _only_at(segment)
     fast = any(w in segment for w in FAST)
-    restrict = _RESTRICT.search(segment) is not None
     if only_i >= 0 or fast:
         if restrict:
             return None
         return "only", () if fast else _foods(segment, ALLOWED_DRINKS, only_i)
     suggest = any(w in segment for w in SUGGEST)
-    if restrict == suggest:
+    if (restrict is not None) == suggest:
         return None
     return ("restrict" if restrict else "suggest"), _foods(segment, PREP_FOODS)
 
 
-def _part_clauses(source_id: str, part: str, exam: datetime, inherited_day: str | None) -> list[Clause]:
-    """One clause per direction segment of the part, each with its own foods and the window the whole part prints."""
-    out: list[Clause] = []
+def _part_reads(part: str, exam: datetime | None, inherited_day: str | None):
+    """(segment, what its verb says, its window) per direction segment of the part. The window is read from the whole
+    part and is None when it cannot be read, when there is no exam moment, or when the part is negated."""
     for segment in split_segments(part):
         read = _direction(segment)
-        if read is None or (not read[1] and not any(w in segment for w in FAST)):
-            continue
-        window = _window(part, exam, inherited_day, read[0] == "suggest")
-        if window:
-            out.append(Clause(source_id, part, read[0], read[1], *window))
-    return out
+        usable = read is not None and (bool(read[1]) or any(w in segment for w in FAST))
+        yield segment, read, (_window(part, exam, inherited_day, read[0] == "suggest") if usable and exam is not None else None)
+
+
+def _part_clauses(source_id: str, part: str, exam: datetime, inherited_day: str | None) -> list[Clause]:
+    """One clause per direction segment of the part, each with its own foods and the window the whole part prints."""
+    return [Clause(source_id, part, read[0], read[1], *window)
+            for _, read, window in _part_reads(part, exam, inherited_day) if read is not None and window]
 
 
 def _sentences(source: Source):
@@ -259,43 +341,60 @@ def clauses(source: Source, exam: datetime | None = None) -> list[Clause]:
 
 # ---- the exam moment the windows hang on: the sheet's own printed moment, or the person's booking -------------------
 
+# words that name an exam; a sheet is linked to a booking on another day only through one they share
+_EXAM_WORDS = ("대장내시경", "위내시경", "내시경", "장정결", "CT", "MRI", "초음파", "조영", "채혈", "혈액검사", "조직검사", "생검", "검진")
+
+
+def _exam_words(text: str) -> set[str]:
+    return {w for w in _EXAM_WORDS if re.search(rf"(?<![A-Za-z]){w}(?![A-Za-z])" if w.isascii() else w, text, re.I if w.isascii() else 0)}
+
+
 @dataclass(frozen=True)
 class Anchor:
     exam: datetime | None                 # None: no moment to read the windows against
     day: str = ""                         # the day the sheet prints ("" when none)
     mismatch: DateMismatch | None = None  # the sheet's printed day is not the booking's day: the sheet gives no clause
+    booking: "Appointment | None" = None  # the person's booking the sheet is linked to
 
 
-def linked_booking(tree: Tree, source: Source, day: str):
-    """The person's own current booking (a calendar source that is not cancelled, latest version) from the sheet's issuer,
-    spacing aside as in prep.related_sources: the one on the printed day, else the one nearest to it. None when there is none."""
-    from .prep import _appointment    # prep imports this module for its note; imported here to keep the two apart at load time
-    issuer = "".join(source.issuer.split())
-    found = []
-    for s in tree.sources("calendar") if issuer else ():
-        if s.status == "cancelled":
-            continue
-        for f in s.facts:
-            if f.key == "calendar.appointment" and (a := _appointment(s, f, tree)) is not None:
-                if a.where == issuer:
-                    found.append(a)
-                break
-    return min(found, key=lambda a: (a.day != day, abs((date.fromisoformat(a.day) - date.fromisoformat(day)).days), a.day, a.time),
-               default=None)
+def _squash(text: str) -> str:
+    return "".join(text.split())
+
+
+def linked_booking(tree: Tree, source: Source, printed: Printed) -> "Appointment | None":
+    """The person's own current booking (prep.current_bookings: not cancelled, on or after the sheet's recorded day) the sheet
+    belongs to. Its issuer and the booking's organizer, location or summary must contain one another (spacing aside). On the
+    printed day: the one at the printed time, or when no time is printed the only one whose summary shares an exam word
+    with the sheet's title or label line. On another day (a moved exam): the only one whose summary shares an exam word.
+    Otherwise none: the windows then hang on the printed moment."""
+    from .prep import current_bookings
+    issuer = _squash(source.issuer)
+    mine = [a for a in current_bookings(tree, source.recorded_day)
+            if issuer and any(p and (issuer in p or p in issuer) for p in a.parties)]
+    words = _exam_words(f"{source.title} {printed.quote}")
+    shares = [a for a in mine if words & _exam_words(a.summary)]
+    same_day = [a for a in mine if a.day == printed.day]
+    if printed.time:
+        if hit := [a for a in same_day if a.time == printed.time]:
+            return hit[0]
+    elif len(day_hits := [a for a in shares if a.day == printed.day]) == 1:
+        return day_hits[0]
+    other = [a for a in shares if a.day != printed.day]
+    return other[0] if len(other) == 1 else None
 
 
 def anchor(tree: Tree, source: Source) -> Anchor:
     printed = printed_exam(source)
     if printed is None:
         return Anchor(None)
-    booking = linked_booking(tree, source, printed.day)
+    booking = linked_booking(tree, source, printed)
     if booking is None:
         return Anchor(_at(printed.day, printed.time) if printed.time else None, printed.day)
     if booking.day != printed.day:
         return Anchor(None, printed.day, DateMismatch(printed.day, booking.day, Citation(source.source_id, printed.quote),
-                                                      Citation(booking.source_id, booking.quote)))
+                                                      Citation(booking.source_id, booking.quote)), booking)
     time = booking.time or printed.time
-    return Anchor(_at(booking.day, time) if time else None, printed.day)
+    return Anchor(_at(booking.day, time) if time else None, printed.day, None, booking)
 
 
 def _sheets(tree: Tree) -> list[Source]:
@@ -304,7 +403,7 @@ def _sheets(tree: Tree) -> list[Source]:
 
 def active(tree: Tree, at: datetime) -> list[Clause]:
     """Clauses whose window holds `at` (start inclusive, end exclusive), over the latest version of every source with
-    instruction facts and an exam moment (the person's booking when the sheet's issuer has one). A sheet whose printed
+    instruction facts and an exam moment (the person's booking when the sheet is linked to one). A sheet whose printed
     day is not its booking's day gives none."""
     out: list[Clause] = []
     for s in _sheets(tree):
@@ -315,8 +414,8 @@ def active(tree: Tree, at: datetime) -> list[Clause]:
 
 
 def date_mismatches(tree: Tree, at: datetime | None = None) -> list[DateMismatch]:
-    """Sheets whose printed exam day is not the day of the person's own booking from the same issuer, with both lines. With
-    `at`, only while that day (the sheet's or the booking's, whichever is later) has not passed."""
+    """Sheets whose printed exam day is not the day of the booking they are linked to, with both lines. With `at`, only
+    while that day (the sheet's or the booking's, whichever is later) has not passed."""
     out = [m for s in _sheets(tree) if (m := anchor(tree, s).mismatch) is not None]
     if at is not None:
         today = at.astimezone(KST).date().isoformat()
@@ -324,17 +423,33 @@ def date_mismatches(tree: Tree, at: datetime | None = None) -> list[DateMismatch
     return out
 
 
+def _unread(source: Source, sentence: str, exam: datetime | None) -> bool:
+    """Whether a sentence that bears on food or time has a direction segment that gives no clause. A negated part was read
+    (it says nothing is needed), an allow-only segment has no direction, and a bare suggestion that names no food ("가볍게
+    드십시오") has nothing to show."""
+    if not (_foods(sentence, PREP_FOODS) or _TIME_WORD.search(sentence) or any(w in sentence for w in FAST)):
+        return False
+    days = set(_DAYWORD.findall(sentence))
+    inherited = next(iter(days)) if len(days) == 1 else None
+    for part in split_parts(sentence):
+        if _NEGATED.search(part):
+            continue
+        for segment, read, window in _part_reads(part, exam, inherited):
+            if _has_direction(segment) and window is None and not (read is not None and read[0] == "suggest" and not read[1]):
+                return True
+    return False
+
+
 def unread_sentences(tree: Tree, at: datetime) -> int:
-    """How many instruction sentences name a prep food or a time and still yield no clause: the grammar did not read them.
-    A sheet in a date mismatch (already reported) and a sheet whose printed exam day has passed are not counted."""
+    """How many instruction sentences of a live prep sheet the grammar could not read: the sentence has a direction word
+    and one of its direction segments yields no clause. Only sheets with a readable exam day (printed, or the day of the
+    booking they are linked to) count, from the sheet's recorded day to the end of the exam day, and not a sheet already in
+    a date mismatch. A document without an exam label is never counted."""
     today = at.astimezone(KST).date().isoformat()
     n = 0
     for s in _sheets(tree):
         a = anchor(tree, s)
-        if a.mismatch is not None or (a.day and a.day < today):
+        if a.mismatch is not None or not a.day or not (s.recorded_day <= today <= a.day):
             continue
-        for sentence in _sentences(s):
-            if (_foods(sentence, PREP_FOODS) or _TIME_WORD.search(sentence)) \
-                    and not (a.exam is not None and _sentence_clauses(s, sentence, a.exam)):
-                n += 1
+        n += sum(1 for sentence in _sentences(s) if _unread(s, sentence, a.exam))
     return n

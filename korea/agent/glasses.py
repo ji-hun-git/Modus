@@ -271,6 +271,29 @@ def uses_barcode(kind: str, items: list[QueryItem], extra: list[Citation]) -> bo
     return bool(extra) and kind == "package" and any(i.state != "unreadable" for i in items)
 
 
+_UNIT = re.compile(r"(?:ml|㎖|l|ℓ|cc|g|kg|개|잔|병|컵|팩|캔|oz)", re.I)
+_WATER = ("생수", "먹는샘물", "정수", "미네랄워터")
+
+
+def _name_tokens(name: str) -> list[str]:
+    """The tokens of an item's name without its quantities ("500ml", "500 ml", "2잔", "1.5L")."""
+    toks, out, i = tokens(name), [], 0
+    while i < len(toks):
+        t = toks[i]
+        if re.fullmatch(r"\d+(?:\.\d+)?(?:ml|㎖|l|ℓ|cc|g|kg|개|잔|병|컵|팩|캔|oz)", t, re.I):
+            i += 1
+        elif re.fullmatch(r"\d+(?:\.\d+)?", t) and i + 1 < len(toks) and _UNIT.fullmatch(toks[i + 1]):
+            i += 2
+        else:
+            out.append(t)
+            i += 1
+    return out
+
+
+def _allowed_word(token: str, allowed) -> bool:
+    return norm(token, allowed) in allowed or ("물" in allowed and norm(token, _WATER) in _WATER)
+
+
 def code_states(f: Frame, kind: str, src: Source, tree: Tree, at: datetime,
                 barcode: tuple[Source, ...] | list[Source] = ()) -> tuple[list[QueryItem], int, int]:
     """(items, excluded instruction lines, unreadable lines). Per item the first match wins: record_match, may_contain,
@@ -332,8 +355,9 @@ def code_states(f: Frame, kind: str, src: Source, tree: Tree, at: datetime,
         toks = [t for n in own for t in tokens(texts[n])]
         named = lambda c: any(norm(t, c.foods) in c.foods for t in toks)
         # an `only` clause (clear liquids only, fast) holds for the item unless every token of its own name is an allowed word
-        name_tokens = tokens(m.name)
-        outside = lambda c: not (c.foods and name_tokens and all(norm(t, c.foods) in c.foods for t in name_tokens))
+        # (a quantity such as 500ml or 2잔 is no token of the name; 생수, 먹는샘물, 정수 and 미네랄워터 are 물 when 물 is allowed)
+        name_tokens = _name_tokens(m.name)
+        outside = lambda c: not (c.foods and name_tokens and all(_allowed_word(t, c.foods) for t in name_tokens))
         # per instruction sheet, the clause that holds for this item: a restriction naming it, else an `only` window it is outside of,
         # else a suggestion naming it; a window beats a suggestion within one sheet
         found: list[Clause] = []
@@ -504,7 +528,7 @@ def phone_body(answer: QueryAnswer, cards: CardRenderer) -> str:
         parts = [f"{STATE_LABEL[i.state]} {i.name}: {i.basis}{mark}", *(cards.said(c) for c in i.citations)]
         paragraphs.append(" ".join(parts + ([i.next_step] if i.next_step else [])))
     notes = [" ".join([f"{m.text}.", *(cards.said(c) for c in m.citations)]) for m in answer.date_mismatch]
-    notes += [f"안내문 문장 {answer.unread_instruction_lines}개는 기간을 읽지 못했습니다."] if answer.unread_instruction_lines else []
+    notes += [f"안내문 문장 {answer.unread_instruction_lines}개는 읽지 못해 표시에 반영하지 않았습니다."] if answer.unread_instruction_lines else []
     notes += ([NOTE] if answer.barcode_note else []) + \
              ([f"지시문으로 보이는 줄 {answer.excluded_instruction_lines}개 제외"] if answer.excluded_instruction_lines else []) + \
              ([f"읽을 수 없는 줄 {answer.unreadable_lines}개"] if answer.unreadable_lines else []) + \

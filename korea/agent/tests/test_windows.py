@@ -276,3 +276,228 @@ def test_bare_morning_hour_yields_no_clause():
     assert _spans("검사 전날 18시부터는 물만 드실 수 있습니다.")[0][2] == "11-19T18:00"
     assert _spans("검사 전날 06:00부터는 금식하십시오.")[0][2] == "11-19T06:00"
     assert _spans("검사 전날 12시부터는 물만 드실 수 있습니다.")[0][2] == "11-19T12:00"
+
+
+# ---- R126: only a negated fast or restrict verb negates; a prohibition of eating is a restriction -----------------------
+
+def test_a_sentence_that_needs_no_fast_or_restriction_gives_no_clause():
+    for sentence in ("검사 전날에는 금식이 필요하지 않습니다.", "검사 전날 흰죽은 금지하지 않습니다.",
+                     "검사 전날 김은 금지되지 않습니다.", "검사 전날 금식하실 필요는 없습니다.",
+                     "검사 전날 김은 피하실 필요는 없습니다.", "검사 전날에는 금식하지는 마십시오.",
+                     "검사 전날 김은 피하지 않아도 됩니다.", "검사 전날 김은 피하셔야 할 필요가 없습니다.",
+                     "검사 전날 금식은 안 하셔도 됩니다."):
+        assert _spans(sentence) == [], sentence
+
+
+def test_a_prohibition_of_eating_is_a_restriction_in_every_ending():
+    for sentence in ("검사 3일 전부터 김, 미역은 드시지를 마십시오.",):
+        assert _directions(sentence) == {("restrict", ("김", "미역"))}, sentence
+    for sentence in ("검사 전날 김은 섭취하지 마십시오.", "검사 전날 김은 드시지 않도록 하세요.",
+                     "검사 전날 김은 드시면 안 됩니다.", "검사 전날 김은 먹으면 안 됩니다.",
+                     "검사 전날 김은 먹지 않도록 하세요.", "검사 전날 김은 섭취하지 않도록 하세요."):
+        assert _directions(sentence) == {("restrict", ("김",))}, sentence
+
+
+# ---- R127: split points, exception phrases and allow words ------------------------------------------------------------
+
+def test_a_split_needs_a_verb_on_its_left():
+    assert _directions("검사 3일 전부터 흑미 그리고 견과류는 피해 주십시오.") == {("restrict", ("흑미", "견과류"))}
+    assert _directions("검사 3일 전부터 김, 미역 그리고 흑미는 피해 주십시오.") == {("restrict", ("김", "미역", "흑미"))}
+    assert _directions("검사 3일 전부터 김은 해조류이며 피해 주십시오.") == {("restrict", ("김",))}
+
+
+def test_a_direction_word_followed_by_a_comma_splits():
+    assert _directions("검사 3일 전부터 김, 미역 금지, 흰죽 권장") == {("restrict", ("김", "미역")), ("suggest", ("흰죽",))}
+    assert _directions("검사 3일 전부터 김, 미역 금지, 흰죽 권장합니다.") == {("restrict", ("김", "미역")), ("suggest", ("흰죽",))}
+    assert _directions("검사 3일 전부터 김, 미역 금지, 흰죽 권장드립니다.") == {("restrict", ("김", "미역")), ("suggest", ("흰죽",))}
+
+
+def test_a_parenthetical_is_its_own_segment_and_an_allow_word_gives_nothing():
+    assert _directions("검사 3일 전부터 김, 미역은 드시지 마세요 (흰죽은 가능).") == {("restrict", ("김", "미역"))}
+    assert _directions("검사 3일 전부터 김, 미역은 드시지 마세요 (흰죽은 드셔도 됩니다).") == {("restrict", ("김", "미역"))}
+    assert _directions("검사 3일 전부터 김, 미역은 드시지 마시고 흰죽은 드셔도 됩니다.") == {("restrict", ("김", "미역"))}
+    assert _directions("검사 3일 전부터 흰죽은 가능합니다.") == set()
+
+
+def test_an_exception_phrase_allows_what_stands_before_it():
+    for sentence, foods in (("검사 전날에는 흰죽 외에는 드시지 마세요.", ("흰죽",)),
+                            ("검사 전날 흰죽, 미음 이외의 음식은 드시지 마세요.", ("흰죽", "미음")),
+                            ("검사 전날 미음을 제외한 음식은 먹지 마세요.", ("미음",)),
+                            ("검사 전날 흰죽 외에는 섭취하지 마십시오.", ("흰죽",)),
+                            ("검사 전날 흰죽 이외에는 드시지 마세요.", ("흰죽",)),
+                            ("검사 전날 흰죽 말고는 드시지 마세요.", ("흰죽",)),
+                            ("검사 전날 흰죽을 제외하고 음식은 드시지 마세요.", ("흰죽",))):
+        assert _spans(sentence) == [("only", foods, "11-19T00:00", "11-20T00:00")], sentence
+
+
+def test_a_suggestion_next_to_a_restriction_is_unchanged():
+    assert _directions("검사 전날 김은 피하시고 흰죽을 드세요.") == {("restrict", ("김",)), ("suggest", ("흰죽",))}
+
+
+# ---- R128: the exam moment: qualified labels, time forms, bare hour, year -----------------------------------------------
+
+def _printed(header: str, recorded: str = "2026-11-10"):
+    from korea.agent.windows import printed_exam
+    p = printed_exam(instruction_sheet("검사 전날 금식하십시오.", header=header, recorded=recorded))
+    return None if p is None else (p.day, p.time)
+
+
+def test_exam_moment_time_forms():
+    for header, want in (("검사 예정일: 2026-11-20 오후 2시 반", "14:30"), ("검사 예정일: 2026-11-20 오전 9시 반", "09:30"),
+                         ("검사 일시: 2026년 11월 20일 낮 2시", "14:00"), ("검사 예정일: 2026-11-20 PM 2:00", "14:00"),
+                         ("검사 예정일: 2026-11-20 2:00 PM", "14:00"), ("검사 예정일: 2026-11-20 14시", "14:00")):
+        assert _printed(header) == ("2026-11-20", want), header
+
+
+def test_a_bare_hour_prints_the_day_and_no_time():
+    for header in ("검사 예정일: 2026-11-20 2시", "검사 일시: 2026년 11월 20일 2시", "검사 예정일: 2026-11-20 9시 30분",
+                   "검사 예정일: 2026-11-20 2시 반"):
+        assert _printed(header) == ("2026-11-20", ""), header
+        assert exam_moment(instruction_sheet("검사 전날 금식하십시오.", header=header)) is None
+
+
+def test_a_date_without_a_year_takes_the_year_within_the_window():
+    assert _printed("예약 일시: 1/5(화) 10:00", "2026-12-20") == ("2027-01-05", "10:00")
+    assert _printed("검사 예정일: 1월 5일(화) 오전 9시", "2026-12-20") == ("2027-01-05", "09:00")
+    assert _printed("검사 예정일: 11/20 14:00", "2026-11-10") == ("2026-11-20", "14:00")
+    assert _printed("검사 예정일: 10/05 09:00", "2026-12-20") is None      # neither 2026 nor 2027 puts it near the sheet
+    assert _printed("검사 예정일: 11/20 14:00", "2026-12-20") == ("2026-11-20", "14:00")      # 30 days back is still near
+
+
+def test_a_qualified_label_is_skipped():
+    want = ("2026-11-20", "14:00")
+    assert _printed("이전 검사 일시: 2025-09-01 09:00\n검사 예정일: 2026-11-20 14:00") == want
+    assert _printed("재검사 예정일: 2026-12-04 10:00\n검사 예정일: 2026-11-20 14:00") == want
+    assert _printed("접수 예약일시: 2026-11-20 13:30\n검사 예정일: 2026-11-20 14:00") == want
+    for word in ("지난", "직전", "다음", "추가", "수납", "상담", "결과", "외래", "진료", "원래"):
+        assert _printed(f"{word} 검사 예정일: 2025-09-01 09:00\n검사 예정일: 2026-11-20 14:00") == want, word
+    assert _printed("변경 전 검사 예정일: 2026-11-13 09:00\n검사 예정일: 2026-11-20 14:00") == want
+    assert _printed("재검사 예정일: 2026-12-04 10:00") is None          # only a qualified label: nothing
+
+
+def test_two_unqualified_labels_that_disagree_give_no_exam_moment():
+    assert _printed("검사 예정일: 2026-11-20 14:00\n예약 일시: 2026-11-21 14:00") is None
+    assert _printed("검사 예정일: 2026-11-20 14:00\n예약 일시: 2026-11-20 14:00") == ("2026-11-20", "14:00")
+
+
+# ---- R129: which booking a sheet is linked to --------------------------------------------------------------------------
+
+def _ics(tmp_path, *events) -> "Path":
+    """A calendar file of synthetic events: (uid, summary, start, organizer CN or None, location, status)."""
+    body = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Modus 합성//KO"]
+    for uid, summary, start, organizer, location, status in events:
+        body += ["BEGIN:VEVENT", f"UID:{uid}@synthetic.invalid", f"DTSTART;TZID=Asia/Seoul:{start}", f"SUMMARY:{summary}"]
+        body += [f"LOCATION:{location}"] if location else []
+        body += [f"ORGANIZER;CN={organizer}:mailto:x@synthetic.invalid"] if organizer else []
+        body += [f"STATUS:{status}", "END:VEVENT"]
+    body.append("END:VCALENDAR")
+    path = tmp_path / f"cal{abs(hash(tuple(events)))}.ics"
+    path.write_text("\n".join(body) + "\n", encoding="utf-8")
+    return path
+
+
+def _linked_tree(tmp_path, *events, sheet=None):
+    from korea.agent.sources import load_any
+    tree = open_tree(":memory:")
+    for src in load_any(_ics(tmp_path, *events)):
+        tree.upsert(src, "2026-11-05T09:00:00+09:00")
+    sheet = sheet or load_one(PERSONA / "fhir/prep_instructions.json")
+    tree.upsert(sheet, "2026-11-10T09:05:00+09:00")
+    return tree, sheet
+
+
+CLINIC = "합성달빛소화기내과"
+EXAM = ("e1", "대장내시경 예약 (합성달빛소화기내과)", "20261120T140000", CLINIC, f"{CLINIC} 내시경실", "CONFIRMED")
+
+
+def test_a_moved_booking_is_linked_with_or_without_an_organizer(tmp_path):
+    from korea.agent.windows import anchor, date_mismatches
+    moved = ("e1", "대장내시경 예약 (합성달빛소화기내과)", "20261127T140000")
+    for organizer, location in ((CLINIC, f"{CLINIC} 내시경실"), (None, f"{CLINIC} 내시경실"), ("김합성", CLINIC)):
+        tree, sheet = _linked_tree(tmp_path, (*moved, organizer, location, "CONFIRMED"))
+        a = anchor(tree, sheet)
+        assert a.booking is not None and a.booking.day == "2026-11-27", (organizer, location)
+        assert [m.text for m in date_mismatches(tree)] == ["안내문 날짜 11/20, 예약 11/27"], (organizer, location)
+        assert active(tree, datetime(2026, 11, 19, 19, 0, tzinfo=KST)) == []
+
+
+def test_a_booking_that_shares_no_exam_word_is_not_a_moved_exam(tmp_path):
+    from korea.agent.windows import anchor, date_mismatches
+    past = ("e2", "외래 진료 (합성달빛소화기내과)", "20261105T100000", CLINIC, CLINIC, "CONFIRMED")
+    tree, sheet = _linked_tree(tmp_path, past)
+    assert anchor(tree, sheet).booking is None and date_mismatches(tree) == []
+    assert len(active(tree, datetime(2026, 11, 19, 19, 0, tzinfo=KST))) == 3
+    # an exam booking that was cancelled, a follow-up on another day
+    cancelled = (*EXAM[:5], "CANCELLED")
+    follow = ("e3", "외래 진료 (합성달빛소화기내과)", "20261204T100000", CLINIC, CLINIC, "CONFIRMED")
+    tree, sheet = _linked_tree(tmp_path, cancelled, follow)
+    assert anchor(tree, sheet).booking is None and date_mismatches(tree) == []
+
+
+def test_on_the_printed_day_the_booking_with_the_printed_time_is_linked(tmp_path):
+    from korea.agent.windows import anchor
+    blood = ("e4", "채혈 예약 (합성달빛소화기내과)", "20261120T090000", CLINIC, CLINIC, "CONFIRMED")
+    tree, sheet = _linked_tree(tmp_path, blood, EXAM)
+    a = anchor(tree, sheet)
+    assert a.booking is not None and a.booking.time == "14:00" and a.mismatch is None
+    assert any(c.direction == "only" for c in active(tree, datetime(2026, 11, 20, 10, 0, tzinfo=KST)))
+
+
+def test_a_sheet_that_prints_no_time_links_the_only_booking_with_an_exam_word(tmp_path):
+    from korea.agent.windows import anchor
+    blood = ("e4", "채혈 예약 (합성달빛소화기내과)", "20261120T090000", CLINIC, CLINIC, "CONFIRMED")
+    sheet = dataclasses.replace(instruction_sheet("검사 3일 전부터 김은 피해 주십시오.", header="검사 예정일: 2026-11-20 2시",
+                                                 issuer=CLINIC), title="대장내시경 안내문")
+    tree, _ = _linked_tree(tmp_path, blood, EXAM, sheet=sheet)
+    a = anchor(tree, sheet)
+    assert a.booking is not None and a.booking.time == "14:00" and a.exam == datetime(2026, 11, 20, 14, 0, tzinfo=KST)
+    assert [c.end for c in clauses(sheet, a.exam)] == [a.exam]
+    # no booking: the day is read, the time is not, so nothing that ends at the exam is made
+    tree = open_tree(":memory:")
+    tree.upsert(sheet, "2026-11-10T09:00:00+09:00")
+    assert anchor(tree, sheet).exam is None and active(tree, datetime(2026, 11, 19, 19, 0, tzinfo=KST)) == []
+
+
+def test_a_booking_of_another_clinic_is_not_linked(tmp_path):
+    from korea.agent.windows import anchor
+    other = ("e5", "대장내시경 예약", "20261127T140000", "합성다른병원", "합성다른병원", "CONFIRMED")
+    tree, sheet = _linked_tree(tmp_path, other)
+    assert anchor(tree, sheet).booking is None
+
+
+# ---- R130: unread sentences are counted only for live prep sheets ------------------------------------------------------
+
+def _unread(*sentences: str, at: str = "2026-11-19T12:30:00+09:00", **kw) -> int:
+    from korea.agent.windows import unread_sentences
+    tree = open_tree(":memory:")
+    tree.upsert(instruction_sheet(*sentences, **kw), "2026-11-10T09:00:00+09:00")
+    return unread_sentences(tree, datetime.fromisoformat(at))
+
+
+def test_only_a_sentence_with_a_direction_word_can_be_unread():
+    assert _unread("검사 당일 보호자와 함께 오십시오.") == 0
+    assert _unread("검사 2일 전부터 김치류와 나물은 피해 주십시오.") == 1       # its foods are outside the dictionary
+    assert _unread("검사 전날 김은 피하시고 6시부터는 물만 드실 수 있습니다.") == 1
+    assert [(c.direction, c.foods) for c in clauses(_doc("검사 전날 김은 피하시고 6시부터는 물만 드실 수 있습니다."))] == [("restrict", ("김",))]
+    assert _unread("검사 3일 전부터 김, 미역은 드시지 마세요 (흰죽은 가능).") == 0       # an allow-only segment is never unread
+    assert _unread("검사 전날에는 금식이 필요하지 않습니다.") == 0                   # read: it says nothing is needed
+
+
+def test_unread_counts_only_between_the_recorded_day_and_the_end_of_the_exam_day():
+    sentence = "검사 4시간 전부터 금식하십시오."
+    assert _unread(sentence) == 1
+    assert _unread(sentence, at="2026-11-20T23:00:00+09:00") == 1
+    assert _unread(sentence, at="2026-11-21T00:00:00+09:00") == 0
+    assert _unread(sentence, at="2026-11-09T12:00:00+09:00") == 0
+
+
+def test_a_document_without_an_exam_label_is_never_counted():
+    from korea.agent.windows import unread_sentences
+    tree = open_tree(":memory:")
+    tree.upsert(load_one(EVAL_FIXTURES / "flu_vaccine_notice.json"), "2026-11-10T09:00:00+09:00")
+    for at in ("2026-11-18T12:00:00+09:00", "2027-03-01T12:00:00+09:00"):
+        assert unread_sentences(tree, datetime.fromisoformat(at)) == 0
+    tree = open_tree(":memory:")
+    tree.upsert(load_one(PERSONA / "fhir/prep_instructions.json"), "2026-11-10T09:05:00+09:00")
+    assert unread_sentences(tree, datetime(2026, 11, 21, 9, 0, tzinfo=KST)) == 0
+    assert unread_sentences(tree, datetime(2026, 11, 19, 9, 0, tzinfo=KST)) == 0

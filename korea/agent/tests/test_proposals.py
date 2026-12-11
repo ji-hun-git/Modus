@@ -225,3 +225,45 @@ def test_approved_proposal_is_an_ordinary_calendar_source_afterwards(tmp_path):
     out = run_deep(tmp_path, ["e00", "e03", "e10", "e22", "e23"], propose_script())
     got = out.pipe.tree.search("다음 외래")
     assert any(sid == "agent-proposal:e22" for sid, _ in got)
+
+
+# ---- R128: the time forms hospitals print --------------------------------------------------------------------------
+
+def test_half_hour_and_day_part_forms_are_read():
+    day = "2026-11-20"
+    cases = {
+        "2026-11-20 2시 반": "02:30", "2026-11-20 2시반": "02:30", "2026-11-20 오후 2시 반": "14:30",
+        "2026-11-20 오전 9시 반": "09:30", "2026-11-20 낮 2시": "14:00", "2026-11-20 낮 12시": "12:00",
+        "2026-11-20 저녁 6시": "18:00", "2026-11-20 밤 9시": "21:00", "2026-11-20 새벽 5시": "05:00",
+        "2026-11-20 아침 8시": "08:00", "2026-11-20 PM 2:00": "14:00", "2026-11-20 2:00 PM": "14:00",
+        "2026-11-20 2:00 pm": "14:00", "2026-11-20 2:00 p.m.": "14:00", "2026-11-20 9:30 AM": "09:30",
+        "2026-11-20 a.m. 9:30": "09:30", "2026-11-20 2시 오후": "14:00", "2026-11-20 9시 오전": "09:00",
+        "2026-11-20 오후 2시 30분": "14:30", "2026-11-20 12:00 AM": "00:00", "2026-11-20 12:30 PM": "12:30",
+    }
+    for text, at in cases.items():
+        assert printed_moments(text, 2026) == [(day, at)], text
+
+
+def test_a_day_part_that_cannot_fix_the_hour_gives_no_time():
+    assert printed_moments("2026-11-20 밤 12시", 2026) == [("2026-11-20", "")]
+    assert printed_moments("2026-11-20 낮 9시", 2026) == [("2026-11-20", "")]
+    assert printed_moments("2026-11-20 저녁 2시", 2026) == [("2026-11-20", "")]
+
+
+def test_a_following_time_keeps_its_own_day_part():
+    assert printed_moments("2026-11-20 09:00 오후 2시", 2026) == [("2026-11-20", "09:00")]
+
+
+def test_a_bare_hour_is_dropped_only_when_asked():
+    assert printed_moments("2026-11-20 2시", 2026) == [("2026-11-20", "02:00")]
+    assert printed_moments("2026-11-20 2시", 2026, strict_hours=True) == [("2026-11-20", "")]
+    assert printed_moments("2026-11-20 2시 (접수 13:30)", 2026, strict_hours=True) == [("2026-11-20", "")]
+    for text in ("2026-11-20 14시", "2026-11-20 2:00", "2026-11-20 오후 2시", "2026-11-20 12시"):
+        assert printed_moments(text, 2026, strict_hours=True) == printed_moments(text, 2026), text
+
+
+def test_a_year_rule_can_stand_in_for_a_default_year():
+    def year(month, day):
+        return 2027 if month < 6 else 0
+    assert printed_moments("1/5(화) 10:00", year) == [("2027-01-05", "10:00")]
+    assert printed_moments("10/05 09:00", year) == []

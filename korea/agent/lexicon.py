@@ -22,10 +22,15 @@ ALLOWED_DRINKS = ("물", "맑은", "음료")
 # [K5] sentence endings in the KDCA guide and in the other hospitals' guides it is compared with (Severance
 # https://sev.severance.healthcare/sev/patient-carer/appointment/checkup/health-ready02.do , Seoul Asan
 # https://www.amc.seoul.kr/asan/healthinfo/management/managementDetail.do?managementId=45 for 금식).
-RESTRICT = ("피해", "피하", "드시지 마", "금지", "삼가", "먹지 마", "먹지 말", "드시지 말", "드시면 안", "섭취하지 마", "섭취하지 말")
+RESTRICT = ("피해", "피하", "드시지 마", "금지", "삼가", "먹지 마", "먹지 말", "드시지 말", "드시면 안", "섭취하지 마", "섭취하지 말",
+            "드시지 않도록", "먹지 않도록", "섭취하지 않도록", "먹으면 안", "섭취하면 안")
 ONLY = ("만 드실 수", "만 드십시오", "만 드세요")
 FAST = ("금식",)
-SUGGEST = ("드십시오", "드세요", "드시되", "가볍게")
+SUGGEST = ("드십시오", "드세요", "드시되", "가볍게", "권장")
+# words that allow something ("흰죽은 가능", "드셔도 됩니다"): a segment whose only verb is one of them gives no clause and is never unread
+ALLOW = ("가능", "드셔도 됩니다", "드셔도 괜찮습니다")
+# "<foods> 외에는 드시지 마세요": what stands before the marker is the only thing allowed
+EXCEPT_MARKERS = ("외에는", "외엔", "이외에는", "이외의", "외의", "을 제외한", "를 제외한", "을 제외하고", "를 제외하고", "말고는")
 
 # [K1] food-label cross-contact wording: "…을 사용한 제품과 같은 제조 시설에서 제조하고 있습니다" and "… 혼입 가능성 있음/혼입 가능"
 # (Ministry of Government Legislation interpretation 2026-03-09,

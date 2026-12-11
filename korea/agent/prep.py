@@ -31,6 +31,7 @@ OUT_OF_SCOPE = ("genetics", "device")  # never cited in a prep note
 NOT_RELATED = ("calendar", "medication", "allergy", "device", "genetics")
 SECTIONS = (("schedule", "일정"), ("bring", "챙길 것"), ("ask_doctor", "의사에게 물을 것"), ("check", "확인할 기록"))
 _MOMENT_LINE = re.compile(r"^일시: .+$", re.MULTILINE)
+_PARTY_LINE = re.compile(r"^(?:주최|장소): (.+)$", re.MULTILINE)
 _CLOCK = re.compile(r"(?<!\d)(?:[01]\d|2[0-3]):[0-5]\d(?!\d)")
 _TRAILING = re.compile(r"\s*\(([^()]*)\)\s*$")
 
@@ -44,6 +45,8 @@ class Appointment:
     title: str
     issuer: str
     where: str = ""  # who the visit is with, spacing removed: the issuer, or for a proposal the issuer of its document
+    parties: tuple[str, ...] = ()  # who it names, spacing removed: organizer, location, summary, issuer (a proposal: its document's issuer)
+    summary: str = ""  # the booking's own title as printed, parenthesis and all
 
 
 def _squash(text: str) -> str:
@@ -78,27 +81,40 @@ def _appointment(source: Source, fact: Fact, tree: Tree) -> Appointment | None:
                                                               if moment else "")
     if not time and source.raw_format == "agent-proposal" and len(source.identity) > 3:
         time = source.identity[3]  # a confirmed proposal keeps its moment in its identity
+    where = _visit_with(source, tree)
+    parties = tuple(dict.fromkeys(p for p in (where, _squash(source.issuer), *(_squash(m) for m in _PARTY_LINE.findall(source.text)))
+                                  if p))
     return Appointment(source.source_id, moment.group(0) if moment else fact.quote.text, day, time,
-                       _title(fact.value, source.issuer), source.issuer, _visit_with(source, tree))
+                       _title(fact.value, source.issuer), source.issuer, where, parties, fact.value)
 
 
-def upcoming_appointments(tree: Tree, today: str, prep_days: int) -> list[Appointment]:
-    """Bookings of calendar sources that are not cancelled, from today up to today + prep_days (both included). Bookings
-    for the same day and time are one visit: the calendar source stands in for an agent-proposal one."""
-    start = date.fromisoformat(today)
-    last = (start + timedelta(days=prep_days)).isoformat()
+def current_bookings(tree: Tree, from_day: str = "") -> list[Appointment]:
+    """The person's current bookings: the appointment of every calendar source that is not cancelled (latest version), on or
+    after `from_day`. The one list the visit-prep note and the instruction windows both read."""
     out: list[Appointment] = []
     for s in tree.sources("calendar"):
         if s.status == "cancelled":
             continue
         for f in s.facts:
-            if f.key == "calendar.appointment" and (a := _appointment(s, f, tree)) is not None and today <= a.day <= last:
-                twin = next((i for i, o in enumerate(out) if _twins(o, a)), None)
-                if twin is None:
+            if f.key == "calendar.appointment":
+                if (a := _appointment(s, f, tree)) is not None and a.day >= from_day:
                     out.append(a)
-                elif out[twin].source_id.startswith(PROPOSAL_PREFIX):
-                    out[twin] = a  # the calendar booking stands in for the proposal
                 break
+    return out
+
+
+def upcoming_appointments(tree: Tree, today: str, prep_days: int) -> list[Appointment]:
+    """Bookings of calendar sources that are not cancelled, from today up to today + prep_days (both included). Bookings
+    for the same day and time are one visit: the calendar source stands in for an agent-proposal one."""
+    last = (date.fromisoformat(today) + timedelta(days=prep_days)).isoformat()
+    out: list[Appointment] = []
+    for a in current_bookings(tree, today):
+        if a.day <= last:
+            twin = next((i for i, o in enumerate(out) if _twins(o, a)), None)
+            if twin is None:
+                out.append(a)
+            elif out[twin].source_id.startswith(PROPOSAL_PREFIX):
+                out[twin] = a  # the calendar booking stands in for the proposal
     return out
 
 

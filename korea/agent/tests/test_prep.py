@@ -949,3 +949,20 @@ def test_a_booking_that_differs_from_the_sheet_adds_a_check_item_quoting_both_li
     assert [c.quote for c in item.citations] == ["검사 예정일: 2026-11-20 14:00", "일시: 2026-11-27 14:00–15:00 (KST)"]
     assert "검사 예정일: 2026-11-20 14:00" in second.card.body and "일시: 2026-11-27 14:00–15:00 (KST)" in second.card.body
     assert second.verified
+
+
+def test_current_bookings_are_one_list_for_prep_and_windows(tmp_path):
+    import inspect
+
+    from korea.agent import windows
+    from korea.agent.prep import current_bookings, upcoming_appointments
+    from korea.agent.tests.helpers import persona_pipeline, run_events
+    tree = run_events(persona_pipeline(tmp_path), ["e00", "e03", "e04"]).pipe.tree
+    assert [a.day for a in current_bookings(tree)] == ["2026-11-20"]
+    assert current_bookings(tree, "2026-11-21") == []                # on or after the day asked
+    [a] = current_bookings(tree)
+    assert a.summary == "대장내시경 예약 (합성달빛소화기내과)"
+    assert {"합성달빛소화기내과", "합성달빛소화기내과내시경실"} <= set(a.parties)       # organizer and location, spacing removed
+    assert upcoming_appointments(tree, "2026-11-17", 3) == [a]
+    source = inspect.getsource(windows)
+    assert "_appointment" not in source and "tree.sources(\"calendar\")" not in source     # windows keeps no second copy of the loop
