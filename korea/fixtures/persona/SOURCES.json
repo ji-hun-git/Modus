@@ -241,6 +241,61 @@
       "effective": "2026-01-01",
       "quote": "다만, 검사 항목의 선택에 따라 단계별로 실시하는 위암 및 대장암의 2단계 이상 검진은 다음 연도 1월말까지 실시할 수 있다.",
       "notes": "Article 6 text copied verbatim from the law.go.kr body page; only the header lines, source line and the synthetic-replay note were added."
+    },
+    "photos/bunsik_menu.json": {
+      "imitates": "Already-read text lines of a phone photo or glasses frame of a snack-bar menu board with a 원산지 표시 block",
+      "urls": [
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/840/2-2-1-14/parsed/content.view.html",
+        "https://geumcheon.go.kr/health/contents.do?key=1380",
+        "https://www.ddm.go.kr/health/contents.do?key=1321"
+      ],
+      "opened": [
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/840/2-2-1-14/parsed/content.view.html",
+        "https://geumcheon.go.kr/health/contents.do?key=1380",
+        "https://www.ddm.go.kr/health/contents.do?key=1321"
+      ],
+      "retrieved": "2026-12-11",
+      "spec_ref": [
+        "K2",
+        "K3"
+      ],
+      "synthetic": true,
+      "notes": "Prices are plain menu lines. Origin lines follow the K2 wording (\"배추김치(배추 국내산, 고춧가루 중국산과 국내산을 섞음)\", \"고춧가루: 중국산과 국내산을 섞음\" form). A snack bar is not a K3 franchise, so the menu prints no allergy information, which is the usual case. Frame written by hand: ocr.engine is \"none\" because tesserocr and tessdata are not installed in this environment, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is reported as not_verified against a real engine."
+    },
+    "photos/franchise_bakery.json": {
+      "imitates": "Already-read text lines of a franchise bakery menu with per-item 알레르기 표시",
+      "urls": [
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/1113/2-2-1-6/parsed/content.view.html"
+      ],
+      "opened": [
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/1113/2-2-1-6/parsed/content.view.html"
+      ],
+      "retrieved": "2026-12-11",
+      "spec_ref": [
+        "K3",
+        "K1"
+      ],
+      "synthetic": true,
+      "notes": "K3 obliges only chains of 50 or more outlets that mainly sell children's foods (bakery, ice cream, burger, pizza) to print allergy information near the product name; allergen words follow the K1 list. Frame written by hand: ocr.engine is \"none\" because tesserocr and tessdata are not installed in this environment, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is reported as not_verified against a real engine."
+    },
+    "photos/snack_package.json": {
+      "imitates": "Already-read text lines of a packaged-snack label: 제품명, 원재료명, 알레르기 유발물질, 같은 제조 시설 문구",
+      "urls": [
+        "https://www.110.go.kr/data/counselView.do?num=B03_668837",
+        "https://eiec.kdi.re.kr/policy/materialView.do?num=290317&type=A",
+        "https://www.law.go.kr/LSW/cgmExpcInfoP.do?cgmExpcDatSeq=2406627&mode=2&ofiClsCd=350123"
+      ],
+      "opened": [
+        "https://www.110.go.kr/data/counselView.do?num=B03_668837",
+        "https://eiec.kdi.re.kr/policy/materialView.do?num=290317&type=A",
+        "https://www.law.go.kr/LSW/cgmExpcInfoP.do?cgmExpcDatSeq=2406627&mode=2&ofiClsCd=350123"
+      ],
+      "retrieved": "2026-12-11",
+      "spec_ref": [
+        "K1"
+      ],
+      "synthetic": true,
+      "notes": "Cross-contact wording copies the K1 form \"…을 사용한 제품과 같은 제조 시설에서 제조하고 있습니다\". The product name is synthetic. Frame written by hand: ocr.engine is \"none\" because tesserocr and tessdata are not installed in this environment, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is reported as not_verified against a real engine."
     }
   }
 }

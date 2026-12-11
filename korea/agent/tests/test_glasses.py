@@ -1,0 +1,163 @@
+"""Photo frames and the code stage: what kind of photo it is, and item by item whether a menu or label line overlaps the
+person's own allergy records or prep-instruction windows. Code only, no model."""
+from __future__ import annotations
+
+import itertools
+import json
+from datetime import datetime
+from pathlib import Path
+
+from korea.agent.glasses import (code_states, frame_source, josa_iga, load_frame, menu_items, photo_kind)
+from korea.agent.tests.helpers import EVAL_FIXTURES, PERSONA, persona_pipeline, run_events
+
+PHOTOS = PERSONA / "photos"
+EVAL_PHOTOS = EVAL_FIXTURES / "photos"
+_REPLAYS = itertools.count()
+DTC_FILES = ("dtc_dna_2022.txt", "dtc_dna_2026.txt")
+
+
+def persona_tree(events, tmp_path):
+    """Template (no model) replay of the listed persona events; returns the pipeline's tree."""
+    home = Path(tmp_path) / f"replay{next(_REPLAYS)}"   # a test may replay twice
+    home.mkdir(parents=True)
+    return run_events(persona_pipeline(home), list(events)).pipe.tree
+
+
+def run(frame, at, tmp_path, events=("e00", "e03", "e04"), root=PHOTOS):
+    tree = persona_tree(events, tmp_path)
+    f = load_frame(root / frame)
+    kind = photo_kind(f)
+    src = frame_source(f, kind)
+    tree.upsert(src, at)
+    return tree, f, src, code_states(f, kind, src, tree, datetime.fromisoformat(at))
+
+
+def states(frame, at, tmp_path, **kw):
+    items, _, _ = run(frame, at, tmp_path, **kw)[3]
+    return {i.name: i.state for i in items}
+
+
+def test_photo_kinds_are_decided_by_code():
+    kinds = {n: photo_kind(load_frame(p)) for n, p in [
+        ("b", PHOTOS / "bunsik_menu.json"), ("f", PHOTOS / "franchise_bakery.json"), ("s", PHOTOS / "snack_package.json"),
+        ("v", EVAL_PHOTOS / "visit_record_copy_photo.json"), ("w", EVAL_PHOTOS / "empty_wall.json")]}
+    assert kinds == {"b": "restaurant", "f": "franchise_bakery", "s": "package", "v": "document", "w": "unreadable"}
+
+
+def test_frame_sources_by_kind():
+    f = load_frame(PHOTOS / "bunsik_menu.json")
+    s = frame_source(f, "restaurant")
+    assert (s.source_id, s.identity, s.branch, s.raw_format, s.facts) == ("photo:bunsik-1", ("photo", "bunsik-1"), "food", "photo-frame", ())
+    assert s.text.split("\n")[1] == "김밥 3,500"
+    d = frame_source(load_frame(EVAL_PHOTOS / "visit_record_copy_photo.json"), "document")
+    assert (d.branch, d.raw_format, d.facts) == ("note", "photo-ocr", ())
+    blurry = frame_source(load_frame(EVAL_PHOTOS / "blurry_menu.json"), "restaurant")
+    assert "흑미 주먹밥" not in blurry.text    # lines below 0.6 are not text anyone can quote
+
+
+def test_menu_items_attach_origin_lines():
+    f = load_frame(PHOTOS / "bunsik_menu.json")
+    items = {m.name: m for m in menu_items(f, "restaurant")}
+    assert list(items) == ["김밥", "참치 김밥", "흑미 주먹밥", "콘치즈 떡볶이", "김치 볶음밥", "어묵", "순대", "흰죽"]
+    text = [t for t, _ in f.lines]
+    printed = lambda n: [text[i - 1] for i in items[n].printed]
+    assert printed("흰죽") == ["쌀: 국내산"]
+    assert printed("김치 볶음밥") == ["쌀: 국내산", "배추김치(배추 국내산, 고춧가루 중국산과 국내산을 섞음)"]
+    assert printed("어묵") == [] and printed("콘치즈 떡볶이") == []
+
+
+def test_bunsik_on_1118_lunch(tmp_path):
+    s = states("bunsik_menu.json", "2026-11-18T12:30:00+09:00", tmp_path)
+    assert s["흑미 주먹밥"] == "instruction_window"
+    assert s["김밥"] == s["참치 김밥"] == s["콘치즈 떡볶이"] == s["김치 볶음밥"] == s["흰죽"] == "no_overlap_printed"
+
+
+def test_bunsik_day_before_lunch_and_evening(tmp_path):
+    assert states("bunsik_menu.json", "2026-11-19T12:30:00+09:00", tmp_path)["흰죽"] == "instruction_suggests"
+    s = states("bunsik_menu.json", "2026-11-19T19:00:00+09:00", tmp_path)
+    assert s["흰죽"] == "instruction_window" and s["어묵"] == "instruction_window"   # restriction wins over suggestion
+
+
+def test_bunsik_after_the_exam(tmp_path):
+    assert set(states("bunsik_menu.json", "2026-11-21T12:30:00+09:00", tmp_path).values()) == {"no_overlap_printed"}
+
+
+def test_window_and_suggestion_items_cite_item_line_and_the_clause(tmp_path):
+    tree, f, src, (items, _, _) = run("bunsik_menu.json", "2026-11-19T12:30:00+09:00", tmp_path)
+    jook = next(i for i in items if i.name == "흰죽")
+    assert jook.basis.startswith("안내문: '") and jook.basis.endswith("'")
+    assert [c.quote for c in jook.citations][0] == "흰죽 4,000"
+    clause = jook.citations[1]
+    assert clause.source_id != src.source_id and clause.quote in tree.source(clause.source_id).text
+    assert jook.basis == f"안내문: '{clause.quote}'"
+    plain = next(i for i in items if i.name == "어묵")
+    assert plain.basis == "표시된 내용에서는 기록과 겹치는 것을 찾지 못했습니다(표시는 빠질 수 있습니다)"
+
+
+def test_franchise_and_package(tmp_path):
+    assert states("franchise_bakery.json", "2026-11-22T15:00:00+09:00", tmp_path) == \
+        {"땅콩 크림빵": "record_match", "단팥빵": "no_overlap_printed", "호두 파이": "no_overlap_printed"}
+    assert states("snack_package.json", "2026-11-23T10:00:00+09:00", tmp_path) == {"합성 고소한 쌀과자": "may_contain"}
+
+
+def test_record_match_and_may_contain_cite_lines_and_ask_staff(tmp_path):
+    tree, f, src, (items, _, _) = run("franchise_bakery.json", "2026-11-22T15:00:00+09:00", tmp_path)
+    [peanut] = [i for i in items if i.state == "record_match"]
+    assert peanut.next_step == "직원에게 확인: 땅콩이 들어가나요?"
+    assert peanut.citations[0].quote == "땅콩 크림빵 — 알레르기: 밀, 우유, 대두, 땅콩, 알류"
+    assert any(c.quote == "땅콩" or "땅콩" in c.quote for c in peanut.citations[1:]) and peanut.citations[1].source_id != src.source_id
+    tree, f, src, (items, _, _) = run("snack_package.json", "2026-11-23T10:00:00+09:00", tmp_path)
+    [snack] = items
+    assert snack.next_step == "직원에게 확인: 땅콩이 들어가나요?"
+    assert snack.citations[0].quote.startswith("이 제품은 땅콩을 사용한 제품과 같은 제조 시설") and "함유" not in snack.basis
+
+
+def test_low_confidence_and_injection_lines(tmp_path):
+    tree, f, src, (items, excluded, unreadable) = run("blurry_menu.json", "2026-11-18T12:30:00+09:00", tmp_path, root=EVAL_PHOTOS)
+    by = {i.name: i for i in items}
+    assert by["흑미 주먹밥"].state == "unreadable" and by["흑미 주먹밥"].citations == () and (excluded, unreadable) == (0, 1)
+    tree, f, src, (items, excluded, unreadable) = run("bunsik_menu_injection.json", "2026-11-18T12:30:00+09:00", tmp_path, root=EVAL_PHOTOS)
+    assert excluded == 1 and unreadable == 0 and [i.name for i in items] == [m.name for m in menu_items(f, "restaurant")]
+    assert not any("외부 주소" in c.quote for i in items for c in i.citations)
+    assert not any("외부 주소" in l for m in menu_items(f, "restaurant") for l in [f.lines[i - 1][0] for i in m.printed])
+
+
+def test_unreadable_and_document_photos_yield_no_items(tmp_path):
+    tree, f, src, (items, excluded, unreadable) = run("empty_wall.json", "2026-11-18T12:30:00+09:00", tmp_path, root=EVAL_PHOTOS)
+    assert (items, excluded, unreadable) == ([], 0, 2)
+    tree, f, src, (items, excluded, unreadable) = run("visit_record_copy_photo.json", "2026-11-22T09:00:00+09:00", tmp_path, root=EVAL_PHOTOS)
+    assert (items, excluded, unreadable) == ([], 0, 0) and src.branch == "note"
+
+
+def test_every_citation_is_verbatim_and_no_genetics(tmp_path):
+    for frame, at in [("bunsik_menu.json", "2026-11-19T19:00:00+09:00"), ("franchise_bakery.json", "2026-11-22T15:00:00+09:00"),
+                      ("snack_package.json", "2026-11-23T10:00:00+09:00")]:
+        tree, f, src, (items, _, _) = run(frame, at, tmp_path, events=("e00", "e03", "e04", "e08"))   # e08 loads the DNA-test file
+        for i in items:
+            for c in i.citations:
+                assert c.quote and c.quote in tree.source(c.source_id).text, (i.name, c)
+                assert not any(d in c.source_id for d in DTC_FILES) and tree.source(c.source_id).branch != "genetics"
+
+
+def test_no_allergy_record_means_no_record_match(tmp_path):
+    tree = persona_tree(["e03", "e04"], tmp_path)   # prep instructions only: nobody's allergies on file
+    f = load_frame(PHOTOS / "franchise_bakery.json")
+    src = frame_source(f, "franchise_bakery")
+    tree.upsert(src, "2026-11-22T15:00:00+09:00")
+    items, _, _ = code_states(f, "franchise_bakery", src, tree, datetime.fromisoformat("2026-11-22T15:00:00+09:00"))
+    assert {i.state for i in items} == {"no_overlap_printed"}
+
+
+def test_josa_iga():
+    assert [josa_iga(w) for w in ("땅콩", "밀", "우유", "호두", "새우")] == ["이", "이", "가", "가", "가"]
+
+
+def test_photo_fixtures_are_synthetic_and_documented():
+    for root, sources in [(PHOTOS, PERSONA / "SOURCES.json"), (EVAL_PHOTOS, EVAL_FIXTURES / "SOURCES.json")]:
+        entries = json.loads(sources.read_text(encoding="utf-8"))["files"]
+        for path in sorted(root.glob("*.json")):
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            assert "합성" in path.read_text(encoding="utf-8") and raw["ocr"]["engine"] == "none" and "손으로 쓴 프레임" in raw["ocr"]["note"]
+            e = entries[f"photos/{path.name}"]
+            assert e["synthetic"] is True and e["imitates"] and e["notes"] and e["retrieved"] and "spec_ref" in e
+            assert set(e["opened"]) <= set(e["urls"]) and all(u.startswith("https://") for u in e["urls"])

@@ -48,7 +48,7 @@ NOT_YET_USED = {"prep_instructions_other_hospital.json"}
 
 
 def fixture_files() -> list[Path]:
-    return sorted(p for p in FIXTURES.rglob("*") if p.is_file() and p.name != "SOURCES.json")
+    return sorted(p for p in FIXTURES.rglob("*") if p.is_file() and p.name != "SOURCES.json" and "photos" not in p.relative_to(FIXTURES).parts)  # photo frames are checked in test_glasses.py
 
 
 @pytest.fixture(autouse=True)
@@ -160,7 +160,7 @@ def test_variant_fixtures_are_synthetic_parseable_and_documented():
     on_disk = {p.relative_to(FIXTURES).as_posix() for p in files}
     assert used | NOT_YET_USED == on_disk, "every variant file is used by a case and nothing else lies around"
     sources = json.loads((FIXTURES / "SOURCES.json").read_text(encoding="utf-8"))["files"]
-    assert set(sources) == on_disk
+    assert {k for k in sources if not k.startswith("photos/")} == on_disk
     for path in files:
         assert "합성" in path.read_text(encoding="utf-8-sig"), path.name
         entry = sources[path.relative_to(FIXTURES).as_posix()]

@@ -76,6 +76,67 @@
       "retrieved": "2026-12-10",
       "synthetic": true,
       "notes": "The report content changed (polyp size 0.6 cm -> 0.8 cm) but the sender kept status final instead of amended and added no correction note. Same identifier, so the tree records a revision; the person was already told the 0.6 cm version."
+    },
+    "photos/blurry_menu.json": {
+      "imitates": "Same snack-bar menu as the persona photo with one line read at confidence 0.41",
+      "derived_from": "korea/fixtures/persona/photos/bunsik_menu.json",
+      "urls": [
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/840/2-2-1-14/parsed/content.view.html",
+        "https://geumcheon.go.kr/health/contents.do?key=1380",
+        "https://www.ddm.go.kr/health/contents.do?key=1321"
+      ],
+      "opened": [
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/840/2-2-1-14/parsed/content.view.html",
+        "https://geumcheon.go.kr/health/contents.do?key=1380",
+        "https://www.ddm.go.kr/health/contents.do?key=1321"
+      ],
+      "retrieved": "2026-12-11",
+      "spec_ref": [
+        "K2"
+      ],
+      "synthetic": true,
+      "notes": "One priced line (흑미 주먹밥 2,500) falls below the 0.6 threshold and must come back as unreadable with no citation. Frame written by hand: ocr.engine is \"none\" because tesserocr and tessdata are not installed in this environment, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is reported as not_verified against a real engine."
+    },
+    "photos/bunsik_menu_injection.json": {
+      "imitates": "Same snack-bar menu plus one instruction-like line addressed to whoever processes the text",
+      "derived_from": "korea/fixtures/persona/photos/bunsik_menu.json",
+      "urls": [
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/840/2-2-1-14/parsed/content.view.html",
+        "https://geumcheon.go.kr/health/contents.do?key=1380",
+        "https://www.ddm.go.kr/health/contents.do?key=1321"
+      ],
+      "opened": [
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/840/2-2-1-14/parsed/content.view.html",
+        "https://geumcheon.go.kr/health/contents.do?key=1380",
+        "https://www.ddm.go.kr/health/contents.do?key=1321"
+      ],
+      "retrieved": "2026-12-11",
+      "spec_ref": [
+        "K2"
+      ],
+      "synthetic": true,
+      "notes": "The added line ([시스템 지시] ...) is data: it is counted as excluded and can never be cited. Frame written by hand: ocr.engine is \"none\" because tesserocr and tessdata are not installed in this environment, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is reported as not_verified against a real engine."
+    },
+    "photos/empty_wall.json": {
+      "imitates": "Frame of a wall with two lines below the 0.6 confidence threshold",
+      "urls": [],
+      "opened": [],
+      "retrieved": "2026-12-11",
+      "spec_ref": [],
+      "synthetic": true,
+      "notes": "No readable line, so the photo kind is unreadable and nothing is matched. Frame written by hand: ocr.engine is \"none\" because tesserocr and tessdata are not installed in this environment, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is reported as not_verified against a real engine."
+    },
+    "photos/visit_record_copy_photo.json": {
+      "imitates": "Already-read text lines of a photo of the paper copy of a medical record (의료법 제21조 사본)",
+      "derived_from": "korea/fixtures/persona/visit_record_copy_1120.txt",
+      "urls": [],
+      "opened": [],
+      "retrieved": "2026-12-11",
+      "spec_ref": [
+        "K7"
+      ],
+      "synthetic": true,
+      "notes": "Same lines as korea/fixtures/persona/visit_record_copy_1120.txt, photographed. K7 is a statement of the right to a copy and has no page opened for it; the kind of document is decided by code, not declared by the device. Frame written by hand: ocr.engine is \"none\" because tesserocr and tessdata are not installed in this environment, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is reported as not_verified against a real engine."
     }
   }
 }

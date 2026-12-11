@@ -15,7 +15,8 @@ NOT_SOURCES = {"SOURCES.json", "events.jsonl", "events_no_booking.jsonl", "profi
 
 
 def source_files() -> list[Path]:
-    return sorted(p for p in PERSONA.rglob("*") if p.is_file() and p.name not in NOT_SOURCES)
+    return sorted(p for p in PERSONA.rglob("*") if p.is_file() and p.name not in NOT_SOURCES
+                  and "photos" not in p.relative_to(PERSONA).parts)   # frames are read by glasses.py, not load_any
 
 
 def load(rel: str) -> list[Source]:
