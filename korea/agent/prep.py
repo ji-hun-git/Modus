@@ -22,6 +22,7 @@ from .sources._common import instruction_lines, lines_with_offsets
 from .verify import _on_instruction_line, fingerprint, item_problems
 
 MAX_MODEL_ITEMS = 12
+PROPOSAL_PREFIX = "agent-proposal:"
 MAX_ANSWER_ITEMS = 6
 OUT_OF_SCOPE = ("genetics", "device")  # never cited in a prep note
 NOT_RELATED = ("calendar", "medication", "allergy", "device", "genetics")
@@ -69,18 +70,30 @@ def _appointment(source: Source, fact: Fact) -> Appointment | None:
 
 
 def upcoming_appointments(tree: Tree, today: str, prep_days: int) -> list[Appointment]:
-    """Bookings of calendar sources that are not cancelled, from today up to today + prep_days (both included)."""
+    """Bookings of calendar sources that are not cancelled, from today up to today + prep_days (both included). Bookings
+    for the same day and time are one visit: the calendar source stands in for an agent-proposal one."""
     start = date.fromisoformat(today)
     last = (start + timedelta(days=prep_days)).isoformat()
-    out = []
+    out: list[Appointment] = []
     for s in tree.sources("calendar"):
         if s.status == "cancelled":
             continue
         for f in s.facts:
             if f.key == "calendar.appointment" and (a := _appointment(s, f)) is not None and today <= a.day <= last:
-                out.append(a)
+                at = next((i for i, o in enumerate(out) if (o.day, o.time) == (a.day, a.time)), None)
+                if at is None:
+                    out.append(a)
+                elif out[at].source_id.startswith(PROPOSAL_PREFIX) and not a.source_id.startswith(PROPOSAL_PREFIX):
+                    out[at] = a
                 break
     return out
+
+
+def appointment_day(tree: Tree, d: Decision) -> str:
+    """The day of the booking a visit-prep decision is about (its first citation), or "" when it is not found."""
+    source = tree.source(d.citations[0].source_id) if d.citations else None
+    return next((a.day for f in source.facts if f.key == "calendar.appointment"
+                 and (a := _appointment(source, f)) is not None), "") if source is not None else ""
 
 
 def prep_fingerprint(a: Appointment) -> str:

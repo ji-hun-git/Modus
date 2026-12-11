@@ -416,3 +416,30 @@ def test_check_note_other_drop_paths(tmp_path):
     assert "item:5:duplicate" in dropped and "item:4:duplicate" not in dropped
     assert "item:12:too_many_items" in dropped
     assert [i.text for i in kept if i.origin == "model"].count("기록 확인") == 1
+
+
+def test_a_booking_superseded_under_a_new_filename_gets_no_prep_note(tmp_path):
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, ["e00", "e02", "e03"])
+    text = (pipe.persona_dir / "calendar.ics").read_text(encoding="utf-8")
+    moved = (text.replace("20261120T140000", "20261119T150000").replace("20261120T150000", "20261119T160000"))
+    (pipe.persona_dir / "calendar_moved.ics").write_text(moved, encoding="utf-8")
+    run_more(pipe, [Event("c1", "2026-11-17T08:00:00+09:00", "calendar_changed", {"path": "calendar_moved.ics"})])
+    assert [s.source_id for s in pipe.tree.sources("calendar")] == ["file:calendar_moved.ics#1"]
+    assert [a.source_id for a in upcoming_appointments(pipe.tree, "2026-11-17", 3)] == ["file:calendar_moved.ics#1"]
+    got = notes(run_more(pipe, [clock("c2", "2026-11-18T09:00:00+09:00")]))
+    assert [d.event_id for d in got] == ["c2:prep:file:calendar_moved.ics#1"]
+
+
+def test_an_approved_proposal_for_a_booked_moment_gets_no_second_prep_note(tmp_path):
+    from korea.agent.model import Decision, Proposal
+    from korea.agent.proposals import proposal_source
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, ["e00", "e02", "e03"])
+    cite = Citation("file:visit_record_copy_1120.txt#1", "다음 외래 2026.11.20(금) 14:00")
+    d = Decision("p1", "ask", "appointment_found", proposal=Proposal("2026-11-20", "14:00", "대장내시경 예약", cite))
+    pipe.tree.upsert(proposal_source(d, pipe.tree.source(CAL), "2026-11-17"), "2026-11-17T08:00:00+09:00")
+    (a,) = upcoming_appointments(pipe.tree, "2026-11-17", 3)
+    assert a.source_id == CAL  # the calendar booking is preferred over the agent's proposal
+    got = notes(run_more(pipe, [clock("c2", "2026-11-17T09:00:00+09:00")]))
+    assert [d.event_id for d in got] == [f"c2:prep:{CAL}"]

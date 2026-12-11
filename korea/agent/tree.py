@@ -191,7 +191,11 @@ class SqliteTree:
                       status=row["status"], facts=facts, raw_format=row["raw_format"], synthetic=bool(row["synthetic"]))
 
     def _latest_rows(self, branch: str | None = None) -> list[sqlite3.Row]:
+        # a calendar source that a source with the same identity under another id superseded (a moved booking that
+        # arrived as a new file) is no longer current; its own id still reads as a source, so old citations resolve
         sql = ("SELECT s.* FROM source s WHERE s.version=(SELECT MAX(version) FROM source WHERE source_id=s.source_id)"
+               " AND NOT (s.branch='calendar' AND EXISTS (SELECT 1 FROM edge e WHERE e.rel='SUPERSEDES'"
+               " AND e.dst='source:' || s.source_id))"
                + (" AND s.branch=?" if branch else "") + " ORDER BY s.rowid")
         return self._db.execute(sql, (branch,) if branch else ()).fetchall()
 

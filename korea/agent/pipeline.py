@@ -10,8 +10,11 @@ notified only after the decision is committed. An event that stages several docu
 id `<event>:<source>`. A rule-found allergy match not yet told is never lost to the model: when the checked decision is
 silent, a hold, an ask or an unverified act, code commits the TemplateRunner's card instead; beside a verified act for
 another reason (a correction) it commits that card as a second row `<subject>:allergy` (trace: allergy_floor).
-Quiet-hours holds (sources, and clocks that would act) wait in memory and are re-evaluated by the next clock event
-at the clock's own time. A source file that cannot be read makes its event a hold (load_error); the run goes on.
+An approval (approve or edit, and a proposal's approve) first checks that the draft's citations still hold in the
+current plain-id sources and, for a visit-prep note, that its appointment is still upcoming; if not, nothing is sent or
+written, the row is recorded as approval "superseded" and a code card says so (trace: the failed check's kind only).
+Quiet-hours holds (sources, and clocks that would act) wait in memory, are rebuilt from the tree on a restart (a
+source's latest row is a quiet_hours hold), and are re-evaluated by the next clock event at the clock's own time. A source file that cannot be read makes its event a hold (load_error); the run goes on.
 The JSONL trace never stores document text, card text or memo text: quotes are reduced to their lengths, and
 errors to their exception type.
 """
@@ -37,7 +40,8 @@ from .model import (AnswerItem, Card, ChatTurn, Citation, Decision, Event, NoteI
                     QueryItem, Source, Tree, UpsertResult)
 from .proposals import proposal_source
 from .windows import Clause, active
-from .rules import allergy_matches, covers, document_medication_mentions, record_links, screening_episodes
+from .rules import (VERSIONED, allergy_matches, covers, document_medication_mentions, record_links,
+                    screening_episodes)
 from .sources import load_any
 from .sources._common import INSTRUCTION_PATTERN, instruction_lines  # noqa: F401  (INSTRUCTION_PATTERN: re-export)
 from .tools import build_context, profile_summary
@@ -52,6 +56,7 @@ UNDECIDED_HOLDS = ("agent_error", "no_decision", "split_vote")  # a hold that de
 PHOTO_UNREADABLE = "사진 파일을 읽지 못했습니다."
 NO_PHOTO_READER = "이 컴퓨터에서는 사진을 읽을 수 없습니다."
 FILED_NOTHING_NEW = "기록에 넣어 두었습니다. 새로 알릴 내용은 찾지 못했습니다."
+STALE_DRAFT = "초안을 만든 뒤 근거 기록이 바뀌어 이 초안은 보내지 않았습니다."
 
 
 def _sentence(text: str) -> Card:
@@ -156,7 +161,8 @@ def _open_decision(rows: list[Decision]) -> Decision | None:
     """The decision an approval answers: the latest state of the last decision still waiting for a person (a Kakao
     draft or a proposal), else the last row. A row answered later (same reason and citations) is no longer waiting."""
     latest = {(d.reason_code, tuple(d.citations)): d for d in rows}
-    waiting = [d for d in latest.values() if d.approval == "pending" or (d.proposal and d.proposal.status == "pending")]
+    waiting = [d for d in latest.values() if d.approval != "superseded"
+               and (d.approval == "pending" or (d.proposal and d.proposal.status == "pending"))]
     return waiting[-1] if waiting else (rows[-1] if rows else None)
 
 
@@ -198,7 +204,27 @@ class Pipeline:
         self.persona_dir = Path(persona_dir).resolve()
         self.trace_path = Path(trace_path)
         self.today_fn = today_fn or (lambda at: at[:10])  # evaluation timestamp -> YYYY-MM-DD
-        self._held: list[tuple[Event, list[Staged | None]]] = []  # None: a clock's own deadline check
+        # None: a clock's own deadline check. Rebuilt from the tree, so a restart keeps a quiet-hours hold.
+        self._held: list[tuple[Event, list[Staged | None]]] = self._restore_held()
+
+    def _restore_held(self) -> list[tuple[Event, list[Staged | None]]]:
+        """The quiet-hours holds of sources, rebuilt from the tree after a restart: a subject whose latest row is a
+        quiet_hours hold of one stored source. A clock's own hold (or a prep note's) names no source: the next clock
+        rechecks it, so it needs nothing here. Subjects are compared by the exact key stored on the rows."""
+        latest: dict[str, dict] = {}
+        for r in self.tree.decisions():
+            subject = r["decision"]["event_id"]
+            latest.pop(subject, None)  # a later row moves the subject to the end, so the order stays the commit order
+            latest[subject] = r
+        held: list[tuple[Event, list[Staged | None]]] = []
+        for subject, r in latest.items():
+            d = r["decision"]
+            ids, hashes = d.get("source_ids") or [], d.get("content_hashes") or [""]
+            if (d["decision"], d["reason_code"]) != ("hold", "quiet_hours") or len(ids) != 1 or self.tree.source(ids[0]) is None:
+                continue
+            up = self._redelivered(ids[0])
+            held.append((Event(subject, r["at"], r["type"], {}), [Staged(ids[0], up, self._prior(up), hashes[0])]))
+        return held
 
     @property
     def held_ids(self) -> list[str]:
@@ -278,14 +304,16 @@ class Pipeline:
                 stored = self.tree.source(up.source_id)
                 if stored is not None and stored.content_hash == src.content_hash:
                     up = self._redelivered(up.source_id)
-            prior = None
-            if up.state in ("revision", "supersedes") and up.prior_source_id and up.prior_version:
-                # the same document's earlier version is retired and cited as "<id>@v<n>"; a different document it
-                # supersedes is still its own current version, cited by its plain id
-                prior = self.tree.source(f"{up.prior_source_id}@v{up.prior_version}"
-                                         if up.prior_source_id == up.source_id else up.prior_source_id)
-            staged.append(Staged(up.source_id, up, prior, src.content_hash))
+            staged.append(Staged(up.source_id, up, self._prior(up), src.content_hash))
         return staged
+
+    def _prior(self, up: UpsertResult) -> Source | None:
+        """The earlier version a revision or supersession retired, under its citable "<id>@v<n>" id; a different
+        document it supersedes is still its own current version, cited by its plain id."""
+        if up.state in ("revision", "supersedes") and up.prior_source_id and up.prior_version:
+            return self.tree.source(f"{up.prior_source_id}@v{up.prior_version}"
+                                    if up.prior_source_id == up.source_id else up.prior_source_id)
+        return None
 
     def _load_error(self, event: Event, kind: str) -> list[Decision]:
         d = Decision(event.event_id, "hold", "load_error", gate="load")
@@ -554,6 +582,9 @@ class Pipeline:
                 "approval": base.approval if base else "", "citations": _cites(base), "verifier": [],
                 "untrusted_instructions": [], "flags": [], "sent": False, "edited_by_person": False,
                 "edit_verifier": [], "proposal_status": base.proposal.status if base and base.proposal else ""}
+        if base is not None and base.approval == "superseded":
+            self._trace({**line, "note": "no_pending_draft"})  # refused as stale: a new draft is the only way forward
+            return []
         if base is not None and base.proposal is not None and base.proposal.status == "pending":
             return self._answer_proposal(event, base, choice, line)
         if base is not None and base.approval == "send_unknown":
@@ -571,6 +602,8 @@ class Pipeline:
         if choice not in APPROVAL or (choice == "edit" and not text.strip()):
             self._trace({**line, "note": "invalid_choice"})
             return []
+        if choice in ("approve", "edit") and (kind := self._stale(base, event)):
+            return self._superseded(event, base, kind, line)
         resume = getattr(self.runner, "resume", None)
         if callable(resume):
             try:
@@ -611,6 +644,34 @@ class Pipeline:
         self._trace({**line, "approval": decision.approval})
         return [decision]
 
+    def _stale(self, base: Decision, event: Event) -> str:
+        """Whether what the draft stands on changed since it was made: "" when it still holds, else the kind of check
+        that failed (never text). A visit-prep note needs its appointment still upcoming; every citation (and a
+        proposal's) that names a plain source id must still find its quote in that source's current text."""
+        if base.reason_code == "visit_prep":
+            live = {prep.prep_fingerprint(a) for a in prep.upcoming_appointments(
+                self.tree, self.today_fn(event.at), self.profile.prep_days)}
+            if fingerprint(base) not in live:
+                return "appointment_moved"
+        for c in [*base.citations, *([base.proposal.citation] if base.proposal else [])]:
+            if VERSIONED.match(c.source_id):
+                continue  # a retired version is quoted as it was: it cannot change
+            current = self.tree.source(c.source_id)
+            if current is None or c.quote not in current.text:
+                return "citation_changed"
+        return ""
+
+    def _superseded(self, event: Event, base: Decision, kind: str, line: dict) -> list[Decision]:
+        """The approval is recorded as superseded and nothing is sent or written; a short code card tells the person."""
+        row = dataclasses.replace(base, approval="superseded", trace_id=f"{event.event_id}:{base.event_id}")
+        self.tree.record_decision(event, row)
+        self._trace({**line, "approval": "superseded", "superseded": kind, "note": "superseded"})
+        title = f"보내지 않은 초안: {base.card.title}" if base.card else "보내지 않은 초안"
+        card = Decision(f"{event.event_id}:superseded", "act", "superseded", gate="approval", verified=True,
+                        card=Card(title, STALE_DRAFT, ""))
+        subject = dataclasses.replace(event, event_id=card.event_id)
+        return [row, self._commit(event, subject, card, at=event.at, staged=[], info=_info())]
+
     def _answer_proposal(self, event: Event, base: Decision, choice: str, line: dict) -> list[Decision]:
         """A person's answer to an appointment the agent proposed. Only an approval writes it to the tree, available
         from the approval's own time; edit is not an answer; nothing here touches the outbox."""
@@ -621,6 +682,8 @@ class Pipeline:
         if choice not in ("approve", "reject"):
             self._trace({**line, "note": "invalid_choice"})
             return []
+        if choice == "approve" and (kind := self._stale(base, event)):
+            return self._superseded(event, base, kind, line)
         if choice == "approve":
             origin = self.tree.source(p.citation.source_id)
             if origin is None:

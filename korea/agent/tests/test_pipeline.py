@@ -789,3 +789,142 @@ def test_a_notified_mark_and_its_row_are_written_together(tmp_path):
     pipe.tree.mark_notified = real
     [d] = run_events(pipe, ["e06"])["e06"]
     assert (d.reason_code, pipe.tree.was_notified(fingerprint(d))) == ("allergy_match", True)
+
+
+# ---- stale approvals, quiet-hour holds across a restart, and what is due today ------------------------------------------
+STALE_CARD = "초안을 만든 뒤 근거 기록이 바뀌어 이 초안은 보내지 않았습니다."
+
+
+def test_approving_after_a_correction_sends_nothing(tmp_path):
+    from korea.agent.tests.helpers import approval, outbox_lines, persona_pipeline, run_events, run_more, trace
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, ["e00", "e03", "e11", "e12", "e13"])  # e11 waits; e13 amends the report it quoted
+    assert latest_by_subject(pipe.tree)["e11"]["decision"]["approval"] == "pending"
+    out = run_more(pipe, [approval("a1", "e11", "approve")])
+    assert [(d.event_id, d.approval) for d in out if d.event_id == "e11"] == [("e11", "superseded")]
+    card = next(d for d in out if d.reason_code == "superseded")
+    assert (card.card.body, card.verified, card.tier, card.approval) == (STALE_CARD, True, "", "")
+    assert outbox_lines(tmp_path) == []
+    assert latest_by_subject(pipe.tree)["e11"]["decision"]["approval"] == "superseded"
+    assert trace(tmp_path, "a1")["superseded"] == "citation_changed"
+    assert STALE_CARD not in (tmp_path / "trace.jsonl").read_text(encoding="utf-8")  # kinds only, never text
+    assert run_more(pipe, [approval("a2", "e11", "approve")]) == [] and outbox_lines(tmp_path) == []  # settled
+
+
+def test_approving_a_prep_note_after_the_booking_moved_sends_nothing(tmp_path):
+    from korea.agent.tests.helpers import approval, outbox_lines, persona_pipeline, run_events, run_more, trace
+    from korea.agent.tests.test_prep import SUBJECT, UNTIL_E15, calendar_changed, write_calendar
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, UNTIL_E15)
+    assert latest_by_subject(pipe.tree)[SUBJECT]["decision"]["approval"] == "pending"
+    write_calendar(pipe, {"DTSTART;TZID=Asia/Seoul:20261120T140000": "DTSTART;TZID=Asia/Seoul:20261119T150000",
+                            "DTEND;TZID=Asia/Seoul:20261120T150000": "DTEND;TZID=Asia/Seoul:20261119T160000"})
+    run_more(pipe, [calendar_changed("c1", "2026-11-17T09:02:00+09:00")])
+    out = run_more(pipe, [approval("a1", SUBJECT, "approve", at="2026-11-17T09:05:00+09:00")])
+    assert [d.approval for d in out if d.event_id == SUBJECT] == ["superseded"]
+    assert outbox_lines(tmp_path) == []
+    assert trace(tmp_path, "a1")["superseded"] == "appointment_moved"
+    assert any(d.reason_code == "superseded" and d.card.body == STALE_CARD for d in out)
+
+
+def test_a_stale_proposal_is_not_written_to_the_calendar(tmp_path):
+    from korea.agent.tests.helpers import approval, run_deep, run_more
+    from korea.agent.tests.test_proposals import VISIT, propose_script
+    out = run_deep(tmp_path, ["e00", "e03", "e10", "e22"], propose_script())
+    pipe = out.pipe
+    old = pipe.tree.source(VISIT)
+    text = old.text.replace("2026.12.04", "2026.12.11")
+    assert text != old.text
+    pipe.tree.upsert(dataclasses.replace(old, text=text), "2026-11-21T09:00:00+09:00")
+    done = run_more(pipe, [approval("a1", "e22", "approve")])
+    assert [d.approval for d in done if d.event_id == "e22"] == ["superseded"]
+    assert pipe.tree.source("agent-proposal:e22") is None
+    assert run_more(pipe, [approval("a2", "e22", "approve")]) == [] and pipe.tree.source("agent-proposal:e22") is None
+
+
+def test_an_unchanged_draft_is_still_sent(tmp_path):
+    from korea.agent.tests.helpers import approval, outbox_lines, persona_pipeline, run_events, run_more
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, ["e00", "e03", "e06"])
+    [d] = run_more(pipe, [approval("a1", "e06", "approve")])
+    assert d.approval == "approved" and len(outbox_lines(tmp_path)) == 1
+    assert run_more(pipe, [approval("a2", "e06", "approve")]) == [] and len(outbox_lines(tmp_path)) == 1
+
+
+def test_a_quiet_hours_hold_survives_a_restart(tmp_path):
+    from korea.agent.evals.run import stage
+    from korea.agent.tests.helpers import _TIMELINE, PERSONA
+    root = stage(tmp_path / "fixtures")
+    profile = load_profile(PERSONA / "profile.json")
+
+    def open_pipe():
+        tree = open_tree(tmp_path / "tree.db")
+        return Pipeline(tree, profile, TemplateRunner(tree, profile), root, tmp_path / "trace.jsonl",
+                        DryRunOutbox(tmp_path / "outbox.jsonl"))
+    first = open_pipe()
+    for eid in ("e00", "e03", "e11"):
+        first.process(_TIMELINE[eid])
+    assert first.held_ids == ["e11"]
+    first.tree.close()
+    second = open_pipe()
+    assert second.held_ids == ["e11"]
+    out = second.process(_TIMELINE["e12"])  # the 07:00 clock
+    assert [(d.event_id, d.decision, d.reason_code) for d in out if d.event_id == "e11"] == [("e11", "act", "new_result")]
+    assert second.held_ids == []
+    third = open_pipe()  # released: nothing is held again
+    assert third.held_ids == []
+
+
+def test_a_restart_holds_only_what_waits_for_quiet_hours(tmp_path):
+    from korea.agent.evals.run import stage
+    from korea.agent.tests.helpers import PERSONA
+    root = stage(tmp_path / "fixtures")
+    profile = load_profile(PERSONA / "profile.json")
+    tree = open_tree(tmp_path / "tree.db")
+    pipe = Pipeline(tree, profile, TemplateRunner(tree, profile), root, tmp_path / "trace.jsonl",
+                    DryRunOutbox(tmp_path / "outbox.jsonl"))
+    pipe.process(Event("q0", "2026-11-17T23:00:00+09:00", "clock", {}))  # a clock hold: the next clock rechecks it
+    for subject in ("e50:allergy", "e51"):
+        tree.record_decision(Event("x", "2026-11-17T23:00:00+09:00", "source_arrived", {}),
+                             Decision(subject, "hold", "quiet_hours", gate="quiet_hours", source_ids=[]))
+    assert Pipeline(tree, profile, TemplateRunner(tree, profile), root, tmp_path / "t2.jsonl",
+                    DryRunOutbox(tmp_path / "o2.jsonl")).held_ids == []
+
+
+def test_digest_omits_a_proposal_the_person_already_answered(tmp_path):
+    from korea.agent.tests.helpers import approval, run_deep, run_more
+    from korea.agent.tests.test_proposals import propose_script
+    from korea.agent.tiers import pending_digest
+    out = run_deep(tmp_path, ["e00", "e03", "e10", "e22"], propose_script())
+    pipe, late = out.pipe, "2026-12-02T21:00:00+09:00"
+    assert [r["decision"]["event_id"] for r in pending_digest(pipe.tree, late)] == ["e22"]
+    run_more(pipe, [approval("a1", "e22", "approve")])
+    assert pending_digest(pipe.tree, late) == []
+
+
+def test_a_same_day_prep_note_is_never_demoted_by_the_cap(tmp_path):
+    from korea.agent.tests.helpers import clock, persona_pipeline, run_events, run_more
+    from korea.agent.tests.test_prep import notes
+    pipe = persona_pipeline(tmp_path, max_interrupts_per_day=1)
+    run_events(pipe, ["e00", "e02", "e03"])
+    pipe.tree.record_decision(Event("x1", "2026-11-20T07:30:00+09:00", "source_arrived", {}),
+                              Decision("x1", "act", "new_result", verified=True, tier="interrupt", approval="pending"))
+    (note,) = notes(run_more(pipe, [clock("c1", "2026-11-20T08:00:00+09:00")]))
+    assert (note.reason_code, note.tier, note.approval) == ("visit_prep", "interrupt", "pending")
+    # an earlier day's booking is still demoted past the cap
+    other = persona_pipeline(tmp_path / "other", max_interrupts_per_day=1)
+    run_events(other, ["e00", "e02", "e03"])
+    other.tree.record_decision(Event("x1", "2026-11-18T07:30:00+09:00", "source_arrived", {}),
+                               Decision("x1", "act", "new_result", verified=True, tier="interrupt", approval="pending"))
+    (later,) = notes(run_more(other, [clock("c1", "2026-11-18T08:00:00+09:00")]))
+    assert (later.tier, later.approval) == ("digest", "")
+
+
+def test_a_deadline_due_today_is_never_demoted_by_the_cap(tmp_path, profile):
+    for day, tier in (("2027-01-31", "interrupt"), ("2027-01-30", "digest")):
+        pipe = no_booking_pipe(tmp_path / day, profile)
+        pipe.profile = dataclasses.replace(pipe.profile, max_interrupts_per_day=1)
+        pipe.tree.record_decision(Event("x1", f"{day}T07:30:00+09:00", "source_arrived", {}),
+                                  Decision("x1", "act", "new_result", verified=True, tier="interrupt", approval="pending"))
+        [d] = [d for d in pipe.process(Event("nb9", f"{day}T09:00:00+09:00", "clock", {})) if d.reason_code == "deadline_near"]
+        assert d.tier == tier, day

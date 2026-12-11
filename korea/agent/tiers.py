@@ -11,6 +11,8 @@ from datetime import datetime
 from . import kakao
 from .gates import in_quiet_hours, zone
 from .model import RULE_BACKED_REASONS, Card, Citation, Decision, Event, Profile, Tier, Tree
+from .prep import appointment_day
+from .rules import _iso, episode_cited, screening_episodes
 
 INTERRUPT_REASONS = RULE_BACKED_REASONS + ("new_result", "correction", "visit_prep")
 DIGEST_REASONS = ("agent_link", "appointment_found", "digest")
@@ -43,10 +45,16 @@ def _day(at: str, profile: Profile) -> str:
 def over_cap(tree: Tree, d: Decision, at: str, profile: Profile) -> bool:
     """True when one more interrupt would pass the profile's daily allowance. The local day's count is its committed
     interrupt rows that wait for or got an answer (an approval row is the same draft answered, never a second one);
-    allergy_match neither counts nor is ever capped."""
+    allergy_match neither counts nor is ever capped, and neither is what is due today (a visit-prep note for a booking
+    today, a deadline_near whose deadline day is today): both still count."""
     if d.reason_code == "allergy_match":
         return False
     today = _day(at, profile)
+    if d.reason_code == "visit_prep" and appointment_day(tree, d) == today:
+        return False
+    if d.reason_code == "deadline_near" and any(ep.deadline and _iso(ep.deadline) == today and episode_cited(ep, d.citations)
+                                                 for ep in screening_episodes(tree, today)):
+        return False
     used = sum(1 for r in tree.decisions()
                if r["type"] != "approval" and r["decision"].get("tier") == "interrupt"
                and r["decision"].get("approval", "") != "" and r["decision"].get("reason_code") != "allergy_match"
@@ -65,13 +73,26 @@ def digest_due(at: str, profile: Profile, pending: list[dict] | None = None) -> 
     return any(_day(r["at"], profile) < t.date().isoformat() for r in pending or [])
 
 
+ANSWERED = ("approved", "edited", "rejected", "sending", "send_unknown", "superseded")
+
+
+def _answered(d: dict) -> bool:
+    """The row is a draft or a proposal the person has answered (or that was refused as stale): nothing is left to ask."""
+    proposal = d.get("proposal")
+    return d.get("approval", "") in ANSWERED or bool(proposal and proposal.get("status", "pending") != "pending")
+
+
 def pending_digest(tree: Tree, at: str, tz: str = "Asia/Seoul") -> list[dict]:
     """Verified act/ask rows of the digest tier up to `at` that no digest has listed yet. Approval rows and the
-    digest itself are never collected."""
+    digest itself are never collected, nor is a subject whose latest row (by its stored subject key) has been answered."""
     limit = _instant(at, tz)
     rows: dict[tuple, dict] = {}
-    for r in tree.decisions():
+    all_rows = tree.decisions()
+    latest = {r["decision"]["event_id"]: r["decision"] for r in all_rows}
+    for r in all_rows:
         d = r["decision"]
+        if _answered(latest[d["event_id"]]):
+            continue
         if (r["type"] != "approval" and d.get("verified") and d.get("decision") in ("act", "ask")
                 and d.get("tier") == "digest" and d.get("reason_code") != "digest"
                 and _instant(r["at"], tz) <= limit and not tree.was_notified(f"digest:{d['trace_id']}")):

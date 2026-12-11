@@ -4,7 +4,7 @@ const AgentCore=(()=>{
   const branchNames={hospital:"병원 기록",checkup:"건강검진",medication:"약",allergy:"알레르기",genetics:"유전자 검사",
     food:"식품 표시",device:"워치·기기",calendar:"일정",note:"규칙·메모"};
   const kinds={act:{label:"말함",tone:"act"},silent:{label:"침묵",tone:"silent"},hold:{label:"보류",tone:"hold"},ask:{label:"확인 요청",tone:"ask"}};
-  const approvals={pending:"승인 대기",sending:"전송 중",approved:"보냄",edited:"고쳐서 보냄",rejected:"보내지 않음",send_unknown:"전송 여부 확인 필요"};
+  const approvals={pending:"승인 대기",sending:"전송 중",approved:"보냄",edited:"고쳐서 보냄",rejected:"보내지 않음",send_unknown:"전송 여부 확인 필요",superseded:"근거가 바뀌어 보내지 않음"};
   const reasons={first_import:"처음 가져온 기록",duplicate:"같은 기록 다시 받음",already_notified:"이미 알린 내용",resolved:"끝난 일",
     irrelevant_branch:"목표와 관계없는 기록",quiet_hours:"조용한 시간이라 보류",preference_off:"설정에 따라 알리지 않음",
     on_track:"예정대로 진행 중",allergy_match:"알레르기 기록과 겹침",document_mentions_medication:"문서가 복용약을 언급",
@@ -12,7 +12,7 @@ const AgentCore=(()=>{
     preference_changed:"알림 설정 바뀜",no_decision:"에이전트가 판단을 내지 않아 보류",
     agent_error:"모델 호출 오류로 보류",load_error:"원문을 읽지 못해 보류",
     instruction_line_present:"문서에 지시문 같은 줄 있음(인용 불가)",
-    visit_prep:"방문 준비 메모",query_answer:"사진 속 메뉴 답",chat_answer:"대화 답",digest:"저녁 묶음",agent_link:"기록 사이 연결 확인",
+    visit_prep:"방문 준비 메모",query_answer:"사진 속 메뉴 답",chat_answer:"대화 답",superseded:"보내지 않은 초안",digest:"저녁 묶음",agent_link:"기록 사이 연결 확인",
     appointment_found:"문서에서 일정을 찾음",split_vote:"판단이 갈려 보류"};
   const relations={SUPERSEDES:"정정함",PRECEDES:"다음 단계",MATCHES_ALLERGY:"알레르기와 겹침",MENTIONS_MEDICATION:"복용약 언급",DUPLICATE_OF:"같은 기록",
     PART_OF:"검진 건에 포함"};

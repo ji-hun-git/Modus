@@ -33,7 +33,7 @@ AGENT_REASONS = ACT_REASONS + AGENT_SILENT_REASONS + AGENT_HOLD_REASONS
 ASK_REASONS = ("agent_link", "appointment_found")
 VOTED_REASONS = ASK_REASONS
 # Reasons only code writes (prep note, glasses/phone answers, the evening digest); the model cannot submit them.
-CODE_REASONS = ("visit_prep", "query_answer", "chat_answer", "digest")
+CODE_REASONS = ("visit_prep", "query_answer", "chat_answer", "digest", "superseded")
 # Act reasons that assert a rule relation. The verifier accepts one only when the rule engine (korea/agent/rules.py
 # rule_backs) backs the cited pair: allergy_match by allergy_matches, document_mentions_medication by
 # document_medication_mentions (current prescriptions only), deadline_near by a cited episode that is deadline_due

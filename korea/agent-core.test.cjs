@@ -52,8 +52,8 @@ test("decision, approval, reason, branch and relation labels are exact and unkno
   assert.deepEqual(["act","silent","hold","ask"].map(k=>A.decisionKind(k).label),["말함","침묵","보류","확인 요청"]);
   assert.deepEqual(new Set(["act","silent","hold","ask"].map(k=>A.decisionKind(k).tone)).size,4);
   assert.deepEqual(A.decisionKind("maybe"),{label:"maybe",tone:"unknown"});
-  assert.deepEqual(["pending","approved","edited","rejected","send_unknown",""].map(A.approvalLabel),
-    ["승인 대기","보냄","고쳐서 보냄","보내지 않음","전송 여부 확인 필요",""]);
+  assert.deepEqual(["pending","approved","edited","rejected","send_unknown","superseded",""].map(A.approvalLabel),
+    ["승인 대기","보냄","고쳐서 보냄","보내지 않음","전송 여부 확인 필요","근거가 바뀌어 보내지 않음",""]);
   const reasons={first_import:"처음 가져온 기록",duplicate:"같은 기록 다시 받음",already_notified:"이미 알린 내용",resolved:"끝난 일",
     irrelevant_branch:"목표와 관계없는 기록",quiet_hours:"조용한 시간이라 보류",preference_off:"설정에 따라 알리지 않음",
     on_track:"예정대로 진행 중",allergy_match:"알레르기 기록과 겹침",document_mentions_medication:"문서가 복용약을 언급",
