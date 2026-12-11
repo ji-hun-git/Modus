@@ -93,7 +93,7 @@ def _clock(tod: str | None, h: int, m: int) -> int | None:
     return h * 60 + m if 0 <= h <= 23 else None
 
 
-def _window(part: str, exam: datetime, inherited_day: str | None) -> tuple[datetime, datetime] | None:
+def _window(part: str, exam: datetime, inherited_day: str | None, suggest: bool = False) -> tuple[datetime, datetime] | None:
     if _NEGATED.search(part):
         return None
     d0 = exam.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -120,7 +120,8 @@ def _window(part: str, exam: datetime, inherited_day: str | None) -> tuple[datet
     rest = _DAYS_BEFORE.sub(" ", rest)
     if _STRAY.search(rest) or re.search("까지", rest):
         return None
-    if re.search("부터|이후|이전", rest) and not ends:   # a from-connector on a time the grammar did not read (점심부터, 저녁 이후)
+    unread_start = bool(re.search("부터|이후|이전", rest))   # a from-connector on a time the grammar did not read (점심부터, 저녁 이후)
+    if unread_start and not (ends and suggest):   # only a suggestion may start at the day's start when the end is read (R23)
         return None
     day_only = bool(words) and not attached and not starts and not days_before
     if len(starts) + len(days_before) + day_only > 1 or len(ends) > 1:
@@ -134,7 +135,7 @@ def _window(part: str, exam: datetime, inherited_day: str | None) -> tuple[datet
         start = base[next(iter(words))]
         if "전날" in words:
             end = d0
-    elif ends and default_day:
+    elif ends and default_day and suggest:
         start = base[default_day]
     else:
         return None
@@ -167,7 +168,7 @@ def _clause(source_id: str, part: str, exam: datetime, inherited_day: str | None
         return None
     if not foods and not fast:
         return None
-    window = _window(part, exam, inherited_day)
+    window = _window(part, exam, inherited_day, direction == "suggest")
     return Clause(source_id, part, direction, foods, *window) if window else None
 
 

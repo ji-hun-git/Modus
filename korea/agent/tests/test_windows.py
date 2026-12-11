@@ -166,3 +166,12 @@ def test_a_connector_without_a_time_the_grammar_read_yields_nothing():
         assert _spans(sentence) == [], sentence
     assert _spans("검사 전날 정오부터 금식하십시오.")[0][2] == "11-19T12:00"
     assert _spans("검사 전날 낮 12시부터 금식하십시오.")[0][2] == "11-19T12:00"
+
+
+def test_unread_start_only_allowed_for_a_suggestion():
+    # R23: an early "only water since 00:00" would wrongly forbid breakfast, so restrict / only / 금식 need a read start
+    assert _spans("검사 전날 점심부터 물이나 맑은 음료만 드실 수 있고 17시까지만 드십시오.") == []
+    assert _spans("검사 전날 점심부터 금식하시되 17시까지만 드십시오.") == []
+    assert _spans("검사 전날 점심부터 김은 피해 주시되 17시까지만 피해 주십시오.") == []
+    assert _spans("검사 전날 17시까지만 금식하십시오.") == []
+    assert _spans("검사 전날 점심부터 흰죽을 드시되 17시까지만 드십시오.") == [("suggest", ("흰죽",), "11-19T00:00", "11-19T17:00")]
