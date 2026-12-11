@@ -402,7 +402,14 @@ const AgentBoard=(()=>{
       }finally{ui.busy=false;sync();}
     });
     draw();
-    return {node:root,update(state){last={decisions:Array.isArray(state?.decisions)?state.decisions:[]};draw();}};
+    // A locked workspace keeps nothing of the last one: not its rows, nor this page's replies and the questions asked.
+    function reset() {
+      last={decisions:[]};fresh.length=0;
+      for(const id of Object.keys(sent))delete sent[id];
+      ui.selected="";ui.chosen=false;announce.textContent="";
+      draw();
+    }
+    return {node:root,update(state){last={decisions:Array.isArray(state?.decisions)?state.decisions:[]};draw();},reset};
   }
 
   async function sendChat(message) {
@@ -435,7 +442,7 @@ const AgentBoard=(()=>{
         // The record is as closed as the workspace: the request adds the token, and a locked workspace gets no state.
         const response=typeof Device==="undefined"?{ok:false,status:401}:await Device.request("/agent/state",{method:"GET"});
         if(response.status===401){
-          if(seq===request){message(body,LOCKED,load);status.textContent=LOCKED;}
+          if(seq===request){chat.reset();message(body,LOCKED,load);status.textContent=LOCKED;}
           return;
         }
         if(!response.ok)throw Error(String(response.status));

@@ -266,6 +266,9 @@ test("a draft or a proposal still waiting can be answered; an answered, replaced
   assert.equal(by("a3").proposal.statusLabel,"근거가 바뀌어 보내지 않음");
   assert.equal(by("a3").proposal.status,"superseded");
   assert.equal(by("p1").proposal.statusLabel,"승인 대기");
+  // every earlier record of that proposal reads as history too: no 승인 대기 and no buttons
+  assert.equal(by("p2").proposal.statusLabel,"이후 근거가 바뀌어 대체됨");
+  assert.equal(by("p2").proposal.status,"superseded");
   assert.equal(by("p3").proposal.statusLabel,"기록에 들어감");
   assert.doesNotMatch(JSON.stringify([by("a3").proposal,by("a3").draft]),/승인 대기/);
 });
@@ -314,4 +317,12 @@ test("a conversation is titled from the person's first question kept in this pag
   assert.equal(long.title,"가".repeat(24)+"…");
   assert.equal(A.conversations({decisions:[state.decisions[0]]},{"chat-1":{text:"",photo:true}})[0].title,"새 대화 09:05");
   assert.equal(A.conversations({decisions:[{...state.decisions[0],at:"어제"}]},{})[0].title,"새 대화");
+});
+
+test("a chat photo's appointment proposal still waiting can be answered on the board",()=>{
+  const prop=status=>({day:"2026-12-18",time:"10:30",title:"합성 내과 외래",citation:{source_id:"photo:chat-1",quote:"12월 18일 10:30"},status});
+  const chatAsk=(id,status)=>row(id,"2026-12-11T09:00:00+09:00","chat_message",{decision:"ask",reason_code:"appointment_found",verified:true,
+    proposal:prop(status),chat:{conversation_id:"c-1",device:"phone",answer:[]}});
+  const log=A.logEntries({decisions:[chatAsk("chat-1","pending"),chatAsk("chat-2","approved")]});
+  assert.deepEqual(log.map(e=>[e.eventId,e.actionable,e.ref]),[["chat-2",false,"chat-2"],["chat-1",true,"chat-1"]]);
 });

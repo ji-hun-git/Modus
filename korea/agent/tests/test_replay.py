@@ -207,7 +207,12 @@ def test_tracing_needs_the_trace_flag(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("LANGSMITH_API_KEY", "x")
     assert replay._langsmith() is False and "LANGSMITH_TRACING" not in os.environ  # a key alone is not consent
     assert replay._langsmith(trace=True) is True and os.environ["LANGSMITH_TRACING"] == "true"
-    monkeypatch.delenv("LANGSMITH_TRACING")
+    del os.environ["LANGSMITH_TRACING"]  # not monkeypatch.delenv: its undo would put "true" back after the cleanup
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")  # a flag exported in the shell is not consent either
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+    assert replay._langsmith() is False
+    assert (os.environ["LANGSMITH_TRACING"], os.environ["LANGCHAIN_TRACING_V2"]) == ("false", "false")
+    del os.environ["LANGSMITH_TRACING"], os.environ["LANGCHAIN_TRACING_V2"]
     args = build_parser().parse_args(["replay", "--persona", str(PERSONA)])
     assert args.trace is False
     assert build_parser().parse_args(["replay", "--persona", str(PERSONA), "--trace"]).trace is True

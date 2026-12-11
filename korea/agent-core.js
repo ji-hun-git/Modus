@@ -36,6 +36,7 @@ const AgentCore=(()=>{
   const itemStates={record_match:"기록과 겹침",may_contain:"혼입 표시",label_interaction:"약 설명서",instruction_window:"안내문 기간",
     agent_guess:"추정",instruction_suggests:"안내문 문장",unreadable:"읽지 못함",no_overlap_printed:"표시에서 겹침 못 찾음"};
   const MODEL_ITEM="에이전트 추정",MODEL_SENTENCE="에이전트 문장",MODEL_MARK="(에이전트 문장)";
+  const REPLACED="이후 근거가 바뀌어 대체됨";
   const BARCODE_NOTE="바코드 조회 응답의 원재료 줄에는 알레르기 표시란과 혼입 문구가 없습니다.";
   const STRUCTURAL=new Set(["HAS","ASSERTS"]);
   // Codes come from stored records: look up own keys only, and show anything unknown as written.
@@ -158,12 +159,13 @@ const AgentCore=(()=>{
 
   // An appointment the agent found: when and what, who decides it, how it will be told, and where the sentence is.
   // A proposal whose approval row is superseded keeps status "pending" in storage; it is shown as superseded only.
-  function proposalView(proposal,tier,approval) {
+  // Every earlier record of such a proposal (`replaced`) reads as history, never as still waiting.
+  function proposalView(proposal,tier,approval,replaced) {
     const p=object(proposal);
     if(!Object.keys(p).length)return null;
-    const superseded=text(approval)==="superseded",status=superseded?"superseded":text(p.status);
+    const superseded=text(approval)==="superseded",history=replaced&&!superseded,status=superseded||history?"superseded":text(p.status);
     return {title:text(p.title),when:[text(p.day),text(p.time)].filter(Boolean).join(" "),status,
-      statusLabel:superseded?approvalLabel("superseded"):proposalLabel(p.status),tier:text(tier),tierLabel:tierLabel(tier),citations:quotes([p.citation])};
+      statusLabel:superseded?approvalLabel("superseded"):history?REPLACED:proposalLabel(p.status),tier:text(tier),tierLabel:tierLabel(tier),citations:quotes([p.citation])};
   }
 
   // The items of a photo answer, each with its state label; the model's own estimates carry the 에이전트 추정 tag.
@@ -224,6 +226,7 @@ const AgentCore=(()=>{
     const rows=list(state?.decisions).filter(r=>r&&typeof r==="object");
     const subject=r=>text(r.decision?.event_id)||text(r.event_id);
     const lastIndex=new Map(rows.map((r,i)=>[subject(r),i]));
+    const supersededSubjects=new Set(rows.filter(r=>text(r.decision?.approval)==="superseded").map(subject));
     return rows.map((r,i)=>{
       const d=r.decision&&typeof r.decision==="object"?r.decision:{},kind=decisionKind(d.decision),shown=!refused(d);
       const later=lastIndex.get(subject(r))>i;
@@ -231,13 +234,13 @@ const AgentCore=(()=>{
       const draft=shown&&(text(d.kakao_draft)||text(d.approval))?{text:text(d.kakao_draft),approval:text(d.approval),
         approvalLabel:approvalLabel(d.approval,d.sent_via),sendMode:text(state?.send_mode)}:null;
       // Only the latest record of a draft or a proposal still waiting can be answered; a superseded one never.
-      const waiting=shown&&text(d.approval)!=="superseded"&&(text(d.approval)==="pending"||object(d.proposal).status==="pending");
+      const waiting=shown&&!supersededSubjects.has(subject(r))&&(text(d.approval)==="pending"||object(d.proposal).status==="pending");
       return {index:i,eventId:text(r.event_id),at:when(r.at),type:text(r.type),typeLabel:eventTypeLabel(r.type),
         kind:text(d.decision),kindLabel:kind.label,tone:kind.tone,reasonCode:text(d.reason_code),reasonLabel:reasonLabel(d.reason_code),
         gate:text(d.gate),gateLabel:gateLabel(d.gate),tier:text(d.tier),tierLabel:tierLabel(d.tier),
-        note:shown&&list(d.note).length?noteSections(d.note,d.card?.body):null,proposal:shown?proposalView(d.proposal,d.tier,d.approval):null,
+        note:shown&&list(d.note).length?noteSections(d.note,d.card?.body):null,proposal:shown?proposalView(d.proposal,d.tier,d.approval,supersededSubjects.has(subject(r))):null,
         target:subject(r)!==text(r.event_id)?subject(r):"",card,draft,ref:subject(r),
-        verified:d.verified===true,compact:kind.tone==="silent",updatedLater:later,actionable:waiting&&!later&&text(r.type)!=="chat_message",
+        verified:d.verified===true,compact:kind.tone==="silent",updatedLater:later,actionable:waiting&&!later,
         path:evidencePath(r,state?.tree)};
     }).reverse();
   }

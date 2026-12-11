@@ -61,21 +61,38 @@ def configure_tracing(trace):
         for name in ("LANGSMITH_TRACING", "LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING"):
             if name == "LANGSMITH_TRACING" or name in os.environ:
                 os.environ[name] = "false"
-    if os.environ.get("LANGSMITH_TRACING", "").strip().lower() != "true":
+    flags = [os.environ[n].strip().lower() for n in ("LANGSMITH_TRACING", "LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING") if n in os.environ]
+    if not flags or any(f != "true" for f in flags):  # any off switch wins
         return "LangSmith tracing: off"
     hidden = all(os.environ.get(n, "").strip().lower() == "true" for n in ("LANGSMITH_HIDE_INPUTS", "LANGSMITH_HIDE_OUTPUTS"))
     return "LangSmith tracing: on (inputs and outputs %s)" % ("hidden" if hidden else "shown")
 
 
-def visible_chat(row, prefix):
-    """A decision row this workspace may see: every proactive row, and chat rows only of its own conversations."""
-    if row["type"] != "chat_message":
-        return True
-    chat = row["decision"].get("chat") or {}
-    return str(chat.get("conversation_id", "")).startswith(prefix + "-")
+def scope_rows(rows, prefix):
+    """The decision rows one workspace may see, by subject and not by row type: every proactive row, its own chat
+    turns, and what was recorded about them. Hidden are rows whose chat turn belongs to another workspace (or to none,
+    an older unprefixed row), rows that answer such a chat row, and every row recorded by the same event as one of
+    those (an approval's code card). A visible chat turn shows the person's own conversation id."""
+    own = prefix + "-"
+
+    def foreign(r):
+        chat = r["decision"].get("chat")
+        if chat is None:
+            return r["type"] == "chat_message"
+        return not str(chat.get("conversation_id", "")).startswith(own)
+
+    hidden_subjects = {r["decision"]["event_id"] for r in rows if foreign(r)}
+    hidden = [r for r in rows if foreign(r) or r["decision"]["event_id"] in hidden_subjects]
+    hidden_events = {r["event_id"] for r in hidden}
+    kept = [r for r in rows if r["event_id"] not in hidden_events and not foreign(r) and r["decision"]["event_id"] not in hidden_subjects]
+    for r in kept:
+        chat = r["decision"].get("chat")
+        if chat:
+            chat["conversation_id"] = chat["conversation_id"][len(own):]
+    return kept
 
 
-def agent_state(path, owner=None):
+def agent_state(path, owner):
     """The agent's health tree, decision log and per-branch summary, read without writing; no file is an empty tree.
     Chat rows are those of `owner` only, shown under the person's own conversation ids."""
     state = {"tree": {"nodes": [], "edges": []}, "decisions": [], "branches": [], "send_mode": SEND_MODE}
@@ -100,11 +117,7 @@ def agent_state(path, owner=None):
             days["source:" + source.source_id] = source.recorded_day
     finally:
         tree.close()
-    prefix = owner_prefix(owner)
-    state["decisions"] = [r for r in state["decisions"] if visible_chat(r, prefix)]
-    for row in state["decisions"]:
-        if row["type"] == "chat_message" and row["decision"].get("chat"):
-            row["decision"]["chat"]["conversation_id"] = row["decision"]["chat"]["conversation_id"][len(prefix) + 1:]
+    state["decisions"] = scope_rows(state["decisions"], owner_prefix(owner))
     for node in state["tree"]["nodes"]:  # current source nodes carry their recorded day (e.g. a screening case's FIT day)
         if node["id"] in days:
             node["day"] = days[node["id"]]
@@ -171,7 +184,7 @@ def approve_reply(agent_db, make_runner, packet, owner):
     prefix = owner_prefix(owner)
     tree = open_tree(agent_db)
     try:
-        rows = [r["decision"] for r in tree.decisions() if r["decision"]["event_id"] == ref and visible_chat(r, prefix)]
+        rows = [r["decision"] for r in scope_rows(tree.decisions(), prefix) if r["decision"]["event_id"] == ref]
         if not rows:
             raise ApprovalRefused(404)
         base = _open_decision([decision_from_dict(d) for d in rows])
@@ -187,7 +200,7 @@ def approve_reply(agent_db, make_runner, packet, owner):
     if not out:
         raise ApprovalRefused(409)  # the pipeline refused it (a stale or unverified row, or a send that failed)
     row = out[0]
-    return {"approval": row.approval, "sent_via": row.sent_via, "card": dataclasses.asdict(row.card) if row.card else None}
+    return {"approval": row.approval, "sent_via": row.sent_via, "proposal": row.proposal.status if row.proposal else "", "card": dataclasses.asdict(row.card) if row.card else None}
 
 
 def chat_reply(agent_db, make_runner, message, owner):

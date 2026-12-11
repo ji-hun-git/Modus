@@ -67,16 +67,21 @@ def _langsmith(trace: bool = False, persona: Path | None = None) -> bool:
     """Whether this run will send traces to LangSmith, read from the current and the legacy LangChain variables.
 
     Tracing is opt-in. A tracing flag set to anything but true is an off switch: the answer is False and the
-    environment is left untouched. Otherwise a flag the person set to true is their own consent, and an API key
-    (LANGSMITH_API_KEY or legacy LANGCHAIN_API_KEY) turns tracing on only with `trace` (the --trace flag). The project
+    environment is left untouched. Tracing turns on only with `trace` (the --trace flag): without it every present
+    flag is set to false. With it, a flag already true or an API key (LANGSMITH_API_KEY or legacy LANGCHAIN_API_KEY)
+    turns it on. The project
     defaults to LANGCHAIN_PROJECT, then modus-health-agent. Traces carry what the agent reads, so outside the
     synthetic persona (korea/fixtures/persona) LANGSMITH_HIDE_INPUTS and LANGSMITH_HIDE_OUTPUTS default to true.
     """
-    values = [os.environ[name].strip().lower() for name in TRACING_FLAGS if name in os.environ]
-    if any(value != "true" for value in values):
+    present = [name for name in TRACING_FLAGS if name in os.environ]
+    if not trace:  # no --trace, no tracing: a flag exported in the shell is switched off for this run
+        for name in present:
+            os.environ[name] = "false"
+        return False
+    if any(os.environ[name].strip().lower() != "true" for name in present):
         return False
     key = os.environ.get("LANGSMITH_API_KEY") or os.environ.get("LANGCHAIN_API_KEY")
-    if not (values or (trace and key)):
+    if not (present or key):
         return False
     if key and trace:
         os.environ["LANGSMITH_TRACING"] = "true"

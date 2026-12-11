@@ -348,8 +348,9 @@ test("a proposal still waiting offers the buttons; a superseded one shows only t
   Board.render(gone,{...state,decisions:[ask("e30","2026-12-11T09:00:00+09:00","source_arrived",{}),
     ask("a1","2026-12-11T09:10:00+09:00","approval",{approval:"superseded"})]});
   assert.equal(byClass(gone,"agent-actions").length,0);
-  const [newest]=byClass(gone,"agent-proposal");  // the log is newest first; the earlier record keeps what it said then
+  const [newest,earlier]=byClass(gone,"agent-proposal");  // the log is newest first
   assert.equal(flat(newest).includes("승인 대기"),false);
+  assert.equal(flat(earlier).includes("승인 대기"),false);  // the earlier record reads as history too
   assert.match(flat(byClass(newest,"agent-proposal-status")[0]),/^근거가 바뀌어 보내지 않음$/);
   assert.equal(byClass(newest,"agent-proposal-status")[0].dataset.status,"superseded");
 });
@@ -440,4 +441,40 @@ test("the workspace may read the agent state and answer approvals through its ow
   const device=fs.readFileSync(path.join(__dirname,"device.js"),"utf8");
   assert.match(device,/agent\\\/state/);
   assert.match(device,/agent\\\/approve/);
+});
+
+test("a locked read clears the conversation, the page-local questions and the announcement",async()=>{
+  const board=doc.createElement("section"),nav=doc.createElement("button");
+  nav.setAttribute("aria-current","page");board.hidden=true;
+  const page={createElement:doc.createElement,getElementById:id=>({agentBoard:board,healthNav:nav})[id],activeElement:null};
+  global.MutationObserver=class{observe(){}};
+  const settle=()=>new Promise(resolve=>setImmediate(resolve));
+  const answers=[{ok:true,status:200,json:async()=>({...state,decisions:[chatRow("chat-k1","c-1","phone",{decision:"act",reason_code:"chat_answer",
+    card:{title:"지난 답변 제목",body:"",next_step:""}})]})},{ok:false,status:401}];
+  try{
+    await withDevice(async()=>answers.shift(),async()=>{
+      Board.start(page);await settle();
+      assert.equal(all(byClass(board,"agent-conversations")[0],n=>n.tagName==="BUTTON").length,1);
+      assert.equal(byClass(board,"agent-bubble").length>0,true);
+      const [again]=all(byClass(board,"agent-head")[0],n=>n.tagName==="BUTTON");
+      again.listeners.click();await settle();
+      assert.match(flat(board),/내 작업 공간을 먼저 열어 주세요/);
+      assert.equal(all(byClass(board,"agent-conversations")[0],n=>n.tagName==="BUTTON").length,0);
+      assert.equal(byClass(board,"agent-bubble").length,0);
+      assert.doesNotMatch(flat(board),/지난 답변 제목/);
+    });
+  }finally{delete global.MutationObserver;}
+});
+
+test("resetting the chat panel forgets what this page remembered",async()=>{
+  const panel=Board.chatPanel(doc,{send:async body=>({event_id:"chat-r1",at:"2026-12-11T09:05:00+09:00",decision:"act",reason_code:"chat_answer",
+    card:{title:"기록에서 찾은 내용",body:"",next_step:""},query:null,chat:{conversation_id:body.conversation_id,device:"phone",hud:[],answer:[]}})});
+  const [form]=all(panel.node,n=>n.tagName==="FORM"),[text]=all(panel.node,n=>n.tagName==="TEXTAREA");
+  text.value="비밀 질문";
+  await form.listeners.submit({preventDefault(){}});
+  assert.match(flat(panel.node),/비밀 질문/);
+  panel.reset();
+  assert.doesNotMatch(flat(panel.node),/비밀 질문|기록에서 찾은 내용/);
+  assert.equal(byClass(panel.node,"agent-bubble").length,0);
+  assert.equal(byClass(panel.node,"agent-chat-announce")[0].textContent,"");
 });

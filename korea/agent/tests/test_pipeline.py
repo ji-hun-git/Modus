@@ -991,3 +991,10 @@ def test_an_exempt_same_day_note_still_counts_toward_the_cap(tmp_path):
     x11 = dataclasses.replace(_TIMELINE["e11"], event_id="x11", at="2026-11-20T10:00:00+09:00")
     [d] = run_more(pipe, [x11])
     assert (d.reason_code, d.tier, d.approval) == ("new_result", "digest", "")  # the note was counted
+
+
+def test_the_board_and_the_cards_use_the_same_model_mark():
+    import re
+    from korea.agent import cards
+    js = (Path(__file__).resolve().parents[2] / "agent-core.js").read_text(encoding="utf-8")
+    assert re.search(r'MODEL_MARK="([^"]+)"', js).group(1) == cards.MODEL_MARK.strip()

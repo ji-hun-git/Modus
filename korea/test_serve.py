@@ -2,6 +2,7 @@
 from functools import partial
 import base64
 from datetime import datetime, timedelta, timezone
+import dataclasses
 import hashlib
 import http.client
 import json
@@ -19,6 +20,11 @@ from .public_tests import TestCatalog
 from .serve import Workspace, WorkspaceServer
 
 
+class QuietWorkspace(Workspace):
+    def log_message(self, *args):  # the request log is noise in a test run
+        pass
+
+
 # Chat runs the agent pipeline, which needs the agent environment (.venv-agent); the plain service check lacks it.
 AGENT = importlib.util.find_spec("langchain_core") is not None
 needs_agent = unittest.skipUnless(AGENT, "chat needs the agent environment")
@@ -30,7 +36,7 @@ class ServeBoundaryTest(unittest.TestCase):
         self.agent_db = Path(self.tmp.name) / "agent" / "agent.sqlite3"
         self.device = DeviceStore(Path(self.tmp.name) / "device.sqlite3")
         self.device.sessions["test-token"] = ("owner", time.monotonic() + 600)
-        handler = partial(Workspace, directory=Path(__file__).resolve().parent, catalog=Catalog(None, offline=True),
+        handler = partial(QuietWorkspace, directory=Path(__file__).resolve().parent, catalog=Catalog(None, offline=True),
                           test_catalog=TestCatalog(None, offline=True), device=self.device, agent_db=self.agent_db)
         self.server = WorkspaceServer(("127.0.0.1", 0), handler)
         self.port = self.server.server_port
@@ -373,7 +379,8 @@ class ServeBoundaryTest(unittest.TestCase):
         response = self.approve("e04")
         self.assertEqual(response.status, 200)
         reply = json.loads(response.body)
-        self.assertEqual(set(reply), {"approval", "sent_via", "card"})
+        self.assertEqual(set(reply), {"approval", "sent_via", "card", "proposal"})
+        self.assertEqual(reply["proposal"], "")
         self.assertEqual((reply["approval"], reply["sent_via"]), ("approved", "dry_run"))
         self.assertEqual(reply["card"]["title"], "안내문이 복용약을 언급합니다")
         [line] = [json.loads(x) for x in self.outbox_lines()]
@@ -468,6 +475,96 @@ class ServeBoundaryTest(unittest.TestCase):
             self.assertEqual(serve.configure_tracing(True), "LangSmith tracing: on (inputs and outputs hidden)")  # asked for
             self.assertEqual(os.environ["LANGSMITH_TRACING"], "true")
             self.assertEqual((os.environ["LANGSMITH_HIDE_INPUTS"], os.environ["LANGSMITH_HIDE_OUTPUTS"]), ("true", "true"))  # real records
+
+    def write_chat_proposal(self, owner, chat_id="chat-aa"):
+        """A chat photo of `owner` that proposed an appointment, waiting for a person's answer."""
+        from .agent.model import Card, ChatTurn, Citation, Decision, Event, Fact, Proposal, Quote, Source
+        from .agent.tree import open_tree
+        quote = "다음 외래 2026.12.18(금) 10:30 합성 내과"
+        self.photo_text = "합성 방문 사본입니다.\n" + quote + "\n"
+        self.photo_source = Source(source_id="photo:" + chat_id, branch="hospital", title="합성 방문 사본", issuer="합성한빛병원",
+                                   text=self.photo_text, recorded_day="2026-12-11", identity=("photo", "visit", chat_id), raw_format="photo", facts=())
+        cite = Citation("photo:" + chat_id, quote)
+        tree = open_tree(self.agent_db)
+        try:
+            tree.upsert(self.photo_source, "2026-12-11T09:00:00+09:00")
+            tree.record_decision(Event(chat_id, "2026-12-11T09:00:00+09:00", "chat_message"), Decision(
+                chat_id, "ask", "appointment_found", gate="chat", citations=[cite], verified=True,
+                card=Card("일정 확인 요청: 합성 내과 외래 (2026-12-18 10:30)", "본문", "맞으면 보드에서 승인해 주십시오."),
+                proposal=Proposal("2026-12-18", "10:30", "합성 내과 외래", cite),
+                chat=ChatTurn(self.prefix(owner) + "-c-1", "phone")))
+        finally:
+            tree.close()
+        return chat_id
+
+    def test_a_chat_photo_proposal_is_answered_by_its_owner_and_leaves_no_trace_for_another_workspace(self):
+        self.write_chat_proposal("owner")
+        other = self.other_workspace()
+        self.assertEqual(self.approve("chat-aa", token=other).status, 404)  # not even known to exist
+        reply = json.loads(self.approve("chat-aa").body)
+        self.assertEqual((reply["proposal"], reply["approval"]), ("approved", ""))
+        self.assertEqual(self.approve("chat-aa", "reject").status, 409)
+        self.assertEqual(self.approve("chat-aa", token=other).status, 404)  # answered, and still no oracle
+        theirs = self.own("/agent/state", other)
+        self.assertEqual(theirs.status, 200)
+        self.assertEqual(json.loads(theirs.body)["decisions"], [])  # the tree is the shared demo tree; the decision log is not
+        self.assertNotIn(self.prefix("owner").encode(), theirs.body)
+        mine = self.own("/agent/state")
+        self.assertNotIn(self.prefix("owner").encode(), mine.body)  # the prefix never leaves, wherever a chat turn appears
+        rows = json.loads(mine.body)["decisions"]
+        self.assertEqual([r["decision"]["chat"]["conversation_id"] for r in rows], ["c-1", "c-1"])
+        self.assertEqual([r["decision"]["proposal"]["status"] for r in rows], ["pending", "approved"])
+
+    def test_a_chat_photo_proposal_that_went_stale_is_superseded_for_its_owner_only(self):
+        from .agent.tree import open_tree
+        self.write_chat_proposal("owner")
+        tree = open_tree(self.agent_db)
+        try:  # the photo is read again and no longer holds the line
+            tree.upsert(dataclasses.replace(self.photo_source, text="합성 방문 사본입니다.\n일정 없음\n"), "2026-12-11T09:30:00+09:00")
+        finally:
+            tree.close()
+        other = self.other_workspace()
+        reply = json.loads(self.approve("chat-aa").body)
+        self.assertEqual((reply["approval"], reply["proposal"]), ("superseded", "pending"))
+        mine = json.loads(self.own("/agent/state").body)["decisions"]
+        self.assertEqual(len(mine), 3)  # the proposal, its superseded record and the code card
+        self.assertTrue(any("합성 내과" in json.dumps(r, ensure_ascii=False) for r in mine))
+        theirs = self.own("/agent/state", other)
+        self.assertEqual(json.loads(theirs.body)["decisions"], [])
+        self.assertNotIn("합성 내과".encode("utf-8"), theirs.body)
+        self.assertEqual(self.approve("chat-aa", token=other).status, 404)
+
+    @needs_agent
+    def test_a_draft_that_went_stale_before_approval_answers_superseded(self):
+        from .agent.tree import open_tree
+        self.write_agent_tree()
+        from .agent.model import Fact, Source
+        tree = open_tree(self.agent_db)
+        try:
+            tree.upsert(Source(source_id="fhir:DocumentReference/prep-1", branch="hospital", title="합성 장정결 안내문", issuer="합성한빛병원",
+                               text="합성 자료입니다.\n바뀐 안내문입니다.\n", recorded_day="2026-11-12",
+                               identity=("fhir", "DocumentReference", "prep-1"), raw_format="fhir-r4", facts=()), "2026-11-12T09:00:00+09:00")
+        finally:
+            tree.close()
+        response = self.approve("e04")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(json.loads(response.body)["approval"], "superseded")
+        self.assertEqual(self.outbox_lines(), [])
+        self.assertEqual(self.approve("e04").status, 409)
+
+    def test_the_agent_state_reader_needs_an_owner(self):
+        from . import serve
+        with self.assertRaises(TypeError):
+            serve.agent_state(self.agent_db)
+
+    def test_tracing_status_says_off_when_an_explicit_legacy_off_switch_wins(self):
+        import os
+        from . import serve
+        with mock.patch.dict(os.environ, {"LANGCHAIN_TRACING_V2": "false"}):
+            for name in ("LANGSMITH_TRACING", "LANGSMITH_HIDE_INPUTS", "LANGSMITH_HIDE_OUTPUTS"):
+                os.environ.pop(name, None)
+            self.assertEqual(serve.configure_tracing(True), "LangSmith tracing: off")
+            self.assertEqual(os.environ["LANGCHAIN_TRACING_V2"], "false")
 
 
 if __name__ == "__main__":
