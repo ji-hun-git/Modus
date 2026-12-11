@@ -15,7 +15,7 @@ from typing import Literal
 
 from .cards import MODEL_MARK, CardRenderer
 from .sources.foodsafety import LEAD, NOTE
-from .lexicon import GLASSES_BANNED, LABEL_FOOD_WORDS, norm, split_cross_contact, tokens
+from .lexicon import GLASSES_BANNED, LABEL_FOOD_WORDS, norm, read_text_of, split_cross_contact, tokens
 from .model import Card, Citation, QueryAnswer, QueryItem, Source, Tree
 from .rules import NOT_AN_ALLERGY_NOW
 from .sources._common import ALLERGENS, ALLERGEN_TABLE, code_allergen_ids, instruction_lines, lines_with_offsets, token_allergens
@@ -205,6 +205,7 @@ def read_lines(texts: dict[int, str], ids: dict) -> list[Hit]:
     declared: list[Hit] = []
     cross: list[Hit] = []
     for n, text in texts.items():
+        text = read_text_of(text)
         spans, words = split_cross_contact(text)
         for a, b in spans:
             declared += [dataclasses.replace(h, line=n, kind="contains") for h in _hits(text[a:b], ids)]

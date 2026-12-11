@@ -39,6 +39,34 @@ CROSS_NEGATED = (re.compile(r"\s*(?:을|를)?\s*사용한\s*제품과\s*같은\s
                  re.compile(r"\s*혼입\s*(?:가능성?\s*(?:이\s*|은\s*)?없(?:음|습니다|어요)?|(?:되?지|될\s*수\s*있지)\s*않(?:음|습니다|아요)?)\.?"))
 _OPENING = re.compile(r"(?:이|본)\s*제품은")
 
+# R120: label fields (K1) that are not about ingredients: a line whose label (the text before the first : or ：, spaces
+# removed) starts with one of these is not read for allergen words (제조원: 밀양식품, 보관방법: 우유 코너). Closed list.
+NON_INGREDIENT_LABELS = ("제조원", "제조사", "제조업소", "제조일", "제조연월일", "판매원", "판매사", "판매업소", "유통전문판매원",
+                         "수입원", "수입판매원", "수입자", "수입업소", "업소명", "소재지", "주소", "보관", "유통기한", "소비기한",
+                         "품질유지기한", "반품", "교환", "고객", "소비자상담", "상담", "문의", "전화", "내용량", "중량", "용량",
+                         "식품유형", "품목보고번호", "영양")
+# A word that says the thing before it is absent: an allergen word with one of these in its list item is neither
+# declared nor may-contain (우유 무첨가, 땅콩 없음, 밀 프리).
+ABSENCE_WORDS = ("무첨가", "없음", "프리", "불포함", "미포함", "무함유", "미함유", "미사용", "不使用")
+
+
+def read_text_of(line: str) -> str:
+    """The line as read for allergen words, same length as the printed line: "" when its label is a non-ingredient field
+    (NON_INGREDIENT_LABELS), else the line with every list item that holds an absence word blanked. Both the notification
+    path (labels.parse_food) and the photo path (glasses.read_lines) read a label line through this."""
+    head = re.split(r"[:：]", line, maxsplit=1)
+    if len(head) == 2 and re.sub(r"\s+", "", head[0]).startswith(NON_INGREDIENT_LABELS):
+        return ""
+    out, level, begin = list(line), 0, 0
+    for i, ch in enumerate([*line, ","]):
+        if i < len(line):
+            level += (ch in "(（") - (ch in ")）")
+        if i == len(line) or (ch in ",，、·/" and level <= 0):
+            if any(w in line[begin:i] for w in ABSENCE_WORDS):
+                out[begin:i] = " " * (i - begin)
+            begin = i + 1
+    return "".join(out)
+
 
 def split_cross_contact(line: str) -> tuple[list[tuple[int, int]], list[tuple[int, int, int]]]:
     """Read one label line in two kinds of span: ([declaration spans (start, end)], [cross-contact word spans (start, end,

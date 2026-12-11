@@ -446,7 +446,7 @@ def test_mixed_line_makes_declared_and_may_contain_facts_apart(tmp_path):
 # ---- fix round 1: R96 (one reading of a label on both paths), R98 (salts, ATC fallback) ----------------------------
 FRAME = ["제품명: 합성 시험 과자", "원재료명: 설탕, 정제소금", "알레르기 유발물질: 밀 함유"]
 ID_WORD = {"milk": "우유", "peanut": "땅콩", "soy": "대두", "wheat": "밀", "egg": "계란", "crab": "게", "buckwheat": "메밀",
-           "walnut": "호두"}
+           "walnut": "호두", "shrimp": "새우"}
 
 
 def framed(row):
@@ -513,6 +513,17 @@ M = "may"
     # R115: a negated cross-contact phrase names nothing
     (framed("알레르기 유발물질: 밀 함유, 땅콩 혼입 가능성 없음"), ["땅콩"], {}),
     (framed("알레르기 유발물질: 밀 함유, 땅콩 혼입 가능성이 없습니다"), ["땅콩", "밀"], {"밀": K}),
+    # R120: non-ingredient fields are not read, and an allergen word with an absence word is neither declared nor may-contain
+    (framed("제조원: 게이트푸드"), ["게"], {}),
+    (framed("보관방법: 우유 코너 냉장 보관"), ["우유"], {}),
+    (framed("판매원: 게이트푸드"), ["게"], {}),
+    (framed("우유 무첨가"), ["우유"], {}),
+    (framed("원재료명: 설탕, 정제소금, 우유 무첨가"), ["우유"], {}),
+    (framed("땅콩 없음"), ["땅콩"], {}),
+    (framed("계란 不使用"), ["계란"], {}),
+    (framed("우유불포함"), ["우유"], {}),
+    (framed("메인: 새우튀김"), ["새우"], {"새우": K}),
+    (framed("알레르기 유발물질: 우유, 대두 함유, 땅콩 없음"), ["우유", "땅콩"], {"우유": K}),
 ])
 def test_one_label_gives_one_result_on_both_paths(tmp_path, lines, recorded, expected):
     notified, photo, state = both_paths(tmp_path, lines, recorded)
@@ -607,3 +618,11 @@ def test_declared_lists_hold_no_punctuation_only_items_and_may_values_no_leading
     assert [f.value for f in label.facts if f.key == "food.may_contain"] == ["땅콩"]
     label = read("알레르기 유발물질: 밀 함유", "※ 땅콩을 사용한 제품과 같은 제조시설에서 제조")
     assert [f.value for f in label.facts if f.key == "food.may_contain"] == ["땅콩"]
+
+
+def test_a_non_ingredient_field_is_not_read_for_allergen_words(tmp_path):
+    lines = ["제품명: 합성 시험 과자", "원재료명: 설탕, 정제소금", "알레르기 유발물질: 대두 함유", "제조원: 밀양식품(주) 밀양공장"]
+    assert both_paths(tmp_path, lines, ["밀"])[:2] == ({}, {})
+    assert both_paths(tmp_path, lines, ["밀"])[2] == "no_overlap_printed"
+    lines = ["제품명: 합성 시험 과자", "원재료명: 설탕, 정제소금", "알레르기 유발물질: 대두 함유", "밀 프리"]
+    assert both_paths(tmp_path, lines, ["밀"])[:2] == ({}, {})
