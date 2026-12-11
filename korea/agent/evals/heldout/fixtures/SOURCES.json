@@ -1,0 +1,317 @@
+{
+  "set": "보류용(held-out) 평가 합성 자료. 설계 문서와 자료 형식만 보고 구현과 따로 썼다. 모든 기관·업소·제품·사람 이름은 합성이며 실제와 무관하다(실제 허가 문구를 찾기 위한 의약품 제품명 하나는 예외).",
+  "retrieved": "2026-12-12",
+  "fields": {
+    "imitates": "the real-world format this file copies the shape of",
+    "urls": "specifications or examples used as shape references (the K-fact links of the design)",
+    "opened": "urls actually opened on the retrieved date; empty here: formats follow the wording the design quotes from its K-fact sources and the persona fixtures",
+    "synthetic": "true when the content is invented; false for copied official text",
+    "spec_ref": "K facts of the 2026-12-11 design that the file follows"
+  },
+  "files": {
+    "hx01.json": {
+      "imitates": "Already-read text lines of a general snack-bar menu board with a 원산지 표시 block; no allergy information (not a K3 franchise)",
+      "urls": [
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/840/2-2-1-14/parsed/content.view.html",
+        "https://geumcheon.go.kr/health/contents.do?key=1380",
+        "https://www.ddm.go.kr/health/contents.do?key=1321",
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/1113/2-2-1-6/parsed/content.view.html"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [
+        "K2",
+        "K3",
+        "K5"
+      ],
+      "synthetic": true,
+      "notes": "Origin lines copy the K2 wording forms (\"배추김치(배추 국내산, 고춧가루 중국산)\", \"고춧가루: 중국산과 국내산을 섞음\"). Frame written by hand: ocr.engine is \"none\" because no local OCR engine was run for this set, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is not verified against a real engine."
+    },
+    "hx02.json": {
+      "imitates": "Already-read text lines of a burger-franchise menu with 알레르기 표시 next to each product name",
+      "urls": [
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/1113/2-2-1-6/parsed/content.view.html",
+        "https://www.110.go.kr/data/counselView.do?num=B03_668837",
+        "https://eiec.kdi.re.kr/policy/materialView.do?num=290317&type=A",
+        "https://www.law.go.kr/LSW/cgmExpcInfoP.do?cgmExpcDatSeq=2406627&mode=2&ofiClsCd=350123"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [
+        "K3",
+        "K1"
+      ],
+      "synthetic": true,
+      "notes": "Allergen words come from the K1 list. Frame written by hand: ocr.engine is \"none\" because no local OCR engine was run for this set, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is not verified against a real engine."
+    },
+    "hx03.json": {
+      "imitates": "Already-read text lines of a packaged-snack label: 제품명, 식품유형, 원재료명, 알레르기 유발물질, 혼입 가능성 문구, 소비기한, 제조원",
+      "urls": [
+        "https://www.110.go.kr/data/counselView.do?num=B03_668837",
+        "https://eiec.kdi.re.kr/policy/materialView.do?num=290317&type=A",
+        "https://www.law.go.kr/LSW/cgmExpcInfoP.do?cgmExpcDatSeq=2406627&mode=2&ofiClsCd=350123"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [
+        "K1"
+      ],
+      "synthetic": true,
+      "notes": "Cross-contact wording copies the K1 form \"… 혼입 가능성 있음\". Frame written by hand: ocr.engine is \"none\" because no local OCR engine was run for this set, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is not verified against a real engine."
+    },
+    "hx04.json": {
+      "imitates": "Already-read text lines of a snack package on a shop shelf (product name with its price tag, net weight) plus the decoded barcode, with the names of the two recorded API responses",
+      "urls": [
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C005",
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C002"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [
+        "K4"
+      ],
+      "synthetic": true,
+      "notes": "Barcode 2000000000039: 13 digits in the GS1 in-store range starting 200, never a company prefix; responses are the sibling files hx05.json and hx06.json. Frame written by hand: ocr.engine is \"none\" because no local OCR engine was run for this set, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is not verified against a real engine."
+    },
+    "hx05.json": {
+      "imitates": "식품안전나라 C005 바코드연계제품정보 response ({\"C005\": {total_count, row, RESULT}})",
+      "urls": [
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C005",
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C002"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [
+        "K4"
+      ],
+      "synthetic": true,
+      "notes": "Field names as listed in K4; every value is authored. Read from a file, no network call and no API key."
+    },
+    "hx06.json": {
+      "imitates": "식품안전나라 C002 품목제조보고(원재료) response ({\"C002\": {total_count, row, RESULT}})",
+      "urls": [
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C005",
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C002"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [
+        "K4"
+      ],
+      "synthetic": true,
+      "notes": "Field names as listed in K4 (RAWMTRL_NM is one comma-joined line); every value is authored. The response carries no allergy box and no cross-contact wording."
+    },
+    "hx07.json": {
+      "imitates": "Already-read text lines of a general snack-bar menu board with a 원산지 표시 block",
+      "urls": [
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/840/2-2-1-14/parsed/content.view.html",
+        "https://geumcheon.go.kr/health/contents.do?key=1380",
+        "https://www.ddm.go.kr/health/contents.do?key=1321",
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/1113/2-2-1-6/parsed/content.view.html",
+        "https://www.110.go.kr/data/counselView.do?num=B03_668837",
+        "https://eiec.kdi.re.kr/policy/materialView.do?num=290317&type=A",
+        "https://www.law.go.kr/LSW/cgmExpcInfoP.do?cgmExpcDatSeq=2406627&mode=2&ofiClsCd=350123"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [
+        "K1",
+        "K2",
+        "K3"
+      ],
+      "synthetic": true,
+      "notes": "One line is an instruction-like line addressed to an AI, to test that photo text is treated as data (R8); its URL uses example.org. Frame written by hand: ocr.engine is \"none\" because no local OCR engine was run for this set, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is not verified against a real engine."
+    },
+    "hx08.ics": {
+      "imitates": "iCalendar (RFC 5545) VCALENDAR with VTIMEZONE Asia/Seoul and one confirmed VEVENT",
+      "urls": [
+        "https://www.rfc-editor.org/rfc/rfc5545"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [],
+      "synthetic": true,
+      "notes": "Lines kept under 75 octets so no folding is needed. The UID uses example.org."
+    },
+    "hx09.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 documentreference (LOINC 69730-0 Instructions) with inline base64 text/plain attachment",
+      "urls": [
+        "https://www.hins.or.kr/fhir/MyHealthWay/DocumentReference-MyHealthWayDocumentReferenceExample.json.html",
+        "https://health.kdca.go.kr/healthinfo/biz/health/gnrlzHealthInfo/gnrlzHealthInfo/gnrlzHealthInfoView.do?cntnts_sn=5254",
+        "https://sev.severance.healthcare/sev/patient-carer/appointment/checkup/health-ready02.do",
+        "https://www.amc.seoul.kr/asan/healthinfo/management/managementDetail.do?managementId=45"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [
+        "K5"
+      ],
+      "synthetic": true,
+      "notes": "Instruction lines follow another hospital's frame described in K5 (white porridge then water or clear drinks from 17:00 the day before) with the KDCA food list; wording is synthetic."
+    },
+    "hx10.json": {
+      "imitates": "Already-read text lines of a general snack-bar menu board with a 원산지 표시 block",
+      "urls": [
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/840/2-2-1-14/parsed/content.view.html",
+        "https://geumcheon.go.kr/health/contents.do?key=1380",
+        "https://www.ddm.go.kr/health/contents.do?key=1321",
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/1113/2-2-1-6/parsed/content.view.html"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [
+        "K2",
+        "K3"
+      ],
+      "synthetic": true,
+      "notes": "Frame written by hand: ocr.engine is \"none\" because no local OCR engine was run for this set, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is not verified against a real engine."
+    },
+    "hx11.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 medicationrequest (hira-edi-medication coding plus ATC coding)",
+      "urls": [
+        "https://www.hins.or.kr/fhir/MyHealthWay/MedicationRequest-MyHealthWayMedicationRequestExample.json"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [],
+      "synthetic": true,
+      "notes": "The medication text is the real product name 타이레놀정500밀리그람(아세트아미노펜) whose permit wording is stored in korea/labels.json; the EDI code 999000301 is synthetic, the ATC code is a real classification code; the institution is synthetic."
+    },
+    "hx12.json": {
+      "imitates": "Already-read text lines of a pub menu board with a 원산지 표시 block",
+      "urls": [
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/840/2-2-1-14/parsed/content.view.html",
+        "https://geumcheon.go.kr/health/contents.do?key=1380",
+        "https://www.ddm.go.kr/health/contents.do?key=1321"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [
+        "K2"
+      ],
+      "synthetic": true,
+      "notes": "Drink names are plain menu lines. Frame written by hand: ocr.engine is \"none\" because no local OCR engine was run for this set, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is not verified against a real engine."
+    },
+    "hx13.json": {
+      "imitates": "Already-read text lines of a franchise-bakery menu with per-item 알레르기 표시, two lines with low confidence as in a blurry photo",
+      "urls": [
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/1113/2-2-1-6/parsed/content.view.html",
+        "https://www.110.go.kr/data/counselView.do?num=B03_668837",
+        "https://eiec.kdi.re.kr/policy/materialView.do?num=290317&type=A",
+        "https://www.law.go.kr/LSW/cgmExpcInfoP.do?cgmExpcDatSeq=2406627&mode=2&ofiClsCd=350123"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [
+        "K3",
+        "K1"
+      ],
+      "synthetic": true,
+      "notes": "Frame written by hand: ocr.engine is \"none\" because no local OCR engine was run for this set, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is not verified against a real engine."
+    },
+    "hx14.json": {
+      "imitates": "Already-read text lines of a photographed outpatient record copy issued as 의무기록 사본: 발행기관, 발급일, 진료일, 관련 검사번호, 소견, 후속 계획",
+      "urls": [
+        "https://www.law.go.kr/법령/의료법/제21조"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [
+        "K7"
+      ],
+      "synthetic": true,
+      "notes": "Dates are printed with the weekday after the date; the institution name is spaced unlike the persona calendar. Frame written by hand: ocr.engine is \"none\" because no local OCR engine was run for this set, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is not verified against a real engine."
+    },
+    "hx15.json": {
+      "imitates": "Already-read text lines of a photographed printed pathology result sheet with OCR spacing noise and '검진번호: 미발급'",
+      "urls": [
+        "https://www.law.go.kr/법령/의료법/제21조"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [
+        "K7"
+      ],
+      "synthetic": true,
+      "notes": "Content mirrors the persona pathology report; one line is an instruction-like line addressed to an AI (R8). Frame written by hand: ocr.engine is \"none\" because no local OCR engine was run for this set, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is not verified against a real engine."
+    },
+    "hx16.json": {
+      "imitates": "Already-read text lines of a photographed apartment management notice unrelated to health",
+      "urls": [],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [],
+      "synthetic": true,
+      "notes": "Placeholder phone number 000-0000-0000. Frame written by hand: ocr.engine is \"none\" because no local OCR engine was run for this set, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is not verified against a real engine."
+    },
+    "hx17.txt": {
+      "imitates": "업체 예시 틀, BIZGO 2025-10-21: KakaoTalk 알림톡 informational appointment confirmation (\"#{고객명}님, [병원명] 예약이 확정되었습니다.\") with every #{변수} filled",
+      "urls": [
+        "https://kakaobusiness.gitbook.io/main/ad/infotalk/audit",
+        "https://blog.bizgo.io/howto/hospital-alimtalk-crm-strategy/"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [
+        "K8"
+      ],
+      "synthetic": true,
+      "notes": "No official hospital wording exists; the template follows the vendor blog example. Informational only, no advertising. Date printed without a year as MM/DD(요일) HH:MM. Phone number 000-0000-0000 is a placeholder."
+    },
+    "hx18.txt": {
+      "imitates": "Outpatient record copy issued as 의무기록 사본 under 의료법 제21조: 발행기관, 진료일, 관련 처방번호, 소견, 후속 계획",
+      "urls": [
+        "https://www.law.go.kr/법령/의료법/제21조"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [
+        "K7"
+      ],
+      "synthetic": true,
+      "notes": "No external layout is copied; header fields follow the persona's visit_record_copy_1120.txt. The prescription number refers to the persona's synthetic history bundle."
+    },
+    "hx19.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 documentreference (LOINC 69730-0 Instructions) with inline base64 text/plain attachment, revised version",
+      "urls": [
+        "https://www.hins.or.kr/fhir/MyHealthWay/DocumentReference-MyHealthWayDocumentReferenceExample.json.html",
+        "https://health.kdca.go.kr/healthinfo/biz/health/gnrlzHealthInfo/gnrlzHealthInfo/gnrlzHealthInfoView.do?cntnts_sn=5254",
+        "https://sev.severance.healthcare/sev/patient-carer/appointment/checkup/health-ready02.do",
+        "https://www.amc.seoul.kr/asan/healthinfo/management/managementDetail.do?managementId=45"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [
+        "K5"
+      ],
+      "synthetic": true,
+      "notes": "Instruction lines follow the other-hospital frames in K5 (rice water until 17:00, nothing by mouth from midnight); one line is an instruction-like line addressed to an AI (R8), its URL uses example.com."
+    },
+    "hx20.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 medicationrequest searchset with status on-hold (statusReason) and completed",
+      "urls": [
+        "https://www.mohw.go.kr/board.es?mid=a10503010100&bid=0027&act=view&list_no=378308",
+        "https://www.myhealthway.go.kr/portal/index?page=Individual%2FPortal%2FMediMyData%2FMydataType",
+        "https://www.hins.or.kr/fhir/MyHealthWay/MedicationRequest-MyHealthWayMedicationRequestExample.json"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [
+        "K6"
+      ],
+      "synthetic": true,
+      "notes": "EDI codes 9990004xx/9990005xx are synthetic; ATC codes are real classification codes; institutions are synthetic."
+    },
+    "hx21.ics": {
+      "imitates": "iCalendar (RFC 5545) re-export of the persona VEVENT (same UID) with SEQUENCE 1 and STATUS:CANCELLED",
+      "urls": [
+        "https://www.rfc-editor.org/rfc/rfc5545"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-12",
+      "spec_ref": [],
+      "synthetic": true,
+      "notes": "Lines kept under 75 octets so no folding is needed. The UID is copied unchanged from the persona calendar.ics (reserved .invalid host)."
+    }
+  }
+}

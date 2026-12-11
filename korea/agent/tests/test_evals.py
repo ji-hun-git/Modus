@@ -451,8 +451,12 @@ def test_paired_counts_only_shared_cases():
 def test_heldout_cases_are_refused_without_both_flags(tmp_path):
     with pytest.raises(HeldoutRefused):
         load_cases(HELDOUT / "cases.jsonl")
-    assert load_cases(HELDOUT / "cases.jsonl", allow_heldout=True) == []
     assert run_main(["--heldout"]) == 2 and run_main(["--allow-heldout"]) == 2
+
+
+def test_heldout_cases_parse():
+    held = load_cases(HELDOUT / "cases.jsonl", fixtures=HELDOUT / "fixtures", allow_heldout=True)
+    assert len(held) >= 15 and len({c.id for c in held}) == len(held)
 
 
 def test_grader_scores_empty_wrong_and_misreasoned_answers():
