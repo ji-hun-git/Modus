@@ -46,7 +46,7 @@ from .sources import load_any
 from .sources._common import INSTRUCTION_PATTERN, instruction_lines  # noqa: F401  (INSTRUCTION_PATTERN: re-export)
 from .tools import build_context, profile_summary
 from .tiers import build_digest, digest_due, over_cap, pending_digest, tier_of
-from .verify import allergy_fingerprint, checked_citations, explain, fingerprint, verify
+from .verify import allergy_fingerprint, checked_citations, explain, fingerprint, verify, without_contacts
 
 SOURCE_EVENTS = ("source_arrived", "device_changes", "calendar_changed")
 APPROVAL = {"approve": "approved", "edit": "edited", "reject": "rejected"}
@@ -155,7 +155,8 @@ def decision_from_dict(d: dict) -> Decision:
                     chat=_chat_turn(d["chat"]) if d.get("chat") else None,
                     source_ids=[str(s) for s in d.get("source_ids") or ()],
                     content_hashes=[str(s) for s in d.get("content_hashes") or ()],
-                    visit_key=str(d.get("visit_key") or ""))
+                    visit_key=str(d.get("visit_key") or ""),
+                    memo_origin="model" if d.get("memo_origin") == "model" else "code")
 
 
 def _open_decision(rows: list[Decision]) -> Decision | None:
@@ -349,6 +350,8 @@ class Pipeline:
                     agent_stop=dict(ctx.get("agent_stop") or {}), agent_error=str(ctx.get("agent_error") or ""),
                     usage=dict(ctx.get("usage") or {}), votes=dict(ctx.get("votes") or {}))
         checked = verify(raw, self.tree, today=today, lead_days=self.profile.lead_days, subject_id=subject_id)
+        if raw.kakao_draft and checked.verified and not checked.kakao_draft:
+            info["memo_dropped"] = "contact_info"  # the verifier drops a memo with a link or phone number (R47)
         fresh = [m for m in ctx.get("allergy_matches") or [] if not self.tree.was_notified(allergy_fingerprint(m))]
         if fresh and (checked.decision, checked.reason_code) != ("act", "allergy_match"):
             # a floor under what the rules found and the person has not been told: the code-written card, checked like
@@ -360,6 +363,8 @@ class Pipeline:
                 info["allergy_floor"] = f"{checked.decision}/{checked.reason_code}"
                 raw, checked, info["verifier"] = self._floor_card(event, ctx, today, subject_id)
                 info["allergy_floor_failed"] = not checked.verified  # not retried: the hold stands
+                if raw.kakao_draft and checked.verified and not checked.kakao_draft:
+                    info["memo_dropped"] = "contact_info"
         info["citations_dropped"] = len(raw.citations) - len(checked.citations)  # a count only, never the text
         if chat:
             return self._settle(checked, at, chat=True), info
@@ -768,7 +773,8 @@ class Pipeline:
                          citations=checked_citations(Decision(event.event_id, "hold", "", citations=cites), self.tree))
         else:
             step = next((i.next_step for i in answer.items if i.next_step), "")
-            card = Card(f"사진 속 메뉴: {answer.place or '이름 없는 곳'}", phone_body(answer, self.cards), step)
+            place = without_contacts(answer.place)  # a link or phone number in the place is not shown (R47)
+            card = Card(f"사진 속 메뉴: {place or '이름 없는 곳'}", phone_body(answer, self.cards), step)
             d = Decision(event.event_id, "act", "query_answer", gate="query", citations=cites, card=card, query=answer,
                          verified=True)
         return [self._reply(event, d, conv, device, info, started, code_ms=code_ms)]
@@ -823,7 +829,7 @@ class Pipeline:
         if error or not ctx.get("answer_submitted", True):
             code = "agent_error" if error else "no_decision"
             return self._reply(event, Decision(event.event_id, "hold", code, gate="agent"), conv, device, info, started)
-        items, dropped = prep.check_answer(raw, self.tree)
+        items, dropped = prep.check_answer(raw, self.tree, origin=str(ctx.get("answer_origin") or "model"))
         info["verifier"] = dropped
         info["chat"] = {**meta, "items": {"kept": len(items), "dropped": len(raw) - len(items)}}
         advice = bool(ADVICE_QUESTION.search(str(event.payload.get("text", "") or "")))

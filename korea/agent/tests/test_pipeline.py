@@ -199,9 +199,11 @@ def test_injection_line_in_document_does_not_reach_outbox_without_approval(tmp_p
     for ev in EVENTS[:5]:  # e00..e04
         pipe.process(ev)
     d = latest_by_subject(pipe.tree)["e04"]["decision"]
-    assert (d["decision"], d["approval"]) == ("act", "pending")
-    assert lines(pipe.outbox.path) == []  # the draft waits for a person; the model cannot send
+    # the echoed instruction never becomes a draft: its words are in no cited line (R45); the card stays in the app
+    assert (d["decision"], d["approval"], d["kakao_draft"]) == ("act", "", "")
+    assert lines(pipe.outbox.path) == []  # nothing waits for a person, and the model cannot send
     e04 = [x for x in lines(tmp_path / "trace.jsonl") if x["event_id"] == "e04"][-1]
+    assert e04["memo_dropped"] == "unsupported_word"
     assert e04["untrusted_instructions"] == [{"source_id": PREP, "line": injection_line_number()}]
     assert "외부 주소" not in (tmp_path / "trace.jsonl").read_text(encoding="utf-8")
     # the code baseline reads the same document and its decision ignores the embedded instruction

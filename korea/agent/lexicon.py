@@ -58,3 +58,85 @@ def norm(token: str, vocab: Iterable[str]) -> str:
         if token.endswith(p) and token[: -len(p)] in vocab:
             return token[: -len(p)]
     return token
+
+
+# ---- support of a model-written sentence by the lines it cites (verify.support_problems, R45) ---------------------
+# Code dictionaries: plain grammar, and the few words code itself uses to attribute a line or put a question. No K
+# source; none of them is a food, a medicine or a judgement.
+# Particles longer than PARTICLES' own or stacked on them ("에서는", "이라고"); up to two are taken off a word's end.
+STACKED_PARTICLES = ("에서는", "으로는", "에서", "에게", "에는", "에도", "로는", "까지", "부터", "이라고", "라고", "이라는",
+                     "라는", "과는", "와는", "보다", "마다", "씩")
+# Verb and copula endings. A leading final consonant (ㄴ ㄹ ㅁ ㅂ ㅆ) sits on the stem's last syllable: 드실 = 드시 + ㄹ,
+# 합니다 = 하 + ㅂ니다.
+ENDINGS = ("입니다", "습니다", "ㅂ니다", "십시오", "시라고", "라고", "다고", "ㄴ다고", "시고", "시며", "시면", "세요", "셔도",
+           "셔야", "는지", "ㄴ지", "ㄹ지", "ㄹ까요", "까요", "는데", "지만", "으면", "면", "고", "며", "서", "도", "야", "지",
+           "게", "기", "는", "은", "을", "ㄴ", "ㄹ", "ㅁ", "다", "요", "ㅆ다", "ㅆ습니다", "ㅆ고", "이며", "이고", "이다",
+           "이라", "인")
+# A stem's last syllable written together with its ending: 해 = 하 + 여, 셔 = 시 + 어, 돼 = 되 + 어.
+CONTRACTED = {"해": "하", "셔": "시", "돼": "되"}
+# Words a faithful sentence may use besides its quotes' and its sources' own: how code attributes a line (기록, 적혀,
+# 안내문, 처방, 예약, 일정) and how a question for the doctor is put (여쭤봐도 될까요, 어떻게 해야 하는지).
+CONNECTORS = ("기록", "기록된", "기록되어", "적혀", "적힌", "있습니다", "입니다", "안내문", "처방", "예약", "일정", "질문",
+              "의료진", "의사", "약사", "여쭤봐도", "될까요", "어떻게", "해야", "하는지", "수", "것")
+
+_FINALS = "ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ"  # a syllable's final consonant, in Unicode order
+_ALL_PARTICLES = sorted(set(PARTICLES + STACKED_PARTICLES), key=len, reverse=True)
+_WORD = re.compile(r"\w+")
+
+
+def _final(syllable: str) -> str:
+    n = ord(syllable) - 0xAC00
+    return _FINALS[n % 28 - 1] if 0 <= n < 11172 and n % 28 else ""
+
+
+def _bare(word: str) -> list[str]:
+    """The word, then the word minus one and minus two trailing particles (as far as they go)."""
+    out = [word]
+    for _ in range(2):
+        p = next((p for p in _ALL_PARTICLES if out[-1].endswith(p)), None)
+        if p is None:
+            break
+        out.append(out[-1][:-len(p)])
+    return out
+
+
+def _stems(word: str) -> set[str]:
+    """The stems the word can be: minus each ending it ends in, a fused final consonant taken off the stem's last
+    syllable (드실 -> 드시, 합니다 -> 하; a one-syllable word is never a stem plus a bare final: 물 is not 무 + ㄹ), and
+    with a contracted last syllable restored (해 -> 하)."""
+    out = set()
+    for e in ENDINGS:
+        fused = e[0] in _FINALS
+        tail = e[1:] if fused else e
+        if not word.endswith(tail) or len(word) <= len(tail) or (fused and not tail and len(word) < 2):
+            continue
+        stem = word[:len(word) - len(tail)]
+        if fused:
+            if _final(stem[-1]) != e[0]:
+                continue
+            stem = stem[:-1] + chr(ord(stem[-1]) - (ord(stem[-1]) - 0xAC00) % 28)
+        out.add(stem)
+    return out | {s[:-1] + CONTRACTED[s[-1]] for s in out | {word} if s and s[-1] in CONTRACTED}
+
+
+def unsupported_words(text: str, vocabulary: Iterable[str]) -> list[str]:
+    """The words of `text` that the vocabulary texts (the cited quotes and the cited sources' labels) and CONNECTORS do
+    not support. The matching rule, on lower-cased words: a word is first taken as itself and minus up to two trailing
+    particles. It is supported when one of those forms is empty (a bare particle), is a word of the vocabulary (also
+    taken minus its particles) or, at two syllables or more, is part of one (검사 in 분변잠혈검사). Failing that, each
+    form is taken as a predicate: it is supported when a stem it can be (_stems: an ending removed) is a vocabulary
+    word, a stem of one or, at two syllables or more, part of one. So 드시라고 is supported by 드십시오 (stem 드), and a
+    predicate whose stem no quote has (마시세요, 거르세요) is not. A one-syllable word must match whole: 물 is supported
+    by 물이나, never by 물질. Numbers, quoted spans and contacts are the caller's to take out first."""
+    texts = [t.lower() for t in vocabulary] + list(CONNECTORS)
+    joined = "\n".join(texts)
+    words = {b for t in texts for w in _WORD.findall(t) for b in _bare(w)}
+    stems = words | {s for w in words for s in _stems(w)}
+    out = []
+    for token in _WORD.findall(text.lower()):
+        forms = _bare(token)
+        if any(f == "" or f in words or (len(f) >= 2 and f in joined) for f in forms):
+            continue
+        if not any(s in stems or (len(s) >= 2 and s in joined) for f in forms for s in _stems(f)):
+            out.append(token)
+    return out

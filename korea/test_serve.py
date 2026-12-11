@@ -237,6 +237,11 @@ class ServeBoundaryTest(unittest.TestCase):
                      {"text": ""}, {"device": "watch"}, {"text": 5}, {"png": 5}, {"extra": 1}):
             self.assertEqual(self.ask(**over).status, 400, over)
 
+    def test_a_message_of_only_invisible_characters_is_refused(self):
+        for text in ("\u200b", "\u200b \ufeff\u2060", " \u00ad "):
+            self.assertEqual(self.ask(text=text).status, 400, ascii(text))
+        self.assertEqual(self.stored(), [])
+
     def test_a_png_field_that_is_not_a_png_is_refused(self):
         self.assertEqual(self.ask(png=base64.b64encode(b"GIF89a not a png at all, long enough").decode()).status, 400)
         self.assertEqual(self.ask(png="not base64!").status, 400)

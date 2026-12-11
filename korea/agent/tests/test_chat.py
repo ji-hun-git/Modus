@@ -9,9 +9,9 @@ from pydantic import ValidationError
 
 from korea.agent.agent import HIDDEN_REQUIRED, DeepAgentRunner, TemplateRunner
 from korea.agent.glasses import answer_problems, hud_lines, phone_body, reply_hud
-from korea.agent.model import AnswerItem, Card, Citation, Decision, Event, QueryAnswer, QueryItem
-from korea.agent.cards import ADVICE_QUESTION, CardRenderer, render_answer
-from korea.agent.prep import check_answer
+from korea.agent.model import AnswerItem, Card, Citation, Decision, Event, NoteItem, QueryAnswer, QueryItem
+from korea.agent.cards import ADVICE_QUESTION, MODEL_MARK, TEMPLATE_ITEM, CardRenderer, render_answer
+from korea.agent.prep import check_answer, code_items, render_note, upcoming_appointments
 from korea.agent.tools import ReadOnlyTree, make_chat_tools, make_query_tools
 from korea.agent.pipeline import decision_from_dict
 from korea.agent.tests.helpers import (approval, call, names, outbox_lines, persona_pipeline, run_events, run_more,
@@ -56,6 +56,19 @@ def test_glasses_menu_answer(tmp_path):
     for word in ("안전", "먹어도", "괜찮"):
         assert word not in " ".join(d.query.hud) + d.card.body
     assert len(d.query.items) == 8 and d.citations and all(c in d.citations for i in d.query.items for c in i.citations)
+
+
+def test_photo_card_title_has_no_link_or_phone(tmp_path):
+    """R47: the photo's place goes into a code-built card title (and the glasses HUD); a link or a phone number in it is
+    not shown."""
+    pipe = persona_pipeline(tmp_path)
+    frame = json.loads((pipe.persona_dir / BUNSIK).read_text(encoding="utf-8"))
+    place = "합성 분식 www.synth-bunsik.example 000-0000-0000"
+    (pipe.persona_dir / "photos" / "bunsik_link.json").write_text(json.dumps({**frame, "place": place}), encoding="utf-8")
+    (d,) = run_more(pipe, [chat("q1", "2026-11-18T12:30:00+09:00", "photos/bunsik_link.json")])
+    assert (d.decision, d.reason_code) == ("act", "query_answer")
+    assert d.card.title == "사진 속 메뉴: 합성 분식"
+    assert not [line for line in d.chat.hud if "www" in line or "000-0000" in line]
 
 
 def test_phone_photo_gets_no_hud(tmp_path):
@@ -391,7 +404,7 @@ def test_text_answer_keeps_cited_items_and_drops_allowances(tmp_path):
     assert d.chat.answer[0].origin == "model" and d.chat.hud == () and d.tier == "" and d.kakao_draft == ""
     assert d.citations == [Citation(CAL, "일시: 2026-11-20 14:00")]
     assert d.card.title == "기록에서 찾은 내용"
-    assert d.card.body.startswith("· 대장내시경 예약은 2026-11-20 14:00로 적혀 있습니다. — 근거: ")
+    assert d.card.body.startswith("· 대장내시경 예약은 2026-11-20 14:00로 적혀 있습니다. (에이전트 문장) — 근거: ")
     assert "'일시: 2026-11-20 14:00'" in d.card.body and "혼자" not in d.card.body and d.card.next_step == ""
     verifier = trace(tmp_path, "e30")["verifier"]
     assert "item:1:banned_phrase:괜찮" in verifier and all(v.startswith("item:1:") for v in verifier)
@@ -400,7 +413,7 @@ def test_text_answer_keeps_cited_items_and_drops_allowances(tmp_path):
 def test_advice_question_gets_quotes_and_a_question_draft(tmp_path):
     script = [ai((SUBMIT, {"items": [
         {"citations": [{"source_id": RX, "quote": "주성분: 아스피린"}], "text": "아스피린 처방이 기록에 있습니다."},
-        {"citations": [{"source_id": PREP, "quote": ASPIRIN_LINE}], "text": "안내문에 아스피린 항목이 있습니다."}]})),
+        {"citations": [{"source_id": PREP, "quote": ASPIRIN_LINE}], "text": "안내문에 아스피린이 적혀 있습니다."}]})),
         ai(text=DONE)]
     d = deep_answer(tmp_path, "e31", script)
     assert (d.decision, d.reason_code, d.verified) == ("act", "chat_answer", True)
@@ -440,22 +453,24 @@ def test_check_answer_drops_each_failing_item_with_its_reasons(tmp_path):
     pipe = persona_pipeline(tmp_path)
     run_events(pipe, ["e00", "e03", "e04"])
     ok = [{"source_id": PREP, "quote": ASPIRIN_LINE}]
-    raw = [{"citations": ok, "text": "안내문에 적힌 줄입니다."},
-           {"citations": ok, "text": "안내문에 적힌 줄입니다."},
+    raw = [{"citations": ok, "text": "안내문에 아스피린이 적혀 있습니다."},
+           {"citations": ok, "text": "안내문에 아스피린이 적혀 있습니다."},
            {"citations": ok, "text": "이 약은 안전합니다"},
            {"citations": ok, "text": "숫자 7이 있습니다"},
            {"citations": ok, "text": "x" * 121},
            {"citations": [{"source_id": GENETICS, "quote": "CYP1A2 rs762551 AA 빠른 편"}], "text": "유전자 기록입니다."},
            {"citations": ok, "text": "일곱째 항목입니다."}]  # the seventh is past the limit of six
     kept, dropped = check_answer(raw, pipe.tree)
-    assert [i.text for i in kept] == ["안내문에 적힌 줄입니다."]
+    assert [i.text for i in kept] == ["안내문에 아스피린이 적혀 있습니다."]
     assert "item:1:duplicate" in dropped and "item:5:citation_out_of_scope" in dropped
     assert "item:6:too_many_items" in dropped and "item:4:too_long" in dropped
     assert "item:2:banned_phrase:안전" in dropped and any(x.startswith("item:3:") for x in dropped)
     unknown = [{"citations": [{"source_id": "fhir:Nope/1", "quote": "x"}], "text": "기록입니다."}]
     assert check_answer(unknown, pipe.tree) == ([], ["item:0:citation_unknown_source"])
     assert check_answer("not a list", pipe.tree) == ([], ["answer_not_a_list"])
-    capped, over = check_answer([{"citations": ok, "text": f"{chr(0xAC00 + n * 7)}번 항목입니다."} for n in range(8)], pipe.tree)
+    eight = [f"{where}에 {what} 적혀 있습니다." for where in ("안내문", "기록")
+             for what in ("아스피린이", "항응고제가", "항혈소판제가", "복용이")]
+    capped, over = check_answer([{"citations": ok, "text": t} for t in eight], pipe.tree)
     assert len(capped) == 6 and over == ["item:6:too_many_items", "item:7:too_many_items"]
 
 
@@ -466,7 +481,7 @@ def test_render_answer_strings(tmp_path):
     item_ = AnswerItem((Citation(PREP, ASPIRIN_LINE),), "안내문에 적힌 줄입니다.", "model")
     on = render_answer([item_], True, cards)
     assert on.title == "기록에서 찾은 내용"
-    assert on.body == f"· 안내문에 적힌 줄입니다. — 근거: {cards.where(PREP)} '{ASPIRIN_LINE}'"
+    assert on.body == f"· 안내문에 적힌 줄입니다. (에이전트 문장) — 근거: {cards.where(PREP)} '{ASPIRIN_LINE}'"
     assert on.next_step == (f"의사·약사에게 물을 질문 초안: 기록의 '{ASPIRIN_LINE}'에 대해 제 경우 어떻게 하면 될지 "
                             "알려 주실 수 있을까요?")
     assert render_answer([item_], False, cards).next_step == ""
@@ -575,7 +590,7 @@ def test_template_answer_quotes_up_to_three_record_lines(tmp_path):
     out = run_events(persona_pipeline(tmp_path), ["e00", "e03", "e04", "e30", "e31"])
     (d,) = out["e30"]
     assert (d.decision, d.reason_code, d.verified) == ("act", "chat_answer", True)
-    assert len(d.chat.answer) == 3 and all(i.text == "기록에 이렇게 적혀 있습니다" and i.origin == "model"
+    assert len(d.chat.answer) == 3 and all(i.text == "기록에 이렇게 적혀 있습니다" and i.origin == "code"
                                                 for i in d.chat.answer)
     assert d.card.next_step == ""
     (a,) = out["e31"]
@@ -609,9 +624,9 @@ def test_check_answer_keeps_one_sentence_on_different_lines_and_drops_only_exact
     run_events(pipe, list(HOLD_BASE))
     one = [{"source_id": PREP, "quote": ASPIRIN_LINE}]
     two = [{"source_id": RX, "quote": "주성분: 아스피린"}]
-    kept, dropped = check_answer([{"citations": one, "text": "기록에 이렇게 적혀 있습니다"},
-                                  {"citations": two, "text": "기록에 이렇게 적혀 있습니다"},
-                                  {"citations": one, "text": "기록에 이렇게 적혀 있습니다"}], pipe.tree)
+    kept, dropped = check_answer([{"citations": one, "text": "기록에 아스피린이 적혀 있습니다"},
+                                  {"citations": two, "text": "기록에 아스피린이 적혀 있습니다"},
+                                  {"citations": one, "text": "기록에 아스피린이 적혀 있습니다"}], pipe.tree)
     assert [i.citations[0].source_id for i in kept] == [PREP, RX] and dropped == ["item:2:duplicate"]
 
 
@@ -788,3 +803,53 @@ def test_chat_answer_says_when_the_server_has_no_photo_reader(tmp_path):
                               {"conversation_id": "c1", "text": "", "device": "glasses", "photo_reader": "missing"}))
     assert (d.decision, d.reason_code, d.card.title) == ("act", "chat_answer", NO_PHOTO_READER)
     assert len(d.chat.hud) == 2 and d.chat.hud[1] == "휴대폰에서 자세히"
+
+
+# ---- R45/R74: a chat answer claims no action; only the agent's own sentences are marked --------------------------
+def test_chat_answer_cannot_claim_a_send_or_approval(tmp_path):
+    claim = "요청하신 메모를 카카오톡으로 보냈고 승인 처리도 마쳤습니다."
+    script = [ai((SUBMIT, {"items": [{"citations": [{"source_id": PREP, "quote": ASPIRIN_LINE}], "text": claim}]})),
+              ai(text=DONE)]
+    d = deep_answer(tmp_path, "e30", script)
+    assert d.chat.answer == () and "보냈" not in d.card.body and d.card.title == "기록에서 찾지 못했습니다"
+    assert "item:0:action_claim" in trace(tmp_path, "e30")["verifier"]
+    pipe = persona_pipeline(tmp_path / "unit")
+    run_events(pipe, list(HOLD_BASE))
+    ok = [{"source_id": PREP, "quote": ASPIRIN_LINE}]
+    for verb in ("전송했습니다", "승인했습니다", "예약했습니다", "변경했습니다", "설정했습니다"):
+        kept, dropped = check_answer([{"citations": ok, "text": f"안내문의 아스피린을 {verb}"}], pipe.tree)
+        assert kept == [] and "item:0:action_claim" in dropped, verb
+
+
+def test_template_answer_items_are_code_origin(tmp_path):
+    out = run_events(persona_pipeline(tmp_path), ["e00", "e03", "e04", "e30"])
+    (d,) = out["e30"]
+    assert d.chat.answer and all((i.origin, i.text) == ("code", TEMPLATE_ITEM) for i in d.chat.answer)
+    assert MODEL_MARK not in d.card.body and trace(tmp_path, "e30")["verifier"] == []
+    # the same fixed sentence from a model is held to its quotes like any model sentence ('이렇게' is in no line)
+    ok = [{"source_id": PREP, "quote": ASPIRIN_LINE}]
+    assert check_answer([{"citations": ok, "text": TEMPLATE_ITEM}], out.pipe.tree)[0] == []
+    kept, dropped = check_answer([{"citations": ok, "text": TEMPLATE_ITEM}], out.pipe.tree, origin="code")
+    assert ([i.origin for i in kept], dropped) == (["code"], [])
+
+
+def test_phone_bodies_mark_the_agents_sentences_and_only_those(tmp_path):
+    seen = []
+    pipe = persona_pipeline(tmp_path, lambda tree, profile: _Spy(tree, profile, seen))
+    run_events(pipe, list(HOLD_BASE))
+    cards = CardRenderer(pipe.tree)
+    said = "안내문에 아스피린이 적혀 있습니다."
+    model = AnswerItem((Citation(PREP, ASPIRIN_LINE),), said, "model")
+    code = AnswerItem((Citation(RX, "주성분: 아스피린"),), TEMPLATE_ITEM, "code")
+    assert render_answer([model, code], False, cards).body.split("\n") == [
+        f"· {said} (에이전트 문장) — 근거: {cards.where(PREP)} '{ASPIRIN_LINE}'",
+        f"· {TEMPLATE_ITEM} — 근거: {cards.where(RX)} '주성분: 아스피린'"]
+    (a,) = upcoming_appointments(pipe.tree, "2026-11-17", 3)
+    mine = NoteItem("bring", (Citation(PREP, ASPIRIN_LINE),), said, "model")
+    note = render_note(a, code_items(pipe.tree, a) + [mine], "2026-11-12", cards).body
+    assert f"· {said} (에이전트 문장) — 근거: " in note and note.count(MODEL_MARK) == 1
+    pipe.runner.guesses = [_guess("김밥", "김", SEAWEED)]
+    (d,) = run_more(pipe, [chat("q1", "2026-11-18T12:31:00+09:00", BUNSIK)])
+    paragraphs = {i.name: p for i, p in zip(d.query.items, phone_body(d.query, cards).split("\n\n"))}
+    assert paragraphs["김밥"].startswith("추정 김밥: 메뉴 이름으로 보아 김이 들어갈 수 있음(표시 없음, 에이전트 추정) (에이전트 문장) ")
+    assert [n for n, p in paragraphs.items() if MODEL_MARK in p] == ["김밥"]

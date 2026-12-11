@@ -11,16 +11,17 @@ from __future__ import annotations
 
 import hashlib
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from .cards import QUESTION, CardRenderer
+from .cards import MODEL_MARK, QUESTION, CardRenderer
 from .lexicon import GLASSES_BANNED
 from .model import AnswerItem, Card, Citation, Decision, Fact, NoteItem, Profile, Source, Tree
 from .rules import CURRENT_PRESCRIPTION, NOT_AN_ALLERGY_NOW, document_medication_mentions, \
     screening_episodes
 from .sources._common import instruction_lines, lines_with_offsets
-from .verify import _on_instruction_line, fingerprint, item_problems
+from .verify import _on_instruction_line, ask_problems, fingerprint, item_problems, without_contacts
 
 MAX_MODEL_ITEMS = 12
 PROPOSAL_PREFIX = "agent-proposal:"
@@ -184,19 +185,21 @@ def _where(cards: CardRenderer, cites: tuple[Citation, ...]) -> str:
 
 
 def render_note(a: Appointment, items: list[NoteItem], as_of_day: str, cards: CardRenderer) -> Card:
-    """Title, the four sections and the next step, all by code; each item shows the record line it rests on."""
+    """Title, the four sections and the next step, all by code; each item shows the record line it rests on, and a
+    sentence the model wrote is marked as the agent's."""
     lines = [f"기록 기준: 가장 최근 자료의 기록일 {as_of_day}"]
     for section, header in SECTIONS:
         lines.append(header)
-        lines += [f"· {i.text} — 근거: {_where(cards, i.citations)}" for i in items if i.section == section]
+        lines += [f"· {i.text}{MODEL_MARK if i.origin == 'model' else ''} — 근거: {_where(cards, i.citations)}"
+                  for i in items if i.section == section]
     asks = sum(1 for i in items if i.section == "ask_doctor")
     step = f"진료 때 물을 질문 {asks}개를 챙겨 가세요." if asks else "노트의 기록을 진료 전에 확인해 보세요."
-    return Card(f"진료 준비 노트: {a.title} ({_md(a.day)})", "\n".join(lines), step)
+    return Card(f"진료 준비 노트: {without_contacts(a.title)} ({_md(a.day)})", "\n".join(lines), step)
 
 
 def note_memo(a: Appointment, items: list[NoteItem]) -> str:
     n = {s: sum(1 for i in items if i.section == s) for s, _ in SECTIONS}
-    return (f"진료 준비 노트: {a.title} {_md(a.day)}. 일정 {n['schedule']} · 챙길 것 {n['bring']} · "
+    return (f"진료 준비 노트: {without_contacts(a.title)} {_md(a.day)}. 일정 {n['schedule']} · 챙길 것 {n['bring']} · "
             f"질문 {n['ask_doctor']} · 확인 {n['check']}. 자세한 내용은 앱에서.")
 
 
@@ -285,8 +288,11 @@ def _citable(cites: list, tree: Tree) -> tuple[list[Citation], list[str]]:
 
 def check_note(raw: list[dict], tree: Tree, a: Appointment) -> tuple[list[NoteItem], list[str]]:
     """Code items first, then the model items that pass: a valid section, citations verbatim and not on an instruction
-    line, no sentence problem, `ask_doctor` as a question, `schedule` citing the appointment. A failing item is dropped
-    with `item:<i>:<code>` for each reason. The caller holds the note when no model or code schedule item remains."""
+    line, no sentence problem (`item_problems`: the visible-text gate first, then words, results, numbers and moments
+    held to the quotes), `ask_doctor` as a question that neither instructs nor judges (`ask_problems`), `schedule`
+    citing the appointment. A failing item is dropped with `item:<i>:<code>` for each reason. The caller holds the note
+    when no model or code schedule item remains."""
+    cards = CardRenderer(tree)
     kept: list[NoteItem] = []
     dropped: list[str] = []
     seen: set[tuple[str, str]] = set()
@@ -310,9 +316,10 @@ def check_note(raw: list[dict], tree: Tree, a: Appointment) -> tuple[list[NoteIt
         good, problems = _citable(cites, tree)
         text = text.strip()
         if not problems:
-            problems += item_problems(text, [c.quote for c in good])
-            if section == "ask_doctor" and not text.endswith("?"):
-                problems.append("ask_not_question")
+            quotes = [c.quote for c in good]
+            problems += item_problems(text, quotes, labels=[cards.where(c.source_id) for c in good])
+            if section == "ask_doctor" and "invisible_characters" not in problems:
+                problems += ask_problems(text, quotes)
             if section == "schedule" and not any(c.source_id == a.source_id for c in good):
                 problems.append("schedule_not_appointment")
         if problems:
@@ -325,10 +332,12 @@ def check_note(raw: list[dict], tree: Tree, a: Appointment) -> tuple[list[NoteIt
     return code_items(tree, a) + kept, dropped
 
 
-def check_answer(raw: list[dict], tree: Tree) -> tuple[list[AnswerItem], list[str]]:
-    """The model's chat-answer items that pass: every citation verbatim, in scope (never genetics or a device) and not
-    on an instruction line, a sentence without the problems of `item_problems`, none of the glasses-banned words, no
-    duplicate, at most 6 items. A failing item is dropped with `item:<i>:<code>` for each reason."""
+def check_answer(raw: list[dict], tree: Tree, origin: str = "model") -> tuple[list[AnswerItem], list[str]]:
+    """The chat-answer items that pass: every citation verbatim, in scope (never genetics or a device) and not on an
+    instruction line, no duplicate, at most 6 items, and for a sentence the model wrote, none of the problems of
+    `item_problems` and none of the glasses-banned words. Code's own sentences (`origin` "code", the template's) are
+    never put through the model-text checks (R74). A failing item is dropped with `item:<i>:<code>` for each reason."""
+    cards = CardRenderer(tree)
     if not isinstance(raw, list):
         return [], ["answer_not_a_list"]
     kept: list[AnswerItem] = []
@@ -349,14 +358,16 @@ def check_answer(raw: list[dict], tree: Tree) -> tuple[list[AnswerItem], list[st
             continue
         good, problems = _citable(cites, tree)
         text = text.strip()
-        if not problems:
-            problems += item_problems(text, [c.quote for c in good])
-            problems += [f"banned_phrase:{w}" for w in GLASSES_BANNED if w in text and f"banned_phrase:{w}" not in problems]
+        if not problems and origin == "model":
+            problems += item_problems(text, [c.quote for c in good], labels=[cards.where(c.source_id) for c in good])
+            shown = unicodedata.normalize("NFKC", text)
+            problems += [f"banned_phrase:{w}" for w in GLASSES_BANNED
+                         if w in shown and f"banned_phrase:{w}" not in problems]
         if problems:
             dropped += [f"item:{i}:{p}" for p in dict.fromkeys(problems)]
         elif (text, tuple(good)) in seen:  # the same sentence on the same lines; one sentence may rest on different lines
             dropped.append(f"item:{i}:duplicate")
         else:
             seen.add((text, tuple(good)))
-            kept.append(AnswerItem(tuple(good), text, "model"))
+            kept.append(AnswerItem(tuple(good), text, "code" if origin == "code" else "model"))
     return kept, dropped

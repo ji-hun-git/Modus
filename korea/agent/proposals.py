@@ -38,6 +38,11 @@ def _clock(hour: int, minute: int) -> str:
 def printed_moments(quote: str, default_year: int) -> list[tuple[str, str]]:
     """(YYYY-MM-DD, HH:MM) pairs a quote prints, in order. A date with no printed time pairs with "" (a time without
     a date, or an impossible date or time, is dropped). A date without a year takes `default_year`."""
+    return [(day, at) for day, at, _ in moment_spans(quote, default_year)]
+
+
+def moment_spans(quote: str, default_year: int) -> list[tuple[str, str, list[tuple[int, int]]]]:
+    """printed_moments, each with the spans of the quote it was read from: its date's and, when paired, its time's."""
     dates: list[tuple[int, int, str]] = []  # start, end, iso day
     for m in _FULL_DATE.finditer(quote):
         if day := _iso(*(int(g) for g in m.groups())):
@@ -51,7 +56,7 @@ def printed_moments(quote: str, default_year: int) -> list[tuple[str, str]]:
             if default_year > 0 and (day := _iso(default_year, int(m.group(1)), int(m.group(2)))):
                 dates.append((m.start(), m.end(), day))
     dates.sort()
-    times: list[tuple[int, str]] = []
+    times: list[tuple[int, int, str]] = []  # start, end, HH:MM
     for rx in (_COLON_TIME, _KOREAN_TIME):
         for m in rx.finditer(quote):
             hour = int(m.group(2))
@@ -60,12 +65,13 @@ def printed_moments(quote: str, default_year: int) -> list[tuple[str, str]]:
             elif m.group(1) == "오전" and hour == 12:
                 hour = 0
             if at := _clock(hour, int(m.group(3) or 0)):
-                times.append((m.start(), at))
+                times.append((m.start(), m.end(), at))
     times.sort()
     out = []
-    for i, (_, end, day) in enumerate(dates):
+    for i, (start, end, day) in enumerate(dates):
         limit = dates[i + 1][0] if i + 1 < len(dates) else len(quote) + 1
-        out.append((day, next((t for pos, t in times if end <= pos < limit), "")))
+        t = next(((a, b, at) for a, b, at in times if end <= a < limit), None)
+        out.append((day, t[2] if t else "", [(start, end)] + ([(t[0], t[1])] if t else [])))
     return out
 
 

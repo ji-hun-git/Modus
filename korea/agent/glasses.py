@@ -13,13 +13,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from .cards import CardRenderer
+from .cards import MODEL_MARK, CardRenderer
 from .sources.foodsafety import LEAD, NOTE
 from .lexicon import CROSS_CONTACT, GLASSES_BANNED, LABEL_FOOD_WORDS, norm, tokens
 from .model import Card, Citation, QueryAnswer, QueryItem, Source, Tree
 from .rules import NOT_AN_ALLERGY_NOW
 from .sources._common import ALLERGENS, instruction_lines, lines_with_offsets
-from .verify import _flat, _on_instruction_line, _own_words_hits
+from .verify import _flat, _on_instruction_line, _own_words_hits, visible_problems
 from .windows import Clause, active
 
 THRESHOLD = 0.6                      # OCR confidence below this is unreadable
@@ -306,7 +306,10 @@ def check_guess(g: dict, items: list[QueryItem], src: Source, tree: Tree, clause
     exactly one citation is the item's own printed line (`not_item_line`); the other is a token-bounded span of an active
     restrict or suggest clause or of the person's recorded allergy line (`not_record`); the ingredient is a whole token of
     that quote and one of the clause's parsed foods or the person's recorded allergen words (`ingredient_not_in_record`);
-    the words code would show for it hold no glasses-banned word or banned phrase (`banned_word`). Each guess stands alone."""
+    the words code would show for it hold no glasses-banned word or banned phrase (`banned_word`). Each guess stands alone.
+    The model's own strings (item and ingredient) meet the visible-text gate first (`invisible_characters`, R44)."""
+    if any(isinstance(v, str) and visible_problems(v) for v in (g.get("item"), g.get("ingredient"))):
+        return ["invisible_characters"]
     item = guess_target(g, items)
     if item is None:
         return ["not_open"]
@@ -380,11 +383,12 @@ def reply_hud(card: Card | None) -> tuple[str, ...]:
 
 
 def phone_body(answer: QueryAnswer, cards: CardRenderer) -> str:
-    """One paragraph per item (state, name, basis, each cited line as the document says it, the next step), then the
-    counts of lines code set aside or could not read."""
+    """One paragraph per item (state, name, basis, marked when it is the agent's estimate, each cited line as the
+    document says it, the next step), then the counts of lines code set aside or could not read."""
     paragraphs = []
     for i in answer.items:
-        parts = [f"{STATE_LABEL[i.state]} {i.name}: {i.basis}", *(cards.said(c) for c in i.citations)]
+        mark = MODEL_MARK if i.origin == "model" else ""
+        parts = [f"{STATE_LABEL[i.state]} {i.name}: {i.basis}{mark}", *(cards.said(c) for c in i.citations)]
         paragraphs.append(" ".join(parts + ([i.next_step] if i.next_step else [])))
     notes = ([NOTE] if answer.barcode_note else []) + ([f"지시문으로 보이는 줄 {answer.excluded_instruction_lines}개 제외"] if answer.excluded_instruction_lines else []) + \
             ([f"읽을 수 없는 줄 {answer.unreadable_lines}개"] if answer.unreadable_lines else [])

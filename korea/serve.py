@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+import unicodedata
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -67,8 +68,8 @@ def validate_chat(body):
             or device not in ("phone", "glasses")):
         raise ValueError("Unexpected chat message")
     raw = report_ocr.validate({"png": body["png"]}) if "png" in body else None
-    if raw is None and not text.strip():
-        raise ValueError("Empty chat message")
+    if raw is None and not "".join(ch for ch in text if unicodedata.category(ch) != "Cf").strip():
+        raise ValueError("Empty chat message")  # nothing but spaces and invisible format characters (R44)
     return conv, text, device, raw
 
 

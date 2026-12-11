@@ -29,7 +29,7 @@ from . import kakao
 from .cards import CardRenderer, TemplateRunner  # noqa: F401  (TemplateRunner: public import path)
 from .kakao import NoPendingDraft
 from .model import Citation, Decision, Event, Profile, Source, Tree, VOTED_REASONS, reason_fits
-from .verify import memo_unverified  # noqa: F401  (also the public import path)
+from .verify import memo_problems, memo_unverified  # noqa: F401  (memo_unverified: also the public import path)
 from .vote import majority, vote_key
 from .tools import (ReadOnlyTree, citation_dicts, make_chat_tools, make_prep_tools, make_query_tools, make_tools, match_dict, episode_dict, redact_args, untrusted_block,
                     untrusted_json, valid_submit_args)
@@ -115,7 +115,9 @@ read-only tools return, then submit once.
 3. 인용은 도구가 준 줄에서 번호를 뺀 부분 문자열을 글자 그대로 옮깁니다. 코드가 모든 인용을 검사하고 맞지 않는 항목은 버립니다.
    Cite verbatim substrings of the numbered lines the tools return; code checks every quote and drops failing items.
 4. 노트 문장은 120자 이하이며 인용에 없는 숫자·원인·부정 표현을 쓰지 않습니다. ask_doctor 항목은 물음표로 끝납니다.
+   문장의 내용 낱말은 인용한 줄에 있는 낱말만 쓰고, 인용에 없는 판단·평가·지시는 쓰지 않는다.
    Each item is at most 120 chars and adds no number, cause or negation absent from its quotes; ask_doctor ends with '?'.
+   Content words come only from the quoted lines: no judgement, evaluation or instruction the quotes do not hold.
 5. 먼저 write_todos로 할 일을 계획합니다(코드가 여섯 단계를 미리 넣어 두었습니다). 도구는 가능한 한 한 번에 병렬로 부르고,
    결과가 비어 있거나 서로 어긋날 때만 계획을 다시 세웁니다.
    Plan with write_todos (code seeded six steps); call tools in parallel; re-plan only when a result is empty or conflicting.
@@ -140,7 +142,9 @@ message restates the person's settings and today's date; earlier questions and a
    유전자·기기 기록은 도구가 주지 않으며 인용할 수 없습니다. Cite verbatim substrings of the lines the tools return; code
    checks every quote and drops failing items. Genetics and device records are not offered and cannot be cited.
 4. 항목은 6개 이하, 각 120자 이하이며 인용에 없는 숫자·원인·부정 표현을 쓰지 않습니다. "안전", "괜찮", "먹어도"라는 말을 쓰지 않습니다.
+   문장의 내용 낱말은 인용한 줄에 있는 낱말만 쓰고, 인용에 없는 판단·평가·지시는 쓰지 않는다.
    At most 6 items of at most 120 chars; no number, cause or negation absent from the quotes; never the words 안전, 괜찮, 먹어도.
+   Content words come only from the quoted lines: no judgement, evaluation or instruction the quotes do not hold.
 5. 기록에서 답을 찾지 못하면 빈 목록을 제출합니다. 기록이 없다고 단정하거나 추측하지 않습니다. 도구는 가능한 한 한 번에 병렬로
    부릅니다. If the records do not answer, submit an empty list; do not guess. Call tools in parallel where you can.
 6. submit_answer를 정확히 한 번 호출합니다. Call submit_answer exactly once.
@@ -160,8 +164,10 @@ the menu name suggests.
    ingredient는 그 기록 줄 속 낱말 하나여야 합니다. Per item: the menu name, exactly two verbatim citations (the printed menu line, and
    the person's own record line that contains the ingredient word) and the ingredient, one word of that record line.
 3. 문장을 쓰지 않습니다. 코드가 모든 인용을 검사하고, 맞지 않는 추정은 버리고, 표시할 문장을 직접 씁니다. 진단, 치료·복용 권고, 위험도 평가,
-   안심시키는 말을 하지 않습니다. Write no sentence: code checks every citation, drops estimates that fail, and writes the words shown.
-   Never advise, diagnose, score risk or reassure.
+   안심시키는 말을 하지 않습니다. 문장의 내용 낱말은 인용한 줄에 있는 낱말만 쓰고, 인용에 없는 판단·평가·지시는 쓰지 않는다.
+   Write no sentence: code checks every citation, drops estimates that fail, and writes the words shown. Never advise,
+   diagnose, score risk or reassure. Content words come only from the quoted lines: no judgement, evaluation or
+   instruction the quotes do not hold.
 4. 확실한 추정이 없으면 빈 목록을 제출합니다. 기록에 없는 재료나 이미 상태가 정해진 항목은 쓰지 않습니다. Submit an empty list when
    nothing is clear; never use an ingredient absent from the records or an item whose state code already set.
 5. submit_query_items를 정확히 한 번 호출합니다. Call submit_query_items exactly once.
@@ -593,7 +599,10 @@ class DeepAgentRunner:
                         card=rendered[0] if rendered else None, proposal=proposal)
 
     def _with_memo(self, decision: Decision, draft: dict, ctx: dict) -> Decision:
-        """Attach the memo only if every number and quoted span in it comes from a verified decision citation."""
+        """Attach the memo only if it says nothing beyond the decision's verified citations (verify.memo_problems; the
+        first problem is traced as `memo_dropped`, the act stays in the app and nothing waits for approval). A memo with
+        a character that is not shown is never dropped quietly: it is handed on, marked the model's, and the verifier
+        holds the decision (R44)."""
         raw = str(draft.get("text", ""))
         text = kakao.clamp_text(raw)
         cites = verbatim_citations(self.tree, draft.get("citations"))
@@ -601,12 +610,18 @@ class DeepAgentRunner:
         ctx["memo_citations"] = cites
         good = verbatim_citations(self.tree, decision.citations)
         evidence = [c["quote"] for c in good]
+        labels = [self.cards.where(c["source_id"]) for c in good]
         values = (self.cards.deadline_values([Citation(c["source_id"], c["quote"]) for c in good], ctx)
                   if decision.reason_code == "deadline_near" else [])
-        if not text or memo_unverified(raw, evidence, values) or memo_unverified(text, evidence, values):
-            ctx["memo_dropped"] = "unverified"  # the act stays in the app; nothing waits for approval
+        problems = memo_problems(raw, evidence, labels, values)
+        if problems[:1] == ["invisible_characters"]:
+            return dataclasses.replace(decision, kakao_draft=raw, memo_origin="model")
+        if not problems and (not text or memo_unverified(text, evidence, values)):  # what clamping cut short
+            problems = ["unverified"]
+        if problems:
+            ctx["memo_dropped"] = problems[0]
             return decision
-        return dataclasses.replace(decision, kakao_draft=text, approval="pending")
+        return dataclasses.replace(decision, kakao_draft=text, approval="pending", memo_origin="model")
 
     def memo_citations(self, event_id: str) -> list[dict]:
         """The memo draft's citations that are verbatim in the tree (unverifiable ones are dropped)."""

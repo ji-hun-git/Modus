@@ -13,7 +13,7 @@ import re
 from . import kakao
 from .model import AnswerItem, Card, Citation, Decision, Episode, Event, Match, Profile, QueryItem, Source, Tree
 from .rules import VERSIONED, covers, deadline_due, due_episode, genetic_diff, genotype, told_before
-from .verify import allergy_fingerprint
+from .verify import allergy_fingerprint, without_contacts
 
 AGENT_LINK_NOTE = "이 둘을 이은 것은 에이전트의 판단이며 코드 규칙으로 확인하지 않았습니다."
 APPOINTMENT_STEP = "맞으면 승인해 주세요. 승인하면 이 일정이 기록에 들어갑니다."
@@ -41,6 +41,7 @@ QUESTION = {
 ADVICE_QUESTION = re.compile(r"먹어도|복용해도|끊어도|먹으면 안|괜찮(아|을까|나)|해도 (돼|되|될까)")
 NOTHING_FOUND = "기록에서 찾지 못했습니다"
 TEMPLATE_ITEM = "기록에 이렇게 적혀 있습니다"
+MODEL_MARK = " (에이전트 문장)"  # after a sentence the model wrote, in every phone body that shows one (R45)
 _WORD = re.compile(r"[0-9A-Za-z가-힣]{2,}")
 
 
@@ -127,7 +128,7 @@ class CardRenderer:
         lead = f"{self.where(subject.source_id)} 정정본"
         body = " ".join(self.said(c, lead if c.source_id == subject.source_id else "") for c in cites)
         first = next((c.quote for c in cites if c.source_id == subject.source_id), cites[0].quote)
-        title = f"{subject.title} 정정본이 도착했습니다"
+        title = f"{without_contacts(subject.title)} 정정본이 도착했습니다"
         return Card(title, body, QUESTION["correction"]), [first]
 
     def _new_result(self, cites: list[Citation], ctx: dict) -> tuple[Card, list[str]] | None:
@@ -139,12 +140,12 @@ class CardRenderer:
         body = " ".join([self.said(c, "같은 문서" if i else "") for i, c in enumerate(own)] + [self.said(c) for c in rest])
         if any(subject.source_id in ep.source_ids for ep in ctx.get("episodes", [])):
             body += EPISODE_LINK
+        title = f"새 결과 문서: {without_contacts(subject.title)}"  # a title line's link or phone number is not shown
         if subject.branch == "genetics":  # items compared with earlier reports; the results themselves are not read
-            return Card(f"새 결과 문서: {subject.title}", body + self._genetic_note(subject),
-                        QUESTION["new_result_genetics"]), []
+            return Card(title, body + self._genetic_note(subject), QUESTION["new_result_genetics"]), []
         plans = {f.quote.text for f in subject.facts if f.key == "path.plan"}
         step = QUESTION["new_result_plan"] if any(c.quote in plans for c in own) else QUESTION["new_result"]
-        return Card(f"새 결과 문서: {subject.title}", body, step), []
+        return Card(title, body, step), []
 
     def _agent_link(self, cites: list[Citation], ctx: dict) -> tuple[Card, list[str]] | None:
         """A link only the agent drew: each cited line attributed to its document, and the card says no code rule
@@ -194,13 +195,14 @@ class CardRenderer:
 
 
 def render_answer(items: list[AnswerItem], advice: bool, cards: CardRenderer) -> Card:
-    """A chat answer written by code: each item's sentence with the record lines it rests on, and, for a question that
-    asks whether to take or stop something, a question for the doctor or pharmacist about the first quoted line. The
-    model never writes the next step, and nothing here says whether the person may take anything."""
+    """A chat answer written by code: each item's sentence (marked when the model wrote it) with the record lines it
+    rests on, and, for a question that asks whether to take or stop something, a question for the doctor or pharmacist
+    about the first quoted line. The model never writes the next step, and nothing here says whether the person may
+    take anything."""
     if not items:
         return Card(NOTHING_FOUND, NOTHING_FOUND + ".", "")
-    lines = [f"· {i.text} — 근거: " + " / ".join(f"{cards.where(c.source_id)} '{c.quote}'" for c in i.citations)
-             for i in items]
+    lines = [f"· {i.text}{MODEL_MARK if i.origin == 'model' else ''} — 근거: "
+             + " / ".join(f"{cards.where(c.source_id)} '{c.quote}'" for c in i.citations) for i in items]
     step = (f"의사·약사에게 물을 질문 초안: 기록의 '{items[0].citations[0].quote}'에 대해 제 경우 어떻게 하면 될지 "
             "알려 주실 수 있을까요?") if advice else ""
     return Card("기록에서 찾은 내용", "\n".join(lines), step)
@@ -290,9 +292,10 @@ class TemplateRunner:
 
     def answer(self, event: Event, ctx: dict) -> list[dict]:
         """A chat answer without a model: up to three record lines that contain a word of the question (words of two
-        characters or more), each quoted under one fixed sentence. The template cannot judge relevance."""
+        characters or more), each quoted under one fixed sentence. The template cannot judge relevance. Its items are
+        code text (`ctx["answer_origin"]`): never put through the model-text checks, never marked as the agent's."""
         from . import prep
-        ctx["answer_submitted"] = True
+        ctx["answer_submitted"], ctx["answer_origin"] = True, "code"
         out: list[dict] = []
         for word in dict.fromkeys(_WORD.findall(str(event.payload.get("text", "") or ""))):
             for sid, fact in prep.citable_hits(self.tree, word, 3):
