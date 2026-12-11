@@ -38,6 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("--approve", action="append", type=_approval, default=[], metavar="eNN=CHOICE")
     rp.add_argument("--send-kakao", action="store_true")
     rp.add_argument("--fresh", action="store_true")
+    rp.add_argument("--trace", action="store_true", help="send traces to LangSmith (off unless asked)")
     return ap
 
 
@@ -49,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         summary = run_replay(args.persona, args.db, args.out, runner=args.runner, model=args.model,
                              events=args.events, approvals=dict(args.approve), send_kakao=args.send_kakao,
-                             fresh=args.fresh)
+                             fresh=args.fresh, trace=args.trace)
     except ReplayError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

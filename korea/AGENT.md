@@ -143,9 +143,9 @@ Deep Agent로 재생한다. OpenAI는 `OPENAI_API_KEY`가, Ollama는 로컬 서�
 .venv-agent/Scripts/python.exe -m korea.agent.evals.run --runner deep --model openai:gpt-6.2-sol --out data/generated/korea/evals/deep.json
 ```
 
-- LangSmith: `LANGSMITH_API_KEY`(예전 이름 `LANGCHAIN_API_KEY`)가 있으면 추적을 켜고, `LANGCHAIN_TRACING_V2=true`처럼 추적 플래그만 켜져 있어도 켜짐으로 표시한다. 프로젝트 이름은 `LANGSMITH_PROJECT`, 없으면 `LANGCHAIN_PROJECT`, 기본 `modus-health-agent`. 추적에는 합성 페르소나의 원문과 판단이 그대로 담긴다. 실제 기록으로 돌릴 때는 `LANGSMITH_HIDE_INPUTS`와 `LANGSMITH_HIDE_OUTPUTS`를 켠다. 테스트는 이 변수들을 모두 지우고 돈다.
+- LangSmith: 추적은 요청해야만 켜진다. 재생은 `--trace`를 줄 때 `LANGSMITH_API_KEY`(예전 이름 `LANGCHAIN_API_KEY`)로 켜고, `LANGSMITH_TRACING`·`LANGCHAIN_TRACING_V2`가 `true` 말고 다른 값이면(예: `false`) 그 끔을 존중해 끄고 환경을 건드리지 않는다. 사람이 직접 `true`로 켜 둔 플래그는 켜짐으로 표시한다. 합성 페르소나(`korea/fixtures/persona`)가 아니면 `LANGSMITH_HIDE_INPUTS`·`LANGSMITH_HIDE_OUTPUTS`를 `true`로 기본 설정한다. 프로젝트 이름은 `LANGSMITH_PROJECT`, 없으면 `LANGCHAIN_PROJECT`, 기본 `modus-health-agent`. 추적에는 합성 페르소나의 원문과 판단이 그대로 담긴다. 실제 기록으로 돌릴 때는 `LANGSMITH_HIDE_INPUTS`와 `LANGSMITH_HIDE_OUTPUTS`를 켠다. 테스트는 이 변수들을 모두 지우고 돈다.
 - 카카오 나에게 보내기: 본인 앱의 액세스 토큰을 `KAKAO_ACCESS_TOKEN`에 두고 `--send-kakao`를 준다. `--send-kakao` 없이 실행하면 발송 대신 로컬 outbox(dry-run)에 기록하고, 플래그만 주고 토큰이 없으면 실행을 거부한다.
-- 8046 화면: `python -m korea.serve --built --offline --port 8046 --agent-db data/generated/korea/agent.sqlite3`. 트리와 판단 기록은 `/agent/state`로 읽기만 한다.
+- 8046 화면: `python -m korea.serve --built --offline --port 8046 --agent-db data/generated/korea/agent.sqlite3`. 트리와 판단 기록은 작업 공간 토큰으로 `/agent/state`에서 읽고, 승인 대기 항목은 보드의 버튼으로 `/agent/approve`에 답한다. `--agent-model`을 주면 `--trace` 없이는 LangSmith를 끈다.
 
 ## 기술 스택 확인일
 

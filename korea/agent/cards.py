@@ -16,7 +16,7 @@ from .rules import VERSIONED, covers, deadline_due, due_episode, genetic_diff, g
 from .verify import allergy_fingerprint, without_contacts
 
 AGENT_LINK_NOTE = "이 둘을 이은 것은 에이전트의 판단이며 코드 규칙으로 확인하지 않았습니다."
-APPOINTMENT_STEP = "맞으면 승인해 주세요. 승인하면 이 일정이 기록에 들어갑니다."
+APPOINTMENT_STEP = "맞으면 보드에서 승인해 주십시오. 승인하면 이 일정이 기록에 들어갑니다."
 EPISODE_LINK = " 이 문서는 분변잠혈검사에서 이어진 대장검진 기록 묶음에 연결되었습니다."
 NO_SCOPE_YET = " 기록에는 아직 대장내시경 예약이나 결과가 없습니다."
 TITLE = {"document_mentions_medication": "문서가 복용 중인 약을 언급합니다",

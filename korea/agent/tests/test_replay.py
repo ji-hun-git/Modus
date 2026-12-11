@@ -183,5 +183,47 @@ def test_langsmith_status_detects_legacy_langchain_variables(monkeypatch, env, o
     from korea.agent import replay
     for k, v in env.items():
         monkeypatch.setenv(k, v)
-    assert replay._langsmith() is on
+    assert replay._langsmith(trace=True) is on
     assert os.environ.get("LANGSMITH_PROJECT") == project
+
+
+def test_explicit_tracing_off_is_respected(monkeypatch):
+    import os
+    from korea.agent import replay
+    monkeypatch.setenv("LANGSMITH_API_KEY", "x")
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    assert replay._langsmith(trace=True) is False
+    assert os.environ["LANGSMITH_TRACING"] == "false"
+    assert "LANGSMITH_PROJECT" not in os.environ and "LANGSMITH_HIDE_INPUTS" not in os.environ
+    monkeypatch.delenv("LANGSMITH_TRACING")
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "0")  # any value but true is an off switch
+    assert replay._langsmith(trace=True) is False and "LANGSMITH_TRACING" not in os.environ
+
+
+def test_tracing_needs_the_trace_flag(monkeypatch, tmp_path, capsys):
+    import os
+    from korea.agent import replay
+    from korea.agent.__main__ import build_parser
+    monkeypatch.setenv("LANGSMITH_API_KEY", "x")
+    assert replay._langsmith() is False and "LANGSMITH_TRACING" not in os.environ  # a key alone is not consent
+    assert replay._langsmith(trace=True) is True and os.environ["LANGSMITH_TRACING"] == "true"
+    monkeypatch.delenv("LANGSMITH_TRACING")
+    args = build_parser().parse_args(["replay", "--persona", str(PERSONA)])
+    assert args.trace is False
+    assert build_parser().parse_args(["replay", "--persona", str(PERSONA), "--trace"]).trace is True
+    run = run_replay(PERSONA, tmp_path / "a.sqlite3", tmp_path / "o")  # no flag: off, and the run says so
+    assert run["langsmith"] is False and "LANGSMITH_TRACING" not in os.environ
+    assert "LangSmith tracing: off" in capsys.readouterr().out
+
+
+def test_hide_flags_default_on_outside_the_persona(monkeypatch, tmp_path):
+    import os
+    from korea.agent import replay
+    monkeypatch.setenv("LANGSMITH_API_KEY", "x")
+    assert replay._langsmith(trace=True, persona=PERSONA) is True  # the synthetic persona may be shown
+    assert "LANGSMITH_HIDE_INPUTS" not in os.environ and "LANGSMITH_HIDE_OUTPUTS" not in os.environ
+    assert replay._langsmith(trace=True, persona=tmp_path) is True
+    assert (os.environ["LANGSMITH_HIDE_INPUTS"], os.environ["LANGSMITH_HIDE_OUTPUTS"]) == ("true", "true")
+    monkeypatch.setenv("LANGSMITH_HIDE_INPUTS", "false")  # a person's own choice stays
+    replay._langsmith(trace=True, persona=tmp_path)
+    assert os.environ["LANGSMITH_HIDE_INPUTS"] == "false"

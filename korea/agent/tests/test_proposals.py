@@ -133,7 +133,7 @@ def test_proposal_is_pending_with_a_card_and_nothing_in_the_tree_until_approved(
     assert d.proposal == Proposal("2026-12-04", "10:00", "다음 외래", Citation(VISIT, QUOTE), "pending")
     assert d.card.title == "일정 확인 요청: 다음 외래 (2026-12-04 10:00)"
     assert f"'{QUOTE}'" in d.card.body
-    assert d.card.next_step == "맞으면 승인해 주세요. 승인하면 이 일정이 기록에 들어갑니다."
+    assert d.card.next_step == "맞으면 보드에서 승인해 주십시오. 승인하면 이 일정이 기록에 들어갑니다."
     assert (d.kakao_draft, d.approval) == ("", "")
     assert out.pipe.tree.source("agent-proposal:e22") is None
 

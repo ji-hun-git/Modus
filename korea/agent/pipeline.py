@@ -156,7 +156,8 @@ def decision_from_dict(d: dict) -> Decision:
                     source_ids=[str(s) for s in d.get("source_ids") or ()],
                     content_hashes=[str(s) for s in d.get("content_hashes") or ()],
                     visit_key=str(d.get("visit_key") or ""),
-                    memo_origin=d["memo_origin"] if d.get("memo_origin") in ("model", "person") else "code")
+                    memo_origin=d["memo_origin"] if d.get("memo_origin") in ("model", "person") else "code",
+                    sent_via=d["sent_via"] if d.get("sent_via") in ("dry_run", "kakao") else "")
 
 
 def _open_decision(rows: list[Decision]) -> Decision | None:
@@ -651,8 +652,9 @@ class Pipeline:
                 self._trace({**line, "note": "send_failed"})
                 return []
             line["sent"] = True
+        sent_via = ("dry_run" if result.get("dry_run") else "kakao") if choice in ("approve", "edit") else ""
         decision = dataclasses.replace(base, approval=APPROVAL[choice], kakao_draft=final_text,  # type: ignore[arg-type]
-                                       memo_origin=origin, trace_id=f"{event.event_id}:{ref}")
+                                       memo_origin=origin, sent_via=sent_via, trace_id=f"{event.event_id}:{ref}")
         self.tree.record_decision(event, decision)
         self._trace({**line, "approval": decision.approval})
         return [decision]

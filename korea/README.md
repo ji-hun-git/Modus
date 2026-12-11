@@ -36,3 +36,5 @@ node --test korea/colorectal-case.test.cjs korea/myhealthway.test.cjs
 `.venv-agent`는 `python -m venv .venv-agent` 후 `pip install -r korea/requirements-agent.txt`로 만든다(POSIX는 `bin/python`).
 
 8046 서버의 대화 상자(내 건강 탭)는 에이전트 패키지가 필요하므로 `.venv-agent`의 파이썬으로 서버를 실행한다. 기본 답변기는 오프라인 템플릿이며, 모델은 `--agent-model openai:<모델>` 또는 `ollama:<이름>`을 줄 때만 쓴다. 사진은 로컬 tesserocr와 언어 데이터가 있을 때만 읽는다.
+
+에이전트 트리는 합성 시연 트리 하나이며, 이 컴퓨터의 모든 작업 공간이 함께 쓰고, 암호화된 작업 공간 기록과는 따로 보관된다. 그래서 `/agent/state`와 `/agent/approve`는 작업 공간 토큰이 있어야 하고(잠그면 401), 대화는 작업 공간마다 따로 이어지며(서버 안에서 대화 아이디 앞에 작업 공간 해시 8자를 붙인다), 대화 기억은 서버 프로세스 메모리에만 있어 재시작하면 잊는다. 승인은 보드의 승인·거절 버튼으로 하고, 이 서버는 항상 시험 모드(dry-run)라 카카오로 실제 전송하지 않는다. LangSmith 추적은 `--agent-model`과 `--trace`를 함께 줄 때만 켜지며, 켜도 입력과 출력은 숨긴다.

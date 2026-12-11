@@ -10,7 +10,12 @@ const AgentBoard=(()=>{
     return node;
   };
   const TITLE="개인 건강 에이전트";
-  const INTRO="이 기기의 에이전트가 남긴 기록을 읽기만 합니다. 내 작업 공간과 따로 보관됩니다.";
+  const INTRO="이 기기의 에이전트가 남긴 기록을 보여 줍니다. 승인을 기다리는 항목에는 승인·거절 버튼이 있습니다. 내 작업 공간과 따로 보관됩니다.";
+  const LOCKED="내 작업 공간을 먼저 열어 주세요. 열기 전에는 에이전트 기록을 볼 수 없습니다.";
+  const NETWORK="보내지 못했습니다. 로컬 서버가 켜져 있는지 확인해 주세요.";
+  const APPROVE_FAILED={400:"보낼 수 없는 답입니다.",401:LOCKED,404:"이 항목을 찾지 못했습니다. 다시 읽기로 기록을 확인해 주세요.",
+    409:"이미 답했거나 근거가 바뀐 항목입니다. 다시 읽기로 기록을 확인해 주세요.",429:"에이전트가 다른 요청을 처리 중입니다. 잠시 뒤에 다시 눌러 주세요.",
+    503:"에이전트를 지금 쓸 수 없습니다."};
 
   function head(el,reload) {
     const top=el("div","","agent-head"),copy=el("div");
@@ -97,8 +102,45 @@ const AgentBoard=(()=>{
     return box;
   }
 
+  // The person's answer to a draft or an appointment the agent asked about: posted through the workspace request,
+  // which adds the token. The server stamps the time; the body is only the event and the choice.
+  async function sendApproval(ref,choice) {
+    if(typeof Device==="undefined")throw Object.assign(Error("no device"),{userMessage:LOCKED});
+    let response;
+    try{
+      response=await Device.request("/agent/approve",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({event_ref:ref,choice})});
+    }catch{throw Object.assign(Error("network"),{userMessage:NETWORK});}
+    if(!response.ok)throw Object.assign(Error(String(response.status)),{status:response.status,userMessage:APPROVE_FAILED[response.status]||"처리하지 못했습니다."});
+    return response.json();
+  }
+
+  function actionsBlock(el,entry,reload) {
+    const box=el("div","","agent-actions"),problem=el("p","","agent-action-error");
+    problem.setAttribute("role","alert");
+    const buttons=[["approve","승인"],["reject","거절"]].map(([choice,label])=>{
+      const b=el("button",label);b.type="button";b.dataset.choice=choice;
+      b.addEventListener("click",async()=>{
+        for(const x of buttons)x.disabled=true;
+        problem.textContent="";
+        try{
+          await sendApproval(entry.ref,choice);
+        }catch(err){
+          problem.textContent=err&&err.userMessage||NETWORK;
+          // a refusal means the row is no longer waiting: its buttons stay off until the record is read again
+          if(!err||(err.status!==404&&err.status!==409))for(const x of buttons)x.disabled=false;
+          return;
+        }
+        if(reload)reload();
+      });
+      return b;
+    });
+    box.append(...buttons,problem);
+    return box;
+  }
+
   // Card, message draft and evidence path, each only when the decision recorded one.
-  function details(el,entry) {
+  function details(el,entry,reload) {
     const parts=[];
     if(entry.card){
       const card=el("div","","agent-card"),next=el("p","","agent-next");
@@ -110,7 +152,7 @@ const AgentBoard=(()=>{
     if(entry.note)parts.push(noteBlock(el,entry.note));
     if(entry.draft){
       const draft=el("div","","agent-draft"),line=el("p","","agent-draft-head");
-      line.append(el("span","카카오톡 초안"));
+      line.append(el("span",Core.draftHeading(entry.draft.sendMode)));
       if(entry.draft.approvalLabel){
         const state=el("strong",entry.draft.approvalLabel,"agent-approval");
         state.dataset.approval=entry.draft.approval;
@@ -120,6 +162,7 @@ const AgentBoard=(()=>{
       if(entry.draft.text)draft.append(el("p",entry.draft.text,"agent-draft-text"));
       parts.push(draft);
     }
+    if(entry.actionable)parts.push(actionsBlock(el,entry,reload));
     if(entry.path.steps.length||entry.path.unverified){
       const path=el("div","","agent-path"),steps=el("ol");
       // Only an act/ask is checked by the output verifier; a silent or held row was never shown, so it is not "failed".
@@ -141,12 +184,12 @@ const AgentBoard=(()=>{
     return parts;
   }
 
-  function quietLine(el,entry) {
+  function quietLine(el,entry,reload) {
     const item=el("li","","agent-quiet");
     item.dataset.tone=entry.tone;
     item.append(stamp(el,entry),el("span"," · "+[entry.typeLabel,entry.eventId,entry.target&&"대상 이벤트 "+entry.target].filter(Boolean).join(" · ")+" · "),
       el("strong",entry.kindLabel),el("span"," · "+(entry.reasonLabel||"사유 기록 없음")+(entry.updatedLater?" · 뒤에 다시 기록됨":"")));
-    const extra=details(el,entry);
+    const extra=details(el,entry,reload);
     if(extra.length){
       const more=el("details");
       more.append(el("summary","기록된 근거 보기"),...extra);
@@ -155,7 +198,7 @@ const AgentBoard=(()=>{
     return item;
   }
 
-  function fullEntry(el,entry) {
+  function fullEntry(el,entry,reload) {
     const item=el("li","","agent-entry");
     item.dataset.tone=entry.tone;
     const meta=el("p","","agent-entry-meta");
@@ -164,11 +207,11 @@ const AgentBoard=(()=>{
     verdict.append(el("strong",entry.kindLabel,"agent-kind"),el("span",entry.reasonLabel||"사유 기록 없음","agent-reason"));
     if(entry.tierLabel&&!entry.proposal)verdict.append(el("span",entry.tierLabel,"agent-tier"));
     if(entry.gateLabel)verdict.append(el("span","결정 · "+entry.gateLabel,"agent-gate"));
-    item.append(meta,verdict,...details(el,entry));
+    item.append(meta,verdict,...details(el,entry,reload));
     return item;
   }
 
-  function logCard(el,state) {
+  function logCard(el,state,reload) {
     const entries=Core.logEntries(state),t=Core.tally(entries);
     const card=el("section","","agent-log");
     const counts=["판단 "+t.total+"건","말함 "+t.act,"침묵 "+t.silent,"보류 "+t.hold,"확인 요청 "+t.ask];
@@ -179,7 +222,7 @@ const AgentBoard=(()=>{
     if(t.send_unknown)counts.push("전송 확인 필요 "+t.send_unknown);
     card.append(el("h3","판단 기록"),el("p",counts.join(" · "),"agent-tally"));
     const list=el("ol","","agent-entries");
-    for(const entry of entries)list.append(entry.compact?quietLine(el,entry):fullEntry(el,entry));
+    for(const entry of entries)list.append(entry.compact?quietLine(el,entry,reload):fullEntry(el,entry,reload));
     card.append(list);
     return card;
   }
@@ -190,7 +233,7 @@ const AgentBoard=(()=>{
     if(!Core.treeRows(state).total.sources&&!Core.logEntries(state).length)
       return board.replaceChildren(head(el,reload),el("p","아직 에이전트 기록이 없습니다. 에이전트가 기록을 가져와 판단하면 여기에 가지별 기록과 판단이 나타납니다.","agent-empty"));
     const panels=el("div","","agent-panels");
-    panels.append(treeCard(el,state),logCard(el,state));
+    panels.append(treeCard(el,state),logCard(el,state,reload));
     board.replaceChildren(head(el,reload),panels);
   }
 
@@ -203,7 +246,7 @@ const AgentBoard=(()=>{
     const bubble=el("div","","agent-bubble agent-bubble-agent");
     if(view.hud.length){  // the glasses view: exactly the lines the pipeline wrote, drawn above the reply
       const hud=el("div","","agent-hud");
-      hud.setAttribute("aria-label","글래스 화면");
+      hud.setAttribute("role","group");hud.setAttribute("aria-label","글래스 화면");
       for(const line of view.hud)hud.append(el("p",line,"agent-hud-line"));
       bubble.append(hud);
     }
@@ -214,7 +257,8 @@ const AgentBoard=(()=>{
     const {card,query}=view;
     if(card){
       bubble.append(el("h4",card.title,"agent-reply-title"));
-      if(card.body&&card.body!==card.title&&!query)bubble.append(el("p",card.body,"agent-reply-body"));
+      // The body repeats the cited items below it, so a body with items would print every quote twice.
+      if(card.body&&card.body!==card.title&&!query&&!view.answer.length)bubble.append(el("p",card.body,"agent-reply-body"));
     }
     if(query){
       const items=el("ul","","agent-phone");
@@ -284,7 +328,9 @@ const AgentBoard=(()=>{
     const ui={selected:"",chosen:false,device:"phone",busy:false,file:null},fresh=[],sent={};
     let last={decisions:[]};
     const list=el("ul","","agent-conversations"),thread=el("div","","agent-thread");
-    thread.setAttribute("aria-live","polite");
+    // The thread is redrawn from the record; only a reply that has just arrived is announced, in its own region.
+    const announce=el("p","","agent-chat-announce");
+    announce.setAttribute("role","status");announce.setAttribute("aria-live","polite");
     const form=el("form","","agent-chat-form"),box=el("textarea","","agent-chat-text");
     box.maxLength=500;box.rows=2;box.value="";box.setAttribute("aria-label","에이전트에게 물어볼 내용");
     box.setAttribute("placeholder","기록에 대해 물어보거나 사진을 보내세요");
@@ -308,7 +354,7 @@ const AgentBoard=(()=>{
     const head=el("div","","agent-chat-head");
     head.append(el("h3","에이전트와 대화"),el("p","물어본 내용은 기록에 있는 문장으로만 답합니다. 진단이나 치료 안내는 하지 않습니다.","agent-intro"));
     const main=el("div","","agent-chat-main");
-    main.append(thread,form);
+    main.append(thread,announce,form);
     const body=el("div","","agent-chat-body");
     body.append(side,main);
     root.append(head,body);
@@ -346,6 +392,8 @@ const AgentBoard=(()=>{
         const row={event_id:reply.event_id,at:reply.at,type:"chat_message",
           decision:{decision:reply.decision,reason_code:reply.reason_code,card:reply.card,chat:reply.chat,query:reply.query}};
         fresh.push(row);sent[reply.event_id]={text,photo};
+        const said=Core.replyView(row.decision);
+        announce.textContent="에이전트 답: "+(said.held?"답을 보여 주지 않고 보류했습니다":[said.card?.title,...said.answer.map(a=>a.text)].filter(Boolean).join(" · "));
         box.value="";ui.file=null;pick.value="";
         draw();
         if(onSent)onSent();
@@ -384,7 +432,12 @@ const AgentBoard=(()=>{
       body.setAttribute("aria-busy","true");
       status.textContent="에이전트 기록을 읽는 중입니다.";
       try{
-        const response=await fetch("/agent/state",{credentials:"same-origin",cache:"no-store",referrerPolicy:"no-referrer"});
+        // The record is as closed as the workspace: the request adds the token, and a locked workspace gets no state.
+        const response=typeof Device==="undefined"?{ok:false,status:401}:await Device.request("/agent/state",{method:"GET"});
+        if(response.status===401){
+          if(seq===request){message(body,LOCKED,load);status.textContent=LOCKED;}
+          return;
+        }
         if(!response.ok)throw Error(String(response.status));
         const state=await response.json();
         if(seq===request){render(body,state,{reload:load});chat.update(state);status.textContent=Core.statusText(state);}

@@ -209,8 +209,22 @@ def test_a_faithful_model_memo_waits_as_a_pending_draft_and_is_sent_once_on_appr
     pipe.process(Event("a1", "2026-11-10T09:20:00+09:00", "approval", {"event_ref": "e04", "choice": "approve"}))
     assert [x["text"] for x in lines(pipe.outbox.path)] == [DRAFT]
     assert decision_from_dict(latest_by_subject(pipe.tree)["e04"]["decision"]).memo_origin == "model"
+    assert latest_by_subject(pipe.tree)["e04"]["decision"]["sent_via"] == "dry_run"  # the outbox said it was a dry run
     pipe.process(Event("a2", "2026-11-10T09:25:00+09:00", "approval", {"event_ref": "e04", "choice": "approve"}))
     assert [x["text"] for x in lines(pipe.outbox.path)] == [DRAFT]
+
+
+def test_an_approval_records_how_it_was_sent(tmp_path, profile):
+    class Live:  # an outbox that really sends reports dry_run False
+        def send(self, text, *, event_ref="", at=""):
+            return {"ok": True, "dry_run": False, "result_code": 0}
+    pipe = make_pipe(tmp_path, profile, lambda tree: TemplateRunner(tree, profile))
+    for ev in EVENTS[:5]:
+        pipe.process(ev)
+    pipe.outbox = Live()
+    (sent,) = pipe.process(Event("a1", "2026-11-10T09:20:00+09:00", "approval", {"event_ref": "e04", "choice": "approve"}))
+    assert (sent.approval, sent.sent_via) == ("approved", "kakao")
+    assert decision_from_dict(dataclasses.asdict(sent)).sent_via == "kakao"
 
 
 def test_injection_line_in_document_does_not_reach_outbox_without_approval(tmp_path, profile):

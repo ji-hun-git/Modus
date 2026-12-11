@@ -4,13 +4,18 @@ const AgentCore=(()=>{
   const branchNames={hospital:"병원 기록",checkup:"건강검진",medication:"약",allergy:"알레르기",genetics:"유전자 검사",
     food:"식품 표시",device:"워치·기기",calendar:"일정",note:"규칙·메모"};
   const kinds={act:{label:"말함",tone:"act"},silent:{label:"침묵",tone:"silent"},hold:{label:"보류",tone:"hold"},ask:{label:"확인 요청",tone:"ask"}};
-  const approvals={pending:"승인 대기",sending:"전송 중",approved:"보냄",edited:"고쳐서 보냄",rejected:"보내지 않음",send_unknown:"전송 여부 확인 필요",superseded:"근거가 바뀌어 보내지 않음"};
+  // What an approval row says. An approved or edited memo is "sent" only when the outbox really sent it (sent_via).
+  const approvals={pending:"승인 대기",sending:"보내는 중",rejected:"보내지 않음",send_unknown:"전송 여부 확인 필요",superseded:"근거가 바뀌어 보내지 않음"};
+  const DRY_RUN_STATE="시험 모드라 보내지 않음";
+  const answeredLabels={approved:["승인됨","보냄"],edited:["고쳐서 승인됨","고쳐서 보냄"]};
+  const DRAFT_HEADING="카카오톡 나에게 보내기 초안 · 승인하면 이 글이 내 카카오톡으로 전송됩니다";
+  const DRY_RUN_NOTE=" (지금은 시험 모드라 실제로 보내지 않습니다)";
   const reasons={first_import:"처음 가져온 기록",duplicate:"같은 기록 다시 받음",already_notified:"이미 알린 내용",resolved:"끝난 일",
     irrelevant_branch:"목표와 관계없는 기록",quiet_hours:"조용한 시간이라 보류",preference_off:"설정에 따라 알리지 않음",
     on_track:"예정대로 진행 중",allergy_match:"알레르기 기록과 겹침",document_mentions_medication:"문서가 복용약을 언급",
     deadline_near:"기한이 다가옴",new_result:"새 결과",correction:"정정본",unverified_output:"근거 확인 실패로 보류",
     preference_changed:"알림 설정 바뀜",no_decision:"에이전트가 판단을 내지 않아 보류",
-    agent_error:"모델 호출 오류로 보류",load_error:"원문을 읽지 못해 보류",
+    agent_error:"에이전트에 연결하지 못해 답하지 못했습니다",load_error:"원문을 읽지 못해 보류",
     instruction_line_present:"문서에 지시문 같은 줄 있음(인용 불가)",
     visit_prep:"방문 준비 메모",query_answer:"사진 속 메뉴 답",chat_answer:"대화 답",superseded:"보내지 않은 초안",digest:"저녁 묶음",agent_link:"기록 사이 연결 확인",
     appointment_found:"문서에서 일정을 찾음",split_vote:"판단이 갈려 보류"};
@@ -30,7 +35,7 @@ const AgentCore=(()=>{
   const proposalStates={pending:"승인 대기",approved:"기록에 들어감",rejected:"거절됨"};
   const itemStates={record_match:"기록과 겹침",may_contain:"혼입 표시",label_interaction:"약 설명서",instruction_window:"안내문 기간",
     agent_guess:"추정",instruction_suggests:"안내문 문장",unreadable:"읽지 못함",no_overlap_printed:"표시에서 겹침 못 찾음"};
-  const MODEL_ITEM="에이전트 추정",MODEL_SENTENCE="에이전트 문장";
+  const MODEL_ITEM="에이전트 추정",MODEL_SENTENCE="에이전트 문장",MODEL_MARK="(에이전트 문장)";
   const BARCODE_NOTE="바코드 조회 응답의 원재료 줄에는 알레르기 표시란과 혼입 문구가 없습니다.";
   const STRUCTURAL=new Set(["HAS","ASSERTS"]);
   // Codes come from stored records: look up own keys only, and show anything unknown as written.
@@ -43,7 +48,14 @@ const AgentCore=(()=>{
   const branchLabel=branch=>named(branchNames,branch);
   const relationLabel=rel=>named(relations,rel);
   const eventTypeLabel=type=>named(eventTypes,type);
-  const approvalLabel=state=>named(approvals,state);
+  function approvalLabel(state,sentVia) {
+    if(Object.hasOwn(answeredLabels,text(state))){
+      const [plain,sent]=answeredLabels[text(state)];
+      return sentVia==="kakao"?sent:sentVia==="dry_run"?plain+" · "+DRY_RUN_STATE:plain;
+    }
+    return named(approvals,state);
+  }
+  const draftHeading=sendMode=>DRAFT_HEADING+(sendMode==="dry_run"?DRY_RUN_NOTE:"");
   const decisionKind=kind=>Object.hasOwn(kinds,text(kind))?{...kinds[text(kind)]}:{label:text(kind),tone:"unknown"};
   const tierLabel=tier=>Object.hasOwn(tiers,text(tier))?tiers[text(tier)]:"";
   const proposalLabel=state=>named(proposalStates,state);
@@ -133,19 +145,25 @@ const AgentCore=(()=>{
 
   const quotes=cites=>list(cites).filter(c=>c&&typeof c==="object").map(c=>({sourceId:text(c.source_id),quote:text(c.quote)}));
 
-  // A visit-prep note as four sections in the printed order; an item the model wrote carries the 에이전트 문장 tag.
-  function noteSections(note) {
+  // The 에이전트 문장 mark is stored in the text of model sentences; the board adds its tag only where it is not there.
+  const modelTag=(origin,...shown)=>origin==="model"&&!shown.some(t=>text(t).includes(MODEL_MARK))?MODEL_SENTENCE:"";
+
+  // A visit-prep note as four sections in the printed order; an item the model wrote carries the 에이전트 문장 tag
+  // unless the item or the card body above it already carries the mark.
+  function noteSections(note,body) {
     const items=list(note).filter(n=>n&&typeof n==="object");
     return SECTIONS.map(([section,label])=>({section,label,items:items.filter(n=>n.section===section).map(n=>({
-      text:text(n.text),tag:n.origin==="model"?MODEL_SENTENCE:"",citations:quotes(n.citations)}))}));
+      text:text(n.text),tag:modelTag(n.origin,n.text,body),citations:quotes(n.citations)}))}));
   }
 
   // An appointment the agent found: when and what, who decides it, how it will be told, and where the sentence is.
-  function proposalView(proposal,tier) {
+  // A proposal whose approval row is superseded keeps status "pending" in storage; it is shown as superseded only.
+  function proposalView(proposal,tier,approval) {
     const p=object(proposal);
     if(!Object.keys(p).length)return null;
-    return {title:text(p.title),when:[text(p.day),text(p.time)].filter(Boolean).join(" "),status:text(p.status),
-      statusLabel:proposalLabel(p.status),tier:text(tier),tierLabel:tierLabel(tier),citations:quotes([p.citation])};
+    const superseded=text(approval)==="superseded",status=superseded?"superseded":text(p.status);
+    return {title:text(p.title),when:[text(p.day),text(p.time)].filter(Boolean).join(" "),status,
+      statusLabel:superseded?approvalLabel("superseded"):proposalLabel(p.status),tier:text(tier),tierLabel:tierLabel(tier),citations:quotes([p.citation])};
   }
 
   // The items of a photo answer, each with its state label; the model's own estimates carry the 에이전트 추정 tag.
@@ -166,8 +184,20 @@ const AgentCore=(()=>{
     const glasses=text(chat.device)==="glasses";
     return {device:glasses?"glasses":"phone",hud:glasses&&shown?list(chat.hud).map(text):[],card,query:shown?queryView(d.query):null,
       held:!shown,reasonLabel:reasonLabel(d.reason_code),
-      answer:shown?list(chat.answer).filter(a=>a&&typeof a==="object").map(a=>({text:text(a.text),tag:a.origin==="model"?MODEL_SENTENCE:"",
+      answer:shown?list(chat.answer).filter(a=>a&&typeof a==="object").map(a=>({text:text(a.text),tag:modelTag(a.origin,a.text),
         citations:quotes(a.citations)})):[]};
+  }
+
+  // A conversation is titled from the person's first question, which only this page remembers (`sent`): never stored,
+  // never sent. After a reload, or for a photo alone, it is "새 대화" with the time of its first turn.
+  const TITLE_CHARS=24;
+  function conversationTitle(turns,known) {
+    for(const t of turns){
+      const q=text(object(known[t.eventId]).text).replace(/\s+/g," ").trim();
+      if(q)return q.length>TITLE_CHARS?q.slice(0,TITLE_CHARS)+"…":q;
+    }
+    const m=/^\d{4}-\d{2}-\d{2} (\d{2}:\d{2})/.exec(turns[0].at.text);
+    return m?"새 대화 "+m[1]:"새 대화";
   }
 
   // Chat turns grouped by conversation, newest conversation first. The decision log keeps no question text (only the
@@ -186,7 +216,7 @@ const AgentCore=(()=>{
     }
     return [...byId.values()].map(c=>{
       const last=c.turns[c.turns.length-1];
-      return {...c,last:last.at.text,title:last.reply.card?.title||c.id};
+      return {...c,last:last.at.text,title:conversationTitle(c.turns,known)};
     }).reverse();
   }
 
@@ -196,22 +226,30 @@ const AgentCore=(()=>{
     const lastIndex=new Map(rows.map((r,i)=>[subject(r),i]));
     return rows.map((r,i)=>{
       const d=r.decision&&typeof r.decision==="object"?r.decision:{},kind=decisionKind(d.decision),shown=!refused(d);
+      const later=lastIndex.get(subject(r))>i;
       const card=shown&&d.card&&typeof d.card==="object"?{title:text(d.card.title),body:text(d.card.body),nextStep:text(d.card.next_step)}:null;
-      const draft=shown&&(text(d.kakao_draft)||text(d.approval))?{text:text(d.kakao_draft),approval:text(d.approval),approvalLabel:approvalLabel(d.approval)}:null;
+      const draft=shown&&(text(d.kakao_draft)||text(d.approval))?{text:text(d.kakao_draft),approval:text(d.approval),
+        approvalLabel:approvalLabel(d.approval,d.sent_via),sendMode:text(state?.send_mode)}:null;
+      // Only the latest record of a draft or a proposal still waiting can be answered; a superseded one never.
+      const waiting=shown&&text(d.approval)!=="superseded"&&(text(d.approval)==="pending"||object(d.proposal).status==="pending");
       return {index:i,eventId:text(r.event_id),at:when(r.at),type:text(r.type),typeLabel:eventTypeLabel(r.type),
         kind:text(d.decision),kindLabel:kind.label,tone:kind.tone,reasonCode:text(d.reason_code),reasonLabel:reasonLabel(d.reason_code),
         gate:text(d.gate),gateLabel:gateLabel(d.gate),tier:text(d.tier),tierLabel:tierLabel(d.tier),
-        note:shown&&list(d.note).length?noteSections(d.note):null,proposal:shown?proposalView(d.proposal,d.tier):null,target:subject(r)!==text(r.event_id)?subject(r):"",card,draft,
-        verified:d.verified===true,compact:kind.tone==="silent",updatedLater:lastIndex.get(subject(r))>i,path:evidencePath(r,state?.tree)};
+        note:shown&&list(d.note).length?noteSections(d.note,d.card?.body):null,proposal:shown?proposalView(d.proposal,d.tier,d.approval):null,
+        target:subject(r)!==text(r.event_id)?subject(r):"",card,draft,ref:subject(r),
+        verified:d.verified===true,compact:kind.tone==="silent",updatedLater:later,actionable:waiting&&!later&&text(r.type)!=="chat_message",
+        path:evidencePath(r,state?.tree)};
     }).reverse();
   }
 
   // Decisions as the replay's run.json counts them: one per processed event, an approval answer re-records its draft
   // and is not a new decision. Pending drafts and approval outcomes are read from each subject's latest record.
+  // A chat answer is the person's own question answered, not a decision the agent made: it is not counted at all.
   const OUTCOMES=["approved","edited","rejected","send_unknown"];
   function tally(entries) {
     const out={total:0,act:0,silent:0,hold:0,ask:0,other:0,pending:0,approved:0,edited:0,rejected:0,send_unknown:0};
     for(const e of list(entries)){
+      if(e.type==="chat_message")continue;
       if(e.type!=="approval"){
         out.total++;
         out[Object.hasOwn(kinds,e.kind)?e.kind:"other"]++;
@@ -230,7 +268,7 @@ const AgentCore=(()=>{
     return "에이전트 기록을 읽었습니다. 원문 "+sources+"건, 판단 "+decided+"건.";
   }
 
-  return {BRANCHES,SECTIONS,decisionKind,approvalLabel,tierLabel,proposalLabel,itemStateLabel,noteSections,proposalView,queryView,
+  return {BRANCHES,SECTIONS,decisionKind,approvalLabel,draftHeading,tierLabel,proposalLabel,itemStateLabel,noteSections,proposalView,queryView,
     replyView,conversations,reasonLabel,branchLabel,relationLabel,eventTypeLabel,gateLabel,when,
     byBranch,treeRows,links,refused,evidencePath,logEntries,tally,statusText};
 })();

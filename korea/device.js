@@ -1,7 +1,7 @@
 const Device = (() => {
   let token="", password="", revision=0, profile="";
   async function request(path,options) {
-    if (!/^\/(?:device\/(?:create|unlock|save|previous|lock)|personal-evidence|medical-excerpt|report-row-reader|report-ocr|agent\/chat|review-proposal|question-comparison)$/.test(path)) throw Error("지원하지 않는 로컬 요청입니다.");
+    if (!/^\/(?:device\/(?:create|unlock|save|previous|lock)|personal-evidence|medical-excerpt|report-row-reader|report-ocr|agent\/chat|review-proposal|question-comparison|agent\/state|agent\/approve)$/.test(path)) throw Error("지원하지 않는 로컬 요청입니다.");
     return fetch(path,{...options,redirect:"error",cache:"no-store",
       headers:{...options.headers,...(token?{Authorization:"Bearer "+token}:{})}});
   }

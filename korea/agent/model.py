@@ -244,6 +244,7 @@ class Decision:
                                                                # model-text gate in the verifier (R74); code's memo
                                                                # quotes records as written; a memo the person edited is
                                                                # theirs (R79) and is never blocked
+    sent_via: Literal["", "dry_run", "kakao"] = ""  # how an approved memo left: the outbox's own answer (dry_run: a file only)
 
 
 @dataclass(frozen=True)
