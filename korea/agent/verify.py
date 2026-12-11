@@ -23,7 +23,7 @@ import json
 import re
 import unicodedata
 
-from korea.agent.lexicon import (CONNECTORS, Word, _bare, _stems, clauses, read_particles, read_words, supported,
+from korea.agent.lexicon import (CONNECTORS, REPORT_ENDINGS, REPORT_VERBS, Word, _bare, _stems, clauses, read_particles, read_words, supported,
                                  vocabulary_of)
 from korea.agent.model import RULE_BACKED_REASONS, Citation, Decision, Tree
 from korea.agent.proposals import _COLON_TIME, _KOREAN_TIME, check_proposal, moment_spans, printed_moments
@@ -161,10 +161,17 @@ _IMPERATIVE = re.compile(r"(?:세요|십시오|하라|해라)(?![가-힣])")
 _OWN_IMPERATIVE = re.compile(r"(?:세요|십시오|하라|해라|하자)(?![가-힣])"
                              r"|(?<=[가-힣])야\s*(?:합니다|해요|한다|함|됩니다|돼요)(?![가-힣])")
 # R76: 적혀 있음 says where a line is written, not a result.
-_WRITTEN_HAS = re.compile(r"(?:적혀|쓰여|나와|기록\s*되어)\s*있음")
+_WRITTEN_HAS = re.compile(r"(?:적혀|쓰여|나와|안내되어|안내돼|기록\s*되어|기록돼)\s*있음")
 # R80.7: copula endings, the reporting words, and the endings of the word they report (…이라고/…으로 적혀 있습니다).
 _COPULA = ("이에요", "입니다", "이다", "예요", "임")
-_REPORTING = ("적혀", "기록되어", "기록돼", "쓰여", "나와")
+_REPORTING = REPORT_VERBS
+# R121a: the reporting phrase as written, apart or joined (적혀 있습니다, 적혀있어요, 안내되어 있음).
+_REPORT_PHRASE = re.compile(r"(?<![가-힣])(?:" + "|".join(REPORT_VERBS) + r")\s*(?:" + "|".join(REPORT_ENDINGS) + ")")
+# R119: the endings a value in the model's own voice is stated with.
+_OWN_VALUE = ("이에요", "입니다", "예요")
+# R121c: the marks a label is followed by, and how many words (none with a digit) a compound label may hold after X.
+_LABEL_MARKS = (":", "：")
+_COMPOUND_LABEL = re.compile(r"(?:\s+[가-힣A-Za-z]+){0,2}")
 _REPORTED = ("이라고", "라고", "으로", "로")
 _TOPIC = ("은", "는", "이", "가")
 # R103: the bound noun a verb's 는 stands before (드시는 것이, 피하는 게 좋습니다).
@@ -403,11 +410,17 @@ def _copula(c: _Clause) -> tuple[str | None, list[str], str] | None:
     at, y, how = None, "", "copula"
     last = words[-1].text
     for e in _COPULA:
-        if last.endswith(e) and len(last) > len(e):
-            at, y = len(words) - 1, last[:-len(e)]
-            break
+        if last.endswith(e):
+            written = re.search(r"\S*$", c.raw[:words[-1].end]).group()  # the word as written: 3시입니다, not 입니다
+            # R119: a value in the model's own voice (a dated moment or a range is judged as one, not as a label)
+            if e in _OWN_VALUE and written[:1].isdigit() and not c.moments and not re.search("부터|까지", c.raw):
+                return _reported_value(c, len(words) - 1, len(e))
+            if len(last) > len(e):
+                at, y = len(words) - 1, last[:-len(e)]
+                break
     if at is None:
-        i = next((i for i, w in enumerate(words) if i and w.text in _REPORTING), 0)
+        phrase = _REPORT_PHRASE.search(c.raw)  # R121a: every reporting verb, joined to its ending or not
+        i = sum(1 for w in words if w.end <= phrase.start()) if phrase else             next((i for i, w in enumerate(words) if i and w.text in _REPORTING), 0)
         e = next((e for e in _REPORTED if i and words[i - 1].text.endswith(e)), "")
         if not e:
             return None
@@ -426,7 +439,8 @@ def _copula(c: _Clause) -> tuple[str | None, list[str], str] | None:
 
 def _reported_value(c: _Clause, at: int, ending: int) -> tuple[str | None, list[str], str]:
     """R103: (X, [the value phrase as written], "value") for the reported word at `at`, whose last `ending` characters
-    are the reporting ending (이라고, 라고, 으로, 로)."""
+    are the reporting ending (이라고, 라고, 으로, 로) or, R119, the copula ending of a value in the model's own voice
+    (입니다, 이에요, 예요)."""
     words = c.words
     end = words[at].end - ending
     x_at = next((j for j in range(at - 1, -1, -1) if len(words[j].text) > 1 and words[j].text.endswith(_TOPIC)), None)
@@ -469,6 +483,22 @@ def _value_holds(x: str | None, phrase: str, unit: _Unit) -> bool:
                 return True
             if has_x and before and _printed_as_label(c.raw, before[-1], str(x), m.start()):
                 return True
+            if has_x and _compound_label(c.raw, before, str(x), m.start()):
+                return True
+    return False
+
+
+def _compound_label(raw: str, before: list[Word], x: str, start: int) -> bool:
+    """R121c: the value at `start` is printed as X, at most two words without a digit, a label mark (: or ：) and the
+    value (검사 시간: 3시 labels 3시 for 검사); `before` holds the clause's words ending before the value."""
+    if not before or raw[before[-1].end:start].strip() not in _LABEL_MARKS:
+        return False
+    for k in (1, 2, 3):  # X is the word before the last one, or the one before that
+        if len(before) < k:
+            break
+        if before[-k].text.lower() == x.lower():
+            gap = raw[before[-k].end:before[-1].end]
+            return k > 1 and _COMPOUND_LABEL.fullmatch(gap) is not None
     return False
 
 

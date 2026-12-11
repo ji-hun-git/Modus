@@ -79,6 +79,12 @@ CONTRACTED = {"해": "하", "셔": "시", "돼": "되"}
 # 안내문, 처방, 예약, 일정) and how a question for the doctor is put (여쭤봐도 될까요, 어떻게 해야 하는지).
 CONNECTORS = ("기록", "기록된", "기록되어", "적혀", "적힌", "있습니다", "입니다", "안내문", "처방", "예약", "일정", "질문",
               "의료진", "의사", "약사", "여쭤봐도", "될까요", "어떻게", "해야", "하는지", "수", "것")
+# R121a: the reporting phrase (적혀 있습니다, 쓰여있어요, 안내되어 있음), apart or joined, and the copula endings (예요,
+# 이에요) of a value the sentence states (R119); verify checks each of them as a claim.
+REPORT_VERBS = ("적혀", "쓰여", "나와", "안내되어", "안내돼", "기록되어", "기록돼")
+REPORT_ENDINGS = ("있습니다", "있어요", "있음")
+CONNECTORS = tuple(dict.fromkeys(CONNECTORS + REPORT_VERBS + ("있어요", "예요", "이에요") + tuple(
+    v + e for v in REPORT_VERBS for e in REPORT_ENDINGS[:2])))
 
 _FINALS = "ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ"  # a syllable's final consonant, in Unicode order
 _ALL_PARTICLES = sorted(set(PARTICLES + STACKED_PARTICLES), key=len, reverse=True)
