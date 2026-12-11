@@ -13,6 +13,7 @@ import re
 from . import kakao
 from .model import AnswerItem, Card, Citation, Decision, Episode, Event, Match, Profile, QueryItem, Source, Tree
 from .rules import VERSIONED, covers, deadline_due, due_episode, genetic_diff, genotype, told_before
+from .verify import allergy_fingerprint
 
 AGENT_LINK_NOTE = "이 둘을 이은 것은 에이전트의 판단이며 코드 규칙으로 확인하지 않았습니다."
 APPOINTMENT_STEP = "맞으면 승인해 주세요. 승인하면 이 일정이 기록에 들어갑니다."
@@ -230,8 +231,9 @@ class TemplateRunner:
 
     def _pick(self, event: Event, ctx: dict) -> tuple[str, list[Citation]] | None:
         src, up = ctx.get("source"), ctx.get("upsert")
-        if ctx.get("allergy_matches"):
-            return "allergy_match", [c for m in ctx["allergy_matches"] for c in (m.left, m.right)]
+        fresh = [m for m in ctx.get("allergy_matches") or [] if not self.tree.was_notified(allergy_fingerprint(m))]
+        if fresh:  # an overlap already told falls through: the document's next reason (a correction) is still news
+            return "allergy_match", [c for m in fresh for c in (m.left, m.right)]
         if ctx.get("medication_mentions"):
             return "document_mentions_medication", [c for m in ctx["medication_mentions"] for c in (m.left, m.right)]
         if src is not None and up is not None:

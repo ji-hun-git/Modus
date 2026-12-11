@@ -238,6 +238,7 @@ class Decision:
     chat: ChatTurn | None = None
     source_ids: list[str] = field(default_factory=list)  # the stored sources this row decided (ids only), so a redelivery
                                                           # of one of them knows it was decided
+    content_hashes: list[str] = field(default_factory=list)  # their text hashes, so a later version is a new decision
 
 
 @dataclass(frozen=True)
@@ -271,4 +272,5 @@ class Tree(Protocol):
     def was_notified(self, fingerprint: str) -> bool: ...
     def mark_notified(self, fingerprint: str, decision_event: str) -> None: ...
     def record_decision(self, event: Event, decision: Decision) -> None: ...
+    def transaction(self): ...                         # context manager: the writes inside commit together
     def decisions(self) -> list[dict]: ...

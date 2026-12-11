@@ -751,3 +751,41 @@ def test_digest_lists_every_row_of_a_multi_document_event(tmp_path):
     assert dg.card.title == "오늘 모아 둔 알림 2건"
     assert pending_digest(pipe.tree, "2026-11-16T21:00:00+09:00") == []
 
+
+def test_a_crash_during_a_revision_does_not_silence_the_correction_on_redelivery(tmp_path):
+    from korea.agent.tests.helpers import persona_pipeline, run_events
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, ["e00", "e03", "e11"])
+    real, calls = pipe.tree.record_decision, []
+
+    def crash_once(event, decision):
+        if event.event_id == "e13" and not calls:
+            calls.append(1)
+            raise RuntimeError("crash")
+        return real(event, decision)
+    pipe.tree.record_decision = crash_once
+    with pytest.raises(RuntimeError):
+        run_events(pipe, ["e13"])
+    [d] = run_events(pipe, ["e13"])["e13"]
+    assert (d.decision, d.reason_code, d.verified) == ("act", "correction", True)
+    assert any("0.6 cm" in c.quote and c.source_id.endswith("@v1") for c in d.citations)  # the old wording, as ever
+    again = run_events(pipe, ["e13"])["e13"]
+    assert [(x.decision, x.reason_code) for x in again] == [("silent", "duplicate")]  # decided now
+
+
+def test_a_notified_mark_and_its_row_are_written_together(tmp_path):
+    from korea.agent.tests.helpers import persona_pipeline, run_events
+    from korea.agent.verify import fingerprint
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, ["e00", "e03"])
+    real = pipe.tree.mark_notified
+
+    def crash(fp, ref):
+        raise RuntimeError("crash")
+    pipe.tree.mark_notified = crash
+    with pytest.raises(RuntimeError):
+        run_events(pipe, ["e06"])
+    assert not [r for r in pipe.tree.decisions() if r["event_id"] == "e06"]  # the row was rolled back with the mark
+    pipe.tree.mark_notified = real
+    [d] = run_events(pipe, ["e06"])["e06"]
+    assert (d.reason_code, pipe.tree.was_notified(fingerprint(d))) == ("allergy_match", True)

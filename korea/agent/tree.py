@@ -10,6 +10,7 @@ file cannot backdate availability. A retired version stays readable as "<source_
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import re
@@ -71,9 +72,27 @@ class SqliteTree:
         self._db = sqlite3.connect(str(path))
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SCHEMA)
+        self._depth = 0
 
     def close(self) -> None:
         self._db.close()
+
+    @contextlib.contextmanager
+    def _tx(self):
+        """One transaction; nested uses join the outermost, which commits (or rolls back) them together."""
+        if self._depth:
+            yield
+            return
+        self._depth += 1
+        try:
+            with self._db:
+                yield
+        finally:
+            self._depth -= 1
+
+    def transaction(self):
+        """Group several writes (a decision and its notified marks) so a crash leaves all of them or none."""
+        return self._tx()
 
     # ---- sources -------------------------------------------------------------------------------
     def _monotonic(self, available_at: str) -> str:
@@ -111,7 +130,7 @@ class SqliteTree:
             prior_id = prior["source_id"]
             version = (self._db.execute("SELECT MAX(version) FROM source WHERE source_id=?",
                                         (source.source_id,)).fetchone()[0] or 0) + 1
-        with self._db:
+        with self._tx():
             old_version = self._latest_version(source.source_id) if version > 1 else None
             if old_version is not None:
                 self._retire(source.source_id, old_version)
@@ -201,7 +220,7 @@ class SqliteTree:
                          (src, rel, dst, json.dumps(evidence, ensure_ascii=False)))
 
     def link(self, src: str, rel: str, dst: str, evidence: dict) -> None:
-        with self._db:
+        with self._tx():
             self._add_edge(src, rel, dst, evidence)
 
     def neighbors(self, node_id: str) -> list[dict]:
@@ -286,12 +305,12 @@ class SqliteTree:
         return self._db.execute("SELECT 1 FROM notified WHERE fingerprint=?", (fingerprint,)).fetchone() is not None
 
     def mark_notified(self, fingerprint: str, decision_event: str) -> None:
-        with self._db:
+        with self._tx():
             self._db.execute("INSERT OR IGNORE INTO notified VALUES(?,?)", (fingerprint, decision_event))
 
     def record_decision(self, event: Event, decision: Decision) -> None:
         body = json.dumps(dataclasses.asdict(decision), ensure_ascii=False)
-        with self._db:
+        with self._tx():
             self._db.execute("INSERT INTO decision(event_id, at, type, body) VALUES(?,?,?,?)",
                              (event.event_id, event.at, event.type, body))
 

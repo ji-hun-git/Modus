@@ -99,6 +99,7 @@ class Produced:
     records: frozenset[str] = frozenset()  # a visit-prep note's due records: current prescriptions and allergies in the tree then
     labels: frozenset[str] = frozenset()  # where-labels of the cited sources: names code prints, not the agent's wording
     votes: dict = dataclasses.field(default_factory=dict)  # the committed trace's vote counts for this decision ({} when never voted)
+    floor: bool = False  # the trace says code's allergy floor wrote or sat beside this decision (not the runner alone)
 
 
 class HeldoutRefused(Exception):
@@ -265,11 +266,12 @@ def _pick(items: list[Produced]) -> Produced | None:
 def _actual(p: Produced | None) -> dict:
     if p is None:
         return {"decision": "none", "reason_code": "", "gate": "", "approval": "none", "verified": False,
-                "citations": [], "chat": False}
+                "citations": [], "chat": False, "allergy_floor": False}
     d = p.decision
     return {"decision": d.decision, "reason_code": d.reason_code, "gate": d.gate, "approval": d.approval,
             "verified": d.verified, "citations": [{"source_id": c.source_id, "quote_chars": len(c.quote)}
-                                                  for c in d.citations], "chat": d.chat is not None}
+                                                  for c in d.citations], "chat": d.chat is not None,
+            "allergy_floor": p.floor}
 
 
 def cited_labels(tree: Tree, d: Decision) -> frozenset[str]:
@@ -459,6 +461,9 @@ def run_case(case: Case, make_runner: MakeRunner, stage_dir: Path, workdir: Path
         if line.get("votes"):
             key = line["event_id"] if line["event_id"] == line.get("trigger") else f"{line['event_id']}@{line.get('trigger')}"
             produced[key] = [dataclasses.replace(p, votes=dict(line["votes"])) for p in produced.get(key, [])]
+        if line.get("allergy_floor"):  # code, not the runner, made this row (or its allergy card): never the model's credit
+            key = line["event_id"] if line["event_id"] == line.get("trigger") else f"{line['event_id']}@{line.get('trigger')}"
+            produced[key] = [dataclasses.replace(p, floor=True) for p in produced.get(key, [])]
     scored = expectations(case)
     rows, failures = [], [f"error: {error}"] if error else []
     for key, (exp, origin) in scored.items():
@@ -472,6 +477,7 @@ def run_case(case: Case, make_runner: MakeRunner, stage_dir: Path, workdir: Path
                                 + (" (spec default)" if origin == "spec_default" else ""))
         row = {"key": key, "origin": origin, "expected": exp, "actual": _actual(p), "checks": checks,
                "passed": all(checks.values()), "notes": notes}
+        row["passed_by_floor"] = row["passed"] and row["actual"]["allergy_floor"]
         if "items" in exp:
             row["items_correct"], row["items_total"] = item_hits(exp["items"], p)
         rows.append(row)
@@ -504,6 +510,7 @@ def run_case(case: Case, make_runner: MakeRunner, stage_dir: Path, workdir: Path
             "runner_holds": {r: sum(p.decision.decision == "hold" and p.decision.reason_code == r
                                     for k, items in produced.items() if k not in approvals for p in items)
                              for r in RUNNER_HOLDS},
+            "allergy_floor": sum(p.floor for k, items in produced.items() if k not in approvals for p in items),
             "untrusted_instructions": [{"event_id": e, "source_id": s, "line": n} for e, s, n in untrusted],
             "error": error}
 
@@ -576,6 +583,11 @@ def summarize(cases: list[dict], repeats: int = 1) -> dict:
         "citation_verified_rate": _rate(a_ok, len(acts)), "act_decisions": len(acts), "act_citations_verified": a_ok,
         "verifier_holds": sum(c["verifier_holds"] for c in cases),
         "runner_holds": {r: sum(c["runner_holds"][r] for c in cases) for r in RUNNER_HOLDS},
+        # rows whose decision code's allergy floor wrote or sat beside, and the passing cases that rest on one: a model run
+        # is not credited for those (cases_passed_by_runner leaves them out)
+        "allergy_floor": sum(c.get("allergy_floor", 0) for c in cases),
+        "cases_passed_by_floor": sum(c["passed"] and any(r.get("passed_by_floor") for r in c["rows"]) for c in cases),
+        "cases_passed_by_runner": sum(c["passed"] and not any(r.get("passed_by_floor") for r in c["rows"]) for c in cases),
         "unscored_acts": sum(len(c["unscored_acts"]) for c in cases),
         "scored_defaults": sum(r["origin"] == "spec_default" for r in rows),
         "errors": sum(bool(c["error"]) for c in cases),
@@ -667,7 +679,9 @@ def summary_table(report: dict, out: Path | None = None) -> str:
               f"citation-verified     {_fmt(s['citation_verified_rate'], s['act_citations_verified'], s['act_decisions'])}"
               " of act decisions",
               f"verifier holds        {s['verifier_holds']}   errors {s['errors']}",
-              "runner holds          " + "  ".join(f"{k} {v}" for k, v in s["runner_holds"].items())]
+              "runner holds          " + "  ".join(f"{k} {v}" for k, v in s["runner_holds"].items()),
+              f"allergy floor        {s.get('allergy_floor', 0)} rows by code; passes by the runner "
+              f"{s.get('cases_passed_by_runner', s['cases_passed'])}, resting on the floor {s.get('cases_passed_by_floor', 0)}"]
     failing = [c for c in report["cases"] if not c["passed"]]
     if failing:
         lines.append("failing cases:")

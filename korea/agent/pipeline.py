@@ -7,8 +7,9 @@ latest row, may or may not have been delivered: it is recorded as approval "send
 "Decided", not "stored", is the idempotency key: a redelivered document whose stored text has no decided row is decided
 as new (no new version); a hold of agent_error, no_decision or split_vote is not a decision. A fingerprint is marked
 notified only after the decision is committed. An event that stages several documents gives each row its own subject
-id `<event>:<source>`. A rule-found allergy match is never lost to the model: when the checked decision is anything
-but an allergy_match act, code commits the TemplateRunner's card (trace: allergy_floor).
+id `<event>:<source>`. A rule-found allergy match not yet told is never lost to the model: when the checked decision is
+silent, a hold, an ask or an unverified act, code commits the TemplateRunner's card instead; beside a verified act for
+another reason (a correction) it commits that card as a second row `<subject>:allergy` (trace: allergy_floor).
 Quiet-hours holds (sources, and clocks that would act) wait in memory and are re-evaluated by the next clock event
 at the clock's own time. A source file that cannot be read makes its event a hold (load_error); the run goes on.
 The JSONL trace never stores document text, card text or memo text: quotes are reduced to their lengths, and
@@ -36,12 +37,12 @@ from .model import (AnswerItem, Card, ChatTurn, Citation, Decision, Event, NoteI
                     QueryItem, Source, Tree, UpsertResult)
 from .proposals import proposal_source
 from .windows import Clause, active
-from .rules import allergy_matches, document_medication_mentions, record_links, screening_episodes
+from .rules import allergy_matches, covers, document_medication_mentions, record_links, screening_episodes
 from .sources import load_any
 from .sources._common import INSTRUCTION_PATTERN, instruction_lines  # noqa: F401  (INSTRUCTION_PATTERN: re-export)
 from .tools import build_context, profile_summary
 from .tiers import build_digest, digest_due, over_cap, pending_digest, tier_of
-from .verify import checked_citations, explain, fingerprint, verify
+from .verify import allergy_fingerprint, checked_citations, explain, fingerprint, verify
 
 SOURCE_EVENTS = ("source_arrived", "device_changes", "calendar_changed")
 APPROVAL = {"approve": "approved", "edit": "edited", "reject": "rejected"}
@@ -89,6 +90,7 @@ class Staged:
     source_id: str
     upsert: UpsertResult
     prior: Source | None  # the earlier version under its citable "<id>@v<n>" id, only for revision/supersedes
+    content_hash: str = ""  # of the text this arrival carried: a row decides that text, not just the id
 
 
 def read_events(path: Path) -> list[Event]:
@@ -146,7 +148,8 @@ def decision_from_dict(d: dict) -> Decision:
                     note=tuple(_note_item(n) for n in d.get("note") or ()),
                     query=_query(d["query"]) if d.get("query") else None,
                     chat=_chat_turn(d["chat"]) if d.get("chat") else None,
-                    source_ids=[str(s) for s in d.get("source_ids") or ()])
+                    source_ids=[str(s) for s in d.get("source_ids") or ()],
+                    content_hashes=[str(s) for s in d.get("content_hashes") or ()])
 
 
 def _open_decision(rows: list[Decision]) -> Decision | None:
@@ -173,8 +176,8 @@ def _info(**over: Any) -> dict:
     return {"runner": "", "tool_calls": [], "verifier": [], "untrusted_instructions": [], "memo_dropped": "",
             "memo_citations": [], "agent_stop": {}, "usage": {}, "agent_error": "", "load_error": "", "citations_dropped": 0,
             "rationale_chars": 0, "votes": {}, "plan": {}, "note_items": {}, "plan_seed": "", "chat": {},
-            "glasses_ms": {}, "item_states": {}, "hook_error": "", "guesses": {}, "allergy_floor": "", "notify": "",
-            **over}
+            "glasses_ms": {}, "item_states": {}, "hook_error": "", "guesses": {}, "allergy_floor": "", "allergy_floor_failed": False, "notify": "",
+            "notify_also": [], "extra": None, **over}
 
 
 def build_prep_context(tree: Tree, profile: Profile, event: Event, a: prep.Appointment, today: str) -> dict:
@@ -240,14 +243,29 @@ class Pipeline:
         except Exception as exc:  # noqa: BLE001 - any parser failure: the event holds, the run goes on
             raise _LoadFailed(type(exc).__name__) from None
 
-    def _decided(self, source_id: str) -> bool:
-        """A committed row decided this stored source: anything but a hold that decided nothing."""
+    def _decided(self, source_id: str, content_hash: str) -> bool:
+        """A committed row decided this text of this stored source: anything but a hold that decided nothing. A row
+        written without hashes (an older database) decides every version of its source."""
         for r in self.tree.decisions():
             d = r["decision"]
-            if source_id in (d.get("source_ids") or ()) and not (
-                    d["decision"] == "hold" and d["reason_code"] in UNDECIDED_HOLDS):
+            if (source_id in (d.get("source_ids") or ()) and (content_hash in (d.get("content_hashes") or ())
+                                                              or not d.get("content_hashes"))
+                    and not (d["decision"] == "hold" and d["reason_code"] in UNDECIDED_HOLDS)):
                 return True
         return False
+
+    def _redelivered(self, source_id: str) -> UpsertResult:
+        """What the arrival was when its text was stored: a revision or supersession keeps its prior (so a crash after
+        the upsert still yields the correction), anything else is new."""
+        edge = next((n for n in self.tree.neighbors(f"source:{source_id}")
+                     if n["rel"] == "SUPERSEDES" and n["direction"] == "out"), None)
+        if edge is None:
+            return UpsertResult("new", source_id, reason="undecided_redelivery")
+        node = str(edge["node"]).removeprefix("source:")
+        base, sep, version = node.rpartition("@v")
+        same = bool(sep) and version.isdigit() and base == source_id
+        return UpsertResult(str(edge["evidence"].get("state", "revision")), source_id, source_id if same else node,
+                            int(version) if same else 1, "undecided_redelivery")  # type: ignore[arg-type]
 
     def _stage(self, event: Event, loaded: list[Source], *, resume: bool = False) -> list[Staged]:
         """Upsert each source. `resume`: a duplicate of the current stored text that no committed row decided (a crash
@@ -255,17 +273,18 @@ class Pipeline:
         staged = []
         for src in loaded:
             up = self.tree.upsert(src, event.at)
-            if resume and up.state == "duplicate" and not up.reason and not self._decided(up.source_id):
+            if (resume and up.state == "duplicate" and not up.reason
+                    and not self._decided(up.source_id, src.content_hash)):
                 stored = self.tree.source(up.source_id)
                 if stored is not None and stored.content_hash == src.content_hash:
-                    up = UpsertResult("new", up.source_id, reason="undecided_redelivery")
+                    up = self._redelivered(up.source_id)
             prior = None
             if up.state in ("revision", "supersedes") and up.prior_source_id and up.prior_version:
                 # the same document's earlier version is retired and cited as "<id>@v<n>"; a different document it
                 # supersedes is still its own current version, cited by its plain id
                 prior = self.tree.source(f"{up.prior_source_id}@v{up.prior_version}"
                                          if up.prior_source_id == up.source_id else up.prior_source_id)
-            staged.append(Staged(up.source_id, up, prior))
+            staged.append(Staged(up.source_id, up, prior, src.content_hash))
         return staged
 
     def _load_error(self, event: Event, kind: str) -> list[Decision]:
@@ -301,21 +320,48 @@ class Pipeline:
                     agent_stop=dict(ctx.get("agent_stop") or {}), agent_error=str(ctx.get("agent_error") or ""),
                     usage=dict(ctx.get("usage") or {}), votes=dict(ctx.get("votes") or {}))
         checked = verify(raw, self.tree, today=today, lead_days=self.profile.lead_days, subject_id=subject_id)
-        if ctx.get("allergy_matches") and (checked.decision, checked.reason_code) != ("act", "allergy_match"):
-            # a floor under what the rules found: whatever the model did (silence, a hold, a failure, an ask), the
-            # person gets the code-written card; the replaced decision is traced by kind and reason only
-            info["allergy_floor"] = f"{checked.decision}/{checked.reason_code}"
-            raw = dataclasses.replace(TemplateRunner(self.tree, self.profile)(event, ctx), event_id=event.event_id)
-            info["verifier"] = explain(raw, self.tree, today=today, lead_days=self.profile.lead_days,
-                                       subject_id=subject_id)
-            checked = verify(raw, self.tree, today=today, lead_days=self.profile.lead_days, subject_id=subject_id)
+        fresh = [m for m in ctx.get("allergy_matches") or [] if not self.tree.was_notified(allergy_fingerprint(m))]
+        if fresh and (checked.decision, checked.reason_code) != ("act", "allergy_match"):
+            # a floor under what the rules found and the person has not been told: the code-written card, checked like
+            # any card. Beside a verified act for another reason (a correction) it is a second row; otherwise (silence,
+            # a hold, a failure, an ask, an unverified act) it replaces the decision. Kinds and reasons are traced only.
+            if not chat and checked.decision == "act" and checked.verified:
+                info["extra"] = self._allergy_row(event, ctx, today, subject_id, f"alongside:{checked.decision}/{checked.reason_code}")
+            else:
+                info["allergy_floor"] = f"{checked.decision}/{checked.reason_code}"
+                raw, checked, info["verifier"] = self._floor_card(event, ctx, today, subject_id)
+                info["allergy_floor_failed"] = not checked.verified  # not retried: the hold stands
         info["citations_dropped"] = len(raw.citations) - len(checked.citations)  # a count only, never the text
         if chat:
             return self._settle(checked, at, chat=True), info
         decision = self._settle(post_gate(checked, self.tree), at)
-        if decision.verified and decision.decision in ("act", "ask"):
-            info["notify"] = event.event_id  # marked by _commit, after the row exists: a crash in between loses nothing
+        self._notify(decision, ctx, info, event.event_id)
         return decision, info
+
+    def _floor_card(self, event: Event, ctx: dict, today: str, subject_id: str | None) -> tuple[Decision, Decision, list]:
+        """The TemplateRunner's decision for the event, and what the verifier makes of it."""
+        raw = dataclasses.replace(TemplateRunner(self.tree, self.profile)(event, ctx), event_id=event.event_id)
+        return (raw, verify(raw, self.tree, today=today, lead_days=self.profile.lead_days, subject_id=subject_id),
+                explain(raw, self.tree, today=today, lead_days=self.profile.lead_days, subject_id=subject_id))
+
+    def _allergy_row(self, event: Event, ctx: dict, today: str, subject_id: str | None, floor: str) -> tuple:
+        """The code allergy card as a row of its own, `<subject>:allergy`, beside the runner's decision."""
+        subject = dataclasses.replace(event, event_id=f"{event.event_id}:allergy")
+        _, checked, verifier = self._floor_card(subject, ctx, today, subject_id)
+        decision = self._settle(post_gate(checked, self.tree), event.at)
+        info = _info(runner="template", verifier=verifier, allergy_floor=floor, allergy_floor_failed=not checked.verified,
+                     citations_dropped=0)
+        self._notify(decision, ctx, info, subject.event_id)
+        return subject, decision, info
+
+    def _notify(self, decision: Decision, ctx: dict, info: dict, ref: str) -> None:
+        """What _commit marks notified together with the row: the decision's fingerprint and, for an allergy card, each
+        match it covers (so a later document repeating that overlap is not told again)."""
+        if decision.verified and decision.decision in ("act", "ask"):
+            info["notify"] = ref
+            if decision.reason_code == "allergy_match":
+                info["notify_also"] = [allergy_fingerprint(m) for m in ctx.get("allergy_matches") or []
+                                       if covers(m.left, decision.citations) and covers(m.right, decision.citations)]
 
     def _settle(self, d: Decision, at: str, chat: bool = False) -> Decision:
         """A KakaoTalk draft survives only on a verified act for a kakao profile; it then waits for a person. An ask
@@ -332,18 +378,24 @@ class Pipeline:
         return dataclasses.replace(d, kakao_draft="", approval="", tier=tier_of(d))
 
     def _commit(self, trigger: Event, subject: Event, decision: Decision, *, at: str, staged: list[Staged],
-                info: dict) -> Decision:
+                info: dict, decides: bool = True) -> Decision:
+        """Record the row and trace it. `decides`: the row names the stored texts it decided (the allergy row beside a
+        decision does not, so a crash between the two leaves the source undecided)."""
         decision = dataclasses.replace(decision, event_id=subject.event_id,
                                        trace_id=decision.trace_id or f"{trigger.event_id}:{subject.event_id}",
-                                       source_ids=list(dict.fromkeys(s.source_id for s in staged)))
-        self.tree.record_decision(trigger, decision)
-        if info["notify"]:
-            self.tree.mark_notified(fingerprint(decision), info["notify"])
+                                       source_ids=list(dict.fromkeys(s.source_id for s in staged)) if decides else [],
+                                       content_hashes=list(dict.fromkeys(s.content_hash for s in staged
+                                                                          if s.content_hash)) if decides else [])
+        with self.tree.transaction():  # the row and its notified marks stand together or not at all
+            self.tree.record_decision(trigger, decision)
+            if info["notify"]:
+                for fp in (fingerprint(decision), *info["notify_also"]):
+                    self.tree.mark_notified(fp, info["notify"])
         untrusted = info["untrusted_instructions"]
         usage = {"usage": info["usage"]} if info["usage"] else {}
         votes = {"votes": info["votes"]} if info["votes"] else {}
         prep_counts = {k: info[k] for k in ("plan", "note_items", "plan_seed", "chat", "glasses_ms", "item_states", "hook_error", "guesses",
-                                            "allergy_floor") if info[k]}  # counts, timings and kinds only, never text
+                                            "allergy_floor", "allergy_floor_failed") if info[k]}  # counts, timings and kinds only, never text
         self._trace({**usage, **votes, **prep_counts, "event_id": subject.event_id, "at": at, "type": subject.type,
                      "trigger": trigger.event_id,
                      "upsert": [{"state": s.upsert.state, "source_id": s.upsert.source_id,
@@ -359,6 +411,19 @@ class Pipeline:
                      "flags": [INSTRUCTION_FLAG] if untrusted else [], "agent_stop": info["agent_stop"],
                      "agent_error": info["agent_error"], "load_error": info["load_error"]})
         return decision
+
+    def _commit_with_extra(self, trigger: Event, subject: Event, d: Decision, info: dict, staged: list[Staged],
+                           at: str) -> list[Decision]:
+        """The decision's row, preceded by the code allergy row when one was made beside it. The allergy row goes first
+        and does not mark the source decided: a crash between the two rows re-decides the source, and the allergy it
+        already told is then not told twice."""
+        extra = info.get("extra")
+        beside = None
+        if extra is not None:
+            e_subject, e_d, e_info = extra
+            beside = self._commit(trigger, e_subject, e_d, at=at, staged=staged, info=e_info, decides=False)
+        main = self._commit(trigger, subject, d, at=at, staged=staged, info=info)
+        return [main] if beside is None else [main, beside]
 
     def _trace(self, line: dict) -> None:
         self.trace_path.parent.mkdir(parents=True, exist_ok=True)
@@ -404,7 +469,7 @@ class Pipeline:
                 continue
             if (d.decision, d.reason_code) == ("hold", "quiet_hours"):
                 self._held.append((subject, [st]))
-            out.append(self._commit(event, subject, d, at=event.at, staged=[st], info=info))
+            out += self._commit_with_extra(event, subject, d, info, [st], event.at)
         if not out:
             subject, st, d, info = silent[0]
             out.append(self._commit(event, subject, d, at=event.at, staged=[st], info=info))
@@ -420,7 +485,7 @@ class Pipeline:
                 if (d.decision, d.reason_code) == ("hold", "quiet_hours"):
                     remaining.append(st)
                     continue
-                out.append(self._commit(event, held_event, d, at=event.at, staged=[st] if st else [], info=info))
+                out += self._commit_with_extra(event, held_event, d, info, [st] if st else [], event.at)
             if remaining:
                 still.append((held_event, remaining))
         self._held = still

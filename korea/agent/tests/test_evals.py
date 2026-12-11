@@ -341,6 +341,11 @@ def test_staying_silent_on_an_allergy_overlap_is_floored_by_code(tmp_path):
     report = run_cases({"speak_new_med_allergy_overlap"}, MuteRunner, tmp_path)
     s = report["summary"]
     assert s["misses"] == 0 and s["false_alarms"] == 0 and s["cases_passed"] == 1
+    # the pass is code's, and the report says so: a model run is not credited for it
+    assert (s["allergy_floor"], s["cases_passed_by_floor"], s["cases_passed_by_runner"]) == (1, 1, 0)
+    assert [r["actual"]["allergy_floor"] for r in report["cases"][0]["rows"] if r["actual"]["decision"] == "act"] == [True]
+    assert "allergy floor        1 rows by code; passes by the runner 0, resting on the floor 1" in ev.summary_table(
+        {"summary": s, "label": "t", "runner_label": "mute", "cases": report["cases"]})
     assert [(r["actual"]["decision"], r["actual"]["reason_code"]) for r in report["cases"][0]["rows"]
             if r["actual"]["decision"] != "silent"] == [("act", "allergy_match")]
 

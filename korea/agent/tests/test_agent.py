@@ -1080,3 +1080,83 @@ def test_a_model_failure_on_an_allergy_event_still_yields_the_code_card(tmp_path
     line = trace(tmp_path, "e06")
     assert line["allergy_floor"] == "hold/agent_error" and line["agent_error"] == "TimeoutError"
 
+
+# ---- R69: the floor beside a correction, an overlap already told, a floor card that fails its check ----------------
+RX = "fhir:MedicationRequest/rx-1112"
+
+
+def _rx_files(root):
+    """The persona's amoxicillin prescription, and two variants of the same prescription (same identity)."""
+    from pathlib import Path
+    text = (PERSONA / "fhir" / "amoxicillin_request.json").read_text(encoding="utf-8")
+    other = text.replace("J01CA04", "N02BE01").replace('"amoxicillin"', '"paracetamol"').replace(
+        "합성아목시실린캡슐(아목시실린수화물)", "합성아세트아미노펜정(아세트아미노펜)")
+    longer = text.replace('"value": 5,', '"value": 7,')
+    assert other != text and longer != text
+    for name, body in (("rx_other.json", other), ("rx_longer.json", longer)):
+        Path(root, name).write_text(body, encoding="utf-8")
+
+
+def _arrive(eid, name, at):
+    return Event(eid, at, "source_arrived", {"path": name})
+
+
+def test_an_amended_prescription_that_adds_an_allergen_yields_both_cards(tmp_path):
+    from korea.agent.tests.helpers import persona_pipeline, run_events, run_more
+    script = [ai(("submit_decision", {"rationale": "x", "decision": "silent", "reason_code": "on_track", "citations": []})),
+              ai(text="끝"),
+              ai(("submit_decision", {"rationale": "정정", "decision": "act", "reason_code": "correction", "citations": [
+                  {"source_id": RX, "quote": "주성분: 아목시실린수화물"}, {"source_id": RX + "@v1", "quote": "주성분: 아세트아미노펜"}]})),
+              ai(text="끝")]
+    pipe = persona_pipeline(tmp_path, lambda tree, prof: DeepAgentRunner(scripted(*script), tree, prof))
+    run_events(pipe, ["e00", "e03"])
+    _rx_files(pipe.persona_dir)
+    run_more(pipe, [_arrive("x1", "rx_other.json", "2026-11-12T09:00:00+09:00")])
+    main, beside = run_more(pipe, [_arrive("x2", "fhir/amoxicillin_request.json", "2026-11-12T10:00:00+09:00")])
+    assert (main.event_id, main.decision, main.reason_code, main.verified) == ("x2", "act", "correction", True)
+    assert (beside.event_id, beside.decision, beside.reason_code, beside.verified, beside.tier, beside.approval) == (
+        "x2:allergy", "act", "allergy_match", True, "interrupt", "pending")
+    assert main.trace_id != beside.trace_id and beside.card is not None
+    from korea.agent.tests.helpers import trace
+    assert trace(tmp_path, "x2:allergy")["allergy_floor"] == "alongside:act/correction"
+
+
+@pytest.mark.parametrize("runner", ["template", "deep"])
+def test_a_correction_on_a_document_whose_allergy_was_already_told_is_not_silenced(tmp_path, runner):
+    from korea.agent.tests.helpers import persona_pipeline, run_events, run_more
+    silent = [ai(("submit_decision", {"rationale": "x", "decision": "silent", "reason_code": "on_track", "citations": []})),
+              ai(text="끝")]
+    fix = [ai(("submit_decision", {"rationale": "정정", "decision": "act", "reason_code": "correction", "citations": [
+        {"source_id": RX, "quote": "처방 일수: 7일"}, {"source_id": RX + "@v1", "quote": "처방 일수: 5일"}]})), ai(text="끝")]
+    factory = (TemplateRunner if runner == "template" else
+               (lambda tree, prof: DeepAgentRunner(scripted(*silent, *fix), tree, prof)))
+    pipe = persona_pipeline(tmp_path, factory)
+    out = run_events(pipe, ["e00", "e03", "e06"])  # the overlap is told here (the Deep model's silence is floored)
+    [told] = out["e06"]
+    assert (told.reason_code, told.verified) == ("allergy_match", True)
+    _rx_files(pipe.persona_dir)
+    # the same document, text changed (the template changes its own wording); status stays active: a revision
+    rows = run_more(pipe, [_arrive("x2", "rx_longer.json", "2026-11-13T10:00:00+09:00")])
+    assert [(d.event_id, d.decision, d.reason_code, d.verified) for d in rows] == [("x2", "act", "correction", True)]
+    assert all(c.source_id.removesuffix("@v1") == RX for c in rows[0].citations)  # the revised prescription's own lines
+
+
+def test_the_floor_card_is_verified(tmp_path, monkeypatch):
+    from korea.agent import pipeline as pl
+    from korea.agent.model import Card, Citation, Decision
+    from korea.agent.tests.helpers import run_deep, trace
+
+    class Invented:
+        def __init__(self, tree, profile):
+            pass
+
+        def __call__(self, event, ctx):
+            m = ctx["allergy_matches"][0]
+            return Decision(event.event_id, "act", "allergy_match", citations=[m.left, Citation(m.right.source_id, "지어낸 문장입니다")],
+                            card=Card("제목", "본문", "다음"), kakao_draft="[Modus] 지어낸 문장입니다", approval="pending")
+    monkeypatch.setattr(pl, "TemplateRunner", Invented)
+    out = run_deep(tmp_path, ["e00", "e03", "e06"], _silent_allergy())
+    [d] = out["e06"]
+    assert (d.decision, d.verified, d.kakao_draft, d.approval, d.card) == ("hold", False, "", "", None)
+    line = trace(tmp_path, "e06")
+    assert line["allergy_floor"] == "silent/on_track" and line["allergy_floor_failed"] is True

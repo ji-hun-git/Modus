@@ -233,6 +233,12 @@ def verify(decision: Decision, tree: Tree, *, today: str | None = None, lead_day
     return dataclasses.replace(decision, verified=decision.decision in ("act", "ask"))
 
 
+def allergy_fingerprint(match) -> str:
+    """The id of one rule-found allergy match: what an allergy_match act for it would be fingerprinted as. A match
+    whose id is notified has been told; a later document that repeats it is not news."""
+    return fingerprint(Decision("", "act", "allergy_match", citations=[match.left, match.right]))
+
+
 def fingerprint(decision: Decision) -> str:
     """Stable id of the reason plus the cited facts, independent of citation order. A visit-prep note is one per
     appointment, whatever else it cites: its id is the appointment (the first citation) only."""
