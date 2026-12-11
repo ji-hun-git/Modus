@@ -484,11 +484,13 @@ function sessionBoard(){
   const board=doc.createElement("section"),nav=doc.createElement("button");
   nav.setAttribute("aria-current","page");board.hidden=true;
   const page={createElement:doc.createElement,getElementById:id=>({agentBoard:board,healthNav:nav})[id],activeElement:null};
-  const device={session:1,pending:[],request:async(path,options)=>{
+  const device={session:1,pending:[],chatPending:[],request:async(path,options)=>{
     if(path==="/agent/chat"){
       const body=JSON.parse(options.body);
-      return {ok:true,status:200,json:async()=>({event_id:"chat-a1",at:"2026-12-11T09:05:00+09:00",decision:"act",reason_code:"chat_answer",
+      const answer={ok:true,status:200,json:async()=>({event_id:"chat-a1",at:"2026-12-11T09:05:00+09:00",decision:"act",reason_code:"chat_answer",
         card:{title:"A의 답변 제목",body:"",next_step:""},query:null,chat:{conversation_id:body.conversation_id,device:"phone",hud:[],answer:[]}})};
+      if(device.holdChat)return new Promise(resolve=>device.chatPending.push(()=>resolve(answer)));  // a reply still in flight
+      return answer;
     }
     if(device.locked)return new Promise(resolve=>device.pending.push(resolve));
     return {ok:true,status:200,json:async()=>({...state,decisions:[]})};
@@ -549,4 +551,62 @@ test("under one workspace, leaving and reopening 내 건강 keeps the page-local
     assert.match(flat(board),/A의 비밀 질문/);assert.match(flat(board),/A의 답변 제목/);
     assert.equal(flat(board).includes("token"),false);
   }finally{delete global.MutationObserver;delete global.Device;}
+});
+
+const sendAsA=(board,settle)=>{
+  const [form]=all(board,n=>n.tagName==="FORM"),[text]=all(board,n=>n.tagName==="TEXTAREA");
+  text.value="A의 비밀 질문";
+  return form.listeners.submit({preventDefault(){}});
+};
+
+test("a reply in flight across a lock and another workspace's unlock is dropped, not drawn into it",async()=>{
+  const {board,page,device,go,settle}=sessionBoard();
+  try{
+    Board.start(page);await settle();
+    device.holdChat=true;
+    const sending=sendAsA(board,settle);await settle();
+    device.session=2;go(false);device.session=3;go(true);await settle();   // A locks, B unlocks and opens 내 건강
+    device.chatPending.shift()();await sending;await settle();
+    noTraceOfA(board);
+    assert.equal(all(board,n=>n.tagName==="TEXTAREA")[0].value,"");        // A's unsent-looking draft is gone too
+  }finally{delete global.MutationObserver;delete global.Device;}
+});
+
+test("a reply that returns after a lock alone draws nothing and the locked message shows",async()=>{
+  const {board,page,device,go,settle}=sessionBoard();
+  try{
+    Board.start(page);await settle();
+    device.holdChat=true;
+    const sending=sendAsA(board,settle);await settle();
+    device.session=2;device.locked=true;go(false);go(true);
+    device.pending.shift()({ok:false,status:401});await settle();
+    device.chatPending.shift()();await sending;await settle();
+    noTraceOfA(board);
+    assert.match(flat(board),/내 작업 공간을 먼저 열어 주세요/);
+  }finally{delete global.MutationObserver;delete global.Device;}
+});
+
+test("in one session a reply that resolves late is still drawn",async()=>{
+  const {board,page,device,settle}=sessionBoard();
+  try{
+    Board.start(page);await settle();
+    device.holdChat=true;
+    const sending=sendAsA(board,settle);await settle();
+    device.chatPending.shift()();await sending;await settle();
+    assert.match(flat(board),/A의 비밀 질문/);assert.match(flat(board),/A의 답변 제목/);
+    assert.match(byClass(board,"agent-chat-announce")[0].textContent,/A의 답변 제목/);
+  }finally{delete global.MutationObserver;delete global.Device;}
+});
+
+test("the chat panel never draws page-local state made in another session, whatever calls draw",async()=>{
+  let session=1;
+  const panel=Board.chatPanel(doc,{session:()=>session,send:async body=>({event_id:"chat-s1",at:"2026-12-11T09:05:00+09:00",decision:"act",
+    reason_code:"chat_answer",card:{title:"A의 답변 제목",body:"",next_step:""},query:null,chat:{conversation_id:body.conversation_id,device:"phone",hud:[],answer:[]}})});
+  const [form]=all(panel.node,n=>n.tagName==="FORM"),[text]=all(panel.node,n=>n.tagName==="TEXTAREA");
+  text.value="A의 비밀 질문";
+  await form.listeners.submit({preventDefault(){}});
+  assert.match(flat(panel.node),/A의 비밀 질문/);
+  session=2;
+  panel.update({decisions:[]});
+  assert.doesNotMatch(flat(panel.node),/A의 비밀 질문|A의 답변 제목/);
 });

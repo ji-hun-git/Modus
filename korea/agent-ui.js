@@ -323,8 +323,13 @@ const AgentBoard=(()=>{
     429:"에이전트가 다른 요청을 처리 중입니다. 잠시 뒤에 다시 보내 주세요.",503:"에이전트를 지금 쓸 수 없습니다."};
 
   // The chat form is built once, so a draft survives every redraw of the conversation list and thread.
-  function chatPanel(doc,{send,toPng=photoToPng,onSent}={}) {
+  // The workspace session (Device counts it; the token itself never leaves Device). Page-local chat state is only ever
+  // drawn under the session it was made in.
+  const deviceSession=()=>typeof Device!=="undefined"&&typeof Device.session==="number"?Device.session:0;
+
+  function chatPanel(doc,{send,toPng=photoToPng,onSent,session=()=>0}={}) {
     const el=maker(doc),root=el("section","","agent-chat");
+    let made=session();
     const ui={selected:"",chosen:false,device:"phone",busy:false,file:null},fresh=[],sent={};
     let last={decisions:[]};
     const list=el("ul","","agent-conversations"),thread=el("div","","agent-thread");
@@ -364,7 +369,16 @@ const AgentBoard=(()=>{
       picked.textContent=ui.file?"사진 1장 선택됨":"";
       submit.disabled=ui.busy;
     }
+    // Everything this page remembers for the workspace it was made under: replies, questions, selection, announcement, draft.
+    function clear() {
+      last={decisions:[]};fresh.length=0;
+      for(const id of Object.keys(sent))delete sent[id];
+      ui.selected="";ui.chosen=false;announce.textContent="";
+      box.value="";ui.file=null;pick.value="";
+      made=session();
+    }
     function draw() {
+      if(session()!==made)clear();  // no path can draw state made in another session
       const all=Core.conversations({decisions:[...last.decisions,...fresh.filter(f=>!last.decisions.some(r=>r.event_id===f.event_id))]},sent);
       // Until the person picks one, the newest conversation is open; with none yet, a new one waits for the first message.
       if(!ui.chosen)ui.selected=all[0]?.id||ui.selected||newConversationId();
@@ -385,10 +399,11 @@ const AgentBoard=(()=>{
       const text=box.value.trim();
       if(ui.busy||(!text&&!ui.file))return;
       ui.busy=true;ui.chosen=true;problem.textContent="";sync();
-      const message={conversation_id:ui.selected,text,device:ui.device},photo=Boolean(ui.file);
+      const message={conversation_id:ui.selected,text,device:ui.device},photo=Boolean(ui.file),at=session();
       try{
         if(photo)message.png=await toPng(ui.file);
         const reply=await send(message);
+        if(at!==session()||at!==made){draw();return;}  // the workspace changed while it was answering: that reply is not for this one
         const row={event_id:reply.event_id,at:reply.at,type:"chat_message",
           decision:{decision:reply.decision,reason_code:reply.reason_code,card:reply.card,chat:reply.chat,query:reply.query}};
         fresh.push(row);sent[reply.event_id]={text,photo};
@@ -404,9 +419,7 @@ const AgentBoard=(()=>{
     draw();
     // A locked workspace keeps nothing of the last one: not its rows, nor this page's replies and the questions asked.
     function reset() {
-      last={decisions:[]};fresh.length=0;
-      for(const id of Object.keys(sent))delete sent[id];
-      ui.selected="";ui.chosen=false;announce.textContent="";
+      clear();
       draw();
     }
     return {node:root,update(state){last={decisions:Array.isArray(state?.decisions)?state.decisions:[]};draw();},reset};
@@ -431,12 +444,12 @@ const AgentBoard=(()=>{
     if(!board||!nav)return;
     const el=maker(doc),status=el("p","","agent-status"),body=el("div","","agent-body");
     status.setAttribute("role","status");status.setAttribute("aria-live","polite");
-    const chat=chatPanel(doc,{send:sendChat,onSent:()=>load()});
+    const chat=chatPanel(doc,{send:sendChat,onSent:()=>load(),session:deviceSession});
     board.replaceChildren(status,chat.node,body);
     let shown=false,request=0;
     // Page-local chat state (this page's replies and the questions asked) belongs to the workspace it was made under.
     // Device.session changes with every unlock and lock; the token itself never leaves Device.
-    const sessionNow=()=>typeof Device!=="undefined"&&typeof Device.session==="number"?Device.session:0;
+    const sessionNow=deviceSession;
     let made=sessionNow();
     function owned() {
       const now=sessionNow();
@@ -459,6 +472,7 @@ const AgentBoard=(()=>{
         }
         if(!response.ok)throw Error(String(response.status));
         const state=await response.json();
+        if(at!==sessionNow()){owned();return load();}  // and again: the workspace may have changed while the body was read
         if(seq===request){render(body,state,{reload:load});chat.update(state);status.textContent=Core.statusText(state);}
       }catch{
         if(seq===request){message(body,FAILED,load);status.textContent=FAILED;}
