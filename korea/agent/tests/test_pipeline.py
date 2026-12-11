@@ -11,7 +11,7 @@ import pytest
 from korea.agent.agent import DeepAgentRunner, TemplateRunner
 from korea.agent.gates import load_profile
 from korea.agent.kakao import MEMO_URL, DryRunOutbox, KakaoMemoOutbox, default_outbox
-from korea.agent.model import (Citation, Decision, Event, NoteItem, Proposal, QueryAnswer, QueryItem, reason_fits)
+from korea.agent.model import (Card, Citation, Decision, Event, NoteItem, Proposal, QueryAnswer, QueryItem, reason_fits)
 from korea.agent.pipeline import Pipeline, decision_from_dict, read_events
 from korea.agent.tests.test_agent import CITES, PREP, ai, scripted, submit
 from korea.agent.tree import open_tree
@@ -518,7 +518,8 @@ def test_evening_clock_sends_one_digest_for_the_day(tmp_path):
     from korea.agent.tests.test_agent import LINK_CITES, link_script
     out = run_deep(tmp_path, ["e00", "e03", "e04", "e17", "e19"], link_script(LINK_CITES))
     assert out["e17"][0].tier == "digest" and out["e17"][0].approval == ""
-    (dg,) = [d for d in out["e19"] if d.reason_code == "digest"]
+    (dg,) = out["e19:digest"]
+    assert dg.event_id == dg.trace_id == "e19:digest" and "digest" not in {d.reason_code for d in out["e19"]}
     assert dg.card.title == "오늘 모아 둔 알림 1건" and dg.approval == "pending" and dg.verified
     assert (dg.decision, dg.gate, dg.tier) == ("act", "digest", "digest")
     assert dg.card.body == f"- {out['e17'][0].card.title}" and dg.card.next_step == "앱에서 항목마다 확인해 주세요."
@@ -548,4 +549,58 @@ def test_digest_is_never_collected_into_a_later_digest(tmp_path):
     run_more(pipe, [clock("c1", "2026-11-10T20:00:00+09:00")])
     digests = [r for r in pipe.tree.decisions() if r["decision"]["reason_code"] == "digest"]
     assert len(digests) == 1 and digests[0]["decision"]["card"]["title"] == "오늘 모아 둔 알림 1건"
-    assert pending_digest(pipe.tree, "2026-11-11T20:00:00+09:00") == []
+    assert pending_digest(pipe.tree, "2026-11-11T20:00:00") == []  # a naive time reads as local, never raises
+
+
+def _seed_ask(pipe, trace_id, *, verified=True, decision="ask", at="2027-01-10T10:00:00+09:00"):
+    """A recorded digest-tier row, as a past event would have left it."""
+    d = Decision("old", decision, "agent_link", citations=[Citation("fhir:Observation/fit-1006", "FIT")],  # type: ignore[arg-type]
+                 card=Card("묶음 후보 항목 " + trace_id + " 알림", "본문", "다음"), verified=verified, tier="digest", trace_id=trace_id)
+    pipe.tree.record_decision(Event("old", at, "source_arrived", {}), d)
+
+
+def test_clock_act_and_digest_are_answered_separately(tmp_path, profile):
+    pipe = no_booking_pipe(tmp_path, profile)
+    _seed_ask(pipe, "old:old")
+    out = pipe.process(Event("nb01", "2027-01-17T09:00:00+09:00", "clock", {}))  # morning: deadline act and the digest
+    act = next(d for d in out if d.reason_code == "deadline_near")
+    dg = next(d for d in out if d.reason_code == "digest")
+    assert (act.event_id, act.approval) == ("nb01", "pending") and (dg.event_id, dg.approval) == ("nb01:digest", "pending")
+    ev = lambda eid, ref: Event(eid, "2027-01-17T09:30:00+09:00", "approval", {"event_ref": ref, "choice": "approve"})  # noqa: E731
+    [answered] = pipe.process(ev("a1", "nb01"))
+    assert (answered.reason_code, answered.approval) == ("deadline_near", "approved")
+    assert [x["event_ref"] for x in lines(pipe.outbox.path)] == ["nb01"]
+    [answered] = pipe.process(ev("a2", "nb01:digest"))
+    assert (answered.reason_code, answered.approval) == ("digest", "approved")
+    sent = lines(pipe.outbox.path)
+    assert [x["event_ref"] for x in sent] == ["nb01", "nb01:digest"]
+    assert sent[1]["text"] == dg.kakao_draft
+
+
+
+def test_digest_approval_sends_one_clamped_line(tmp_path, profile):
+    pipe = no_booking_pipe(tmp_path, profile)
+    for i in range(12):
+        _seed_ask(pipe, f"old:{i}")
+    [dg] = [d for d in pipe.process(Event("nb02", "2027-01-17T21:00:00+09:00", "clock", {})) if d.reason_code == "digest"]
+    assert dg.card.title == "오늘 모아 둔 알림 12건" and len(dg.kakao_draft) == 200 and dg.kakao_draft.endswith("…")
+    pipe.process(Event("a1", "2027-01-17T21:10:00+09:00", "approval", {"event_ref": "nb02:digest", "choice": "approve"}))
+    [line] = lines(pipe.outbox.path)
+    assert line["event_ref"] == "nb02:digest" and len(line["text"]) == 200
+
+
+def test_digest_on_an_app_channel_has_no_draft_and_no_approval(tmp_path, profile):
+    pipe = no_booking_pipe(tmp_path, dataclasses.replace(profile, channel="app"))
+    _seed_ask(pipe, "old:old")
+    [dg] = [d for d in pipe.process(Event("nb02", "2027-01-17T21:00:00+09:00", "clock", {})) if d.reason_code == "digest"]
+    assert (dg.kakao_draft, dg.approval, dg.verified, dg.tier) == ("", "", True, "digest")
+    assert dg.card.title == "오늘 모아 둔 알림 1건"
+
+
+def test_unverified_or_held_rows_are_not_collected(tmp_path, profile):
+    from korea.agent.tiers import pending_digest
+    pipe = no_booking_pipe(tmp_path, profile)
+    _seed_ask(pipe, "old:unverified", verified=False)
+    _seed_ask(pipe, "old:hold", decision="hold")
+    _seed_ask(pipe, "old:ok")
+    assert [r["decision"]["trace_id"] for r in pending_digest(pipe.tree, "2027-01-17T21:00:00+09:00")] == ["old:ok"]

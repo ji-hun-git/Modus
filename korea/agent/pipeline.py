@@ -234,7 +234,7 @@ class Pipeline:
     def _commit(self, trigger: Event, subject: Event, decision: Decision, *, at: str, staged: list[Staged],
                 info: dict) -> Decision:
         decision = dataclasses.replace(decision, event_id=subject.event_id,
-                                       trace_id=f"{trigger.event_id}:{subject.event_id}")
+                                       trace_id=decision.trace_id or f"{trigger.event_id}:{subject.event_id}")
         self.tree.record_decision(trigger, decision)
         untrusted = info["untrusted_instructions"]
         usage = {"usage": info["usage"]} if info["usage"] else {}
@@ -311,10 +311,11 @@ class Pipeline:
         if (d.decision, d.reason_code) == ("hold", "quiet_hours"):
             self._held.append((event, [None]))  # it would act: wait for the next clock outside quiet hours
         out.append(self._commit(event, event, d, at=event.at, staged=[], info=info))
-        rows = pending_digest(self.tree, event.at)
+        rows = pending_digest(self.tree, event.at, self.profile.timezone)
         if rows and digest_due(event.at, self.profile, rows):  # one digest of what the day's asks and demoted acts left
-            digest = self._commit(event, event, build_digest(event, rows, self.profile), at=event.at, staged=[],
-                                  info=_info())
+            built = build_digest(event, rows, self.profile)
+            digest = self._commit(event, dataclasses.replace(event, event_id=built.event_id), built, at=event.at,
+                                  staged=[], info=_info())
             for r in rows:
                 self.tree.mark_notified(f"digest:{r['decision']['trace_id']}", event.event_id)
             out.append(digest)

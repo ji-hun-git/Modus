@@ -28,14 +28,14 @@ def tier_of(d: Decision) -> Tier:
     return ""
 
 
-def _instant(at: str, profile: Profile) -> datetime:
+def _instant(at: str, tz: str) -> datetime:
     t = datetime.fromisoformat(at)
-    where = zone(profile.timezone)
+    where = zone(tz)
     return t.replace(tzinfo=where) if t.tzinfo is None else t.astimezone(where)
 
 
 def _day(at: str, profile: Profile) -> str:
-    return _instant(at, profile).date().isoformat()
+    return _instant(at, profile.timezone).date().isoformat()
 
 
 def over_cap(tree: Tree, d: Decision, at: str, profile: Profile) -> bool:
@@ -57,22 +57,22 @@ def digest_due(at: str, profile: Profile, pending: list[dict] | None = None) -> 
     in quiet hours is not lost: pending rows from an earlier local day make the next quiet-free moment due."""
     if in_quiet_hours(at, profile.quiet_hours, profile.timezone):
         return False
-    t = _instant(at, profile)
+    t = _instant(at, profile.timezone)
     if f"{t.hour:02d}:{t.minute:02d}" >= profile.digest_time:
         return True
     return any(_day(r["at"], profile) < t.date().isoformat() for r in pending or [])
 
 
-def pending_digest(tree: Tree, at: str) -> list[dict]:
+def pending_digest(tree: Tree, at: str, tz: str = "Asia/Seoul") -> list[dict]:
     """Verified act/ask rows of the digest tier up to `at` that no digest has listed yet. Approval rows and the
     digest itself are never collected."""
-    limit = datetime.fromisoformat(at)
+    limit = _instant(at, tz)
     rows: dict[str, dict] = {}
     for r in tree.decisions():
         d = r["decision"]
         if (r["type"] != "approval" and d.get("verified") and d.get("decision") in ("act", "ask")
                 and d.get("tier") == "digest" and d.get("reason_code") != "digest"
-                and datetime.fromisoformat(r["at"]) <= limit and not tree.was_notified(f"digest:{d['trace_id']}")):
+                and _instant(r["at"], tz) <= limit and not tree.was_notified(f"digest:{d['trace_id']}")):
             rows[d["trace_id"]] = r
     return list(rows.values())
 
@@ -84,6 +84,7 @@ def build_digest(event: Event, rows: list[dict], profile: Profile) -> Decision:
     card = Card(f"오늘 모아 둔 알림 {n}건", "\n".join(f"- {t}" for t in titles), "앱에서 항목마다 확인해 주세요.")
     on_kakao = profile.channel == "kakao"
     draft = kakao.clamp_text(f"모아 둔 알림 {n}건: " + " / ".join(titles)) if on_kakao else ""
-    return Decision(event.event_id, "act", "digest", gate="digest", citations=[Citation(s, q) for s, q in cites],
+    subject = f"{event.event_id}:digest"  # its own id, so an approval on the clock id never answers the digest
+    return Decision(subject, "act", "digest", gate="digest", trace_id=subject, citations=[Citation(s, q) for s, q in cites],
                     card=card, kakao_draft=draft, verified=True, approval="pending" if on_kakao else "",
                     tier="digest")
