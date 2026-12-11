@@ -30,7 +30,7 @@ from .kakao import NoPendingDraft
 from .model import Citation, Decision, Event, Profile, Source, Tree, reason_fits
 from .verify import memo_unverified  # noqa: F401  (also the public import path)
 from .tools import (ReadOnlyTree, citation_dicts, make_tools, match_dict, episode_dict, redact_args, untrusted_block,
-                    untrusted_json)
+                    untrusted_json, valid_submit_args)
 
 # deepagents requires its FilesystemMiddleware and that middleware requires read_file; the tool is registered on the
 # executor but hidden from the model and refused at the call boundary (HarnessProfile.excluded_tools).
@@ -316,7 +316,15 @@ class DeepAgentRunner:
 
     @staticmethod
     def _submitted(state: Any, ctx: dict) -> dict | None:
-        return ctx.get("decision") or _pending_call(state, "submit_decision")
+        """The recorded submission, or the call the interrupt stopped before the tool validated it: that one must pass
+        the tool's own checks (reason enum, rationale present and <=200 chars) or it is a hold, unverified_output."""
+        if ctx.get("decision"):
+            return ctx["decision"]
+        pending = _pending_call(state, "submit_decision")
+        if pending is None or valid_submit_args(pending):
+            return pending
+        ctx["rationale_chars"] = len(str(pending.get("rationale") or ""))
+        return {"decision": "hold", "reason_code": "unverified_output", "citations": []}
 
     def _decision(self, event_id: str, args: dict, ctx: dict) -> Decision:
         """The submitted fields only; the card comes from CardRenderer over the verbatim citations."""

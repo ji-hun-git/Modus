@@ -448,6 +448,7 @@ def test_approval_helper_defaults_to_after_the_last_persona_event():
     ("act", "allergy_match", "interrupt"), ("act", "document_mentions_medication", "interrupt"),
     ("act", "deadline_near", "interrupt"), ("act", "new_result", "interrupt"), ("act", "correction", "interrupt"),
     ("act", "visit_prep", "interrupt"), ("ask", "agent_link", "digest"), ("ask", "appointment_found", "digest"),
+    ("ask", "new_result", "digest"), ("ask", "allergy_match", "digest"),
     ("act", "digest", "digest"), ("silent", "on_track", ""), ("hold", "unverified_output", ""),
     ("hold", "split_vote", ""), ("act", "query_answer", ""), ("act", "chat_answer", "")])
 def test_tier_of_follows_the_reason_code(decision, reason, tier):

@@ -738,11 +738,43 @@ def test_agent_link_card_names_it_the_agent_judgment(tmp_path):
                                 "확인해 주실 수 있을까요?")
 
 
-def test_agent_link_never_carries_a_kakao_draft_even_for_a_kakao_profile(tmp_path):
-    from korea.agent.tests.helpers import run_deep
-    script = link_script([{"source_id": ALIM, "quote": ALIM_LINE}, {"source_id": CAL, "quote": CAL_LINE}])
-    d = run_deep(tmp_path, ["e00", "e03", "e04", "e17"], script)["e17"][0]
-    assert d.kakao_draft == ""
+def test_agent_link_with_a_memo_attempt_carries_no_draft_and_nothing_is_ever_sent(tmp_path):
+    from korea.agent.tests.helpers import approval, outbox_lines, persona_pipeline, run_events, run_more
+    memo = ("draft_kakao_memo", {"text": "[합성 데모] 안내문과 예약이 같은 검사로 보입니다.",
+                                 "citations": [{"source_id": ALIM, "quote": ALIM_LINE}]})
+    link = ("submit_decision", {"rationale": "같은 예약", "decision": "ask", "reason_code": "agent_link",
+                                "citations": [{"source_id": ALIM, "quote": ALIM_LINE},
+                                              {"source_id": CAL, "quote": CAL_LINE}]})
+    script = [QUIET, ai(text="끝"), ai(link, memo), ai(text="끝")]
+    pipe = persona_pipeline(tmp_path, lambda tree, p: DeepAgentRunner(FakeToolModel(messages=iter(script)), tree, p),
+                            channel="kakao")
+    d = run_events(pipe, ["e00", "e03", "e04", "e17"])["e17"][0]
+    assert (d.decision, d.reason_code, d.tier, d.verified) == ("ask", "agent_link", "digest", True)
+    assert (d.kakao_draft, d.approval) == ("", "")
+    run_more(pipe, [approval("a17", "e17", "approve")])
+    assert outbox_lines(tmp_path) == []
+
+
+@pytest.mark.parametrize("over", [{"reason_code": "appointment_found"}, {"rationale": "x" * 201}, {"rationale": None}])
+def test_a_call_the_kakao_interrupt_stopped_must_still_pass_the_tool_checks(profile, over):
+    kakao_profile = dataclasses.replace(profile, channel="kakao")
+    tree, ev, ctx = prep_setup(kakao_profile)
+    args = submit(**{"decision": "ask", "reason_code": "agent_link", **over})[1]
+    args = {k: v for k, v in args.items() if v is not None}
+    model = scripted(ai(("submit_decision", args), ("draft_kakao_memo", {"text": DRAFT, "citations": CITES})),
+                     ai(text="끝"))
+    d = DeepAgentRunner(model, tree, kakao_profile)(ev, ctx)
+    assert (d.decision, d.reason_code, d.card, d.kakao_draft, d.verified) == ("hold", "unverified_output", None, "", False)
+
+
+def test_a_valid_call_the_kakao_interrupt_stopped_is_taken_and_counts_its_rationale(profile):
+    kakao_profile = dataclasses.replace(profile, channel="kakao")
+    tree, ev, ctx = prep_setup(kakao_profile)
+    model = scripted(ai(submit(rationale="a" * 200), ("draft_kakao_memo", {"text": DRAFT, "citations": CITES})),
+                     ai(text="끝"))
+    d = DeepAgentRunner(model, tree, kakao_profile)(ev, ctx)
+    assert (d.decision, d.reason_code, d.approval) == ("act", "document_mentions_medication", "pending")
+    assert ctx["rationale_chars"] == 200
 
 
 def test_agent_link_citing_one_source_is_held(tmp_path):

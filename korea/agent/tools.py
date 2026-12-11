@@ -18,7 +18,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from typing import Annotated, Any, Callable, Literal
 
 from langchain_core.tools import BaseTool, tool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from . import rules
 from .model import AGENT_REASONS, Citation, Episode, Event, Match, Profile, Source, Tree, UpsertResult
@@ -90,6 +90,24 @@ class CitationArg(BaseModel):
     source_id: str = Field(description="저장된 기록 ID (stored source id)")
     quote: str = Field(description="read_source 원문에서 줄 번호 접두어 없이 글자 그대로 옮긴 부분 문자열 "
                                    "(exact substring of the canonical text, without the 'NNN| ' prefix)")
+
+
+class SubmitArgs(BaseModel):
+    """submit_decision's arguments, for a call the kakao interrupt stopped before the tool validated it."""
+    rationale: Annotated[str, Field(max_length=200)]
+    decision: Literal["act", "silent", "hold", "ask"]
+    reason_code: ReasonCode
+    citations: list[CitationArg] = []
+
+
+def valid_submit_args(args: dict) -> bool:
+    """True when the arguments pass the same checks the tool applies: the offered reason enum, a rationale of at
+    most 200 characters (required), a known decision."""
+    try:
+        SubmitArgs.model_validate(args)
+    except ValidationError:
+        return False
+    return True
 
 
 def numbered(text: str) -> str:
