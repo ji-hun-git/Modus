@@ -19,15 +19,15 @@ from .tree import KST  # fixed UTC+09:00, the same offset as Asia/Seoul (no DST)
 
 _EXAM = re.compile(r"(?:검사 예정일|예약 일시):\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})")
 _DAYWORD = re.compile(r"전날|당일")
-_TOD = r"(?:저녁|밤|새벽|아침|오전|오후)"
+_TOD = r"(?:저녁|밤|새벽|아침|오전|오후|낮)"
 # a part that opens a window: "검사 3일 전", "전날", "당일", "저녁 6시", "자정", "24시", "18시부터", "18:00부터"
-_OPENS = re.compile(rf"^\s*(?:검사\s*)?(?:\d+\s*일\s*전|전날|당일)|^\s*(?:{_TOD}\s*)?(?:자정|24시|d{1,2}(?:시|:\d{{2}})\s*(?:부터|이후))")
+_OPENS = re.compile(rf"^\s*(?:검사\s*)?(?:\d+\s*일\s*전|전날|당일)|^\s*(?:{_TOD}\s*)?(?:자정|정오|24시|\d{{1,2}}(?:시|:\d{{2}})\s*(?:부터|이후))")
 # part boundaries: a period, or a comma / a verb ending 고·되 before a space; the next part must open a window (periods always split)
 _BREAK = re.compile(r"\.\s+|(?<=[고되]),?\s+|,\s+")
 _DAYS_BEFORE = re.compile(r"검사\s*(?P<n>\d+)\s*일\s*전부터")
 _POINT = re.compile(rf"(?:(?P<day>전날|당일)\s*)?(?:(?P<tod>{_TOD})\s*)?"
-                    r"(?:(?P<mid>자정)|(?P<h>\d{1,2})(?:시|:(?P<m>\d{2})))\s*(?P<conn>부터|이후|까지|이전)")
-_STRAY = re.compile(r"오전|오후|새벽|아침|밤|자정|\d{1,2}\s*시(?!간)|\d{1,2}:\d{2}|\d+\s*일|\d+\s*(?:시간|분)|식사\s*(?:전|후)|직전|직후|취침|기상")  # 저녁 alone is a meal
+                    r"(?:(?P<mid>자정)|(?P<noon>정오)|(?P<h>\d{1,2})(?:시|:(?P<m>\d{2})))\s*(?P<conn>부터|이후|까지|이전)")
+_STRAY = re.compile(r"오전|오후|새벽|아침|밤|낮|자정|정오|\d{1,2}\s*시(?!간)|\d{1,2}:\d{2}|\d+\s*일|\d+\s*(?:시간|분)|식사\s*(?:전|후)|직전|직후|취침|기상")  # 저녁 alone is a meal
 _NEGATED = re.compile(r"하지\s*마|지\s*않|않으셔도|않아도|필요\s*없|안\s*하셔도")
 
 
@@ -84,6 +84,8 @@ def _clock(tod: str | None, h: int, m: int) -> int | None:
         if 1 <= h <= 11 and not (tod == "밤" and h < 6):   # 밤 1~5시 is after midnight: ambiguous
             return (h + 12) * 60 + m
         return None
+    if tod == "낮":
+        return 12 * 60 + m if h == 12 else (h + 12) * 60 + m if 1 <= h <= 5 else None
     if tod in ("아침", "오전", "새벽"):
         return h * 60 + m if 0 <= h <= 11 else None
     if h == 24:
@@ -108,7 +110,7 @@ def _window(part: str, exam: datetime, inherited_day: str | None) -> tuple[datet
         attached = attached or bool(m["day"])
         if day is None:
             return None
-        minutes = 1440 if m["mid"] else _clock(m["tod"], int(m["h"]), int(m["m"] or 0))
+        minutes = 1440 if m["mid"] else 720 if m["noon"] else _clock(m["tod"], int(m["h"]), int(m["m"] or 0))
         if minutes is None or (minutes == 1440 and day == "당일"):
             return None
         at = base[day] + timedelta(minutes=minutes)
@@ -116,7 +118,9 @@ def _window(part: str, exam: datetime, inherited_day: str | None) -> tuple[datet
     rest = _POINT.sub(" ", part)
     days_before = list(_DAYS_BEFORE.finditer(rest))
     rest = _DAYS_BEFORE.sub(" ", rest)
-    if _STRAY.search(rest):
+    if _STRAY.search(rest) or re.search("까지", rest):
+        return None
+    if re.search("부터|이후|이전", rest) and not ends:   # a from-connector on a time the grammar did not read (점심부터, 저녁 이후)
         return None
     day_only = bool(words) and not attached and not starts and not days_before
     if len(starts) + len(days_before) + day_only > 1 or len(ends) > 1:

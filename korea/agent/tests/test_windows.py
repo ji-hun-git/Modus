@@ -149,3 +149,20 @@ def test_active_includes_start_and_excludes_end():
     start, end = datetime(2026, 11, 19, 18, 0, tzinfo=KST), datetime(2026, 11, 20, 14, 0, tzinfo=KST)
     assert len(active(tree, start)) == 1 and len(active(tree, end)) == 0
     assert active(tree, start - timedelta(seconds=1)) == [] and len(active(tree, end - timedelta(seconds=1))) == 1
+
+
+def test_part_opening_with_a_clock_time_still_splits():
+    assert _spans("검사 전날 김은 피하시고 18시부터 물만 드십시오.") == [
+        ("restrict", ("김",), "11-19T00:00", "11-20T00:00"), ("only", ("물",), "11-19T18:00", "11-20T14:00")]
+    assert _spans("검사 전날 김은 피하시고 18:00부터 물만 드십시오.")[1][2] == "11-19T18:00"
+    # no day word anywhere for the clock part: nothing, never a guessed day
+    assert _spans("검사 3일 전부터 김은 피하시고 18시부터 물만 드십시오.") == [
+        ("restrict", ("김",), "11-17T00:00", "11-20T14:00")]
+
+
+def test_a_connector_without_a_time_the_grammar_read_yields_nothing():
+    for sentence in ("검사 전날 점심부터 금식하십시오.", "검사 전날 저녁부터 금식하십시오.",
+                     "검사 전날 점심 이후 금식하십시오.", "검사 전날 낮부터 금식하십시오."):
+        assert _spans(sentence) == [], sentence
+    assert _spans("검사 전날 정오부터 금식하십시오.")[0][2] == "11-19T12:00"
+    assert _spans("검사 전날 낮 12시부터 금식하십시오.")[0][2] == "11-19T12:00"
