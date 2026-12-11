@@ -750,7 +750,10 @@ def test_samples_that_ask_about_different_moments_do_not_agree():
     assert vote_key(a) == ("ask", "appointment_found", "2026-12-04 10:00") != vote_key(b)
     held, votes = majority([a, b, Decision("e", "ask", "appointment_found", proposal=Proposal("2026-12-05", "10:00", "t", c))])
     assert (held.decision, held.reason_code, held.gate) == ("hold", "split_vote", "agent")
-    assert votes == {"ask/appointment_found": 3}
+    assert votes == {"ask/appointment_found 2026-12-04 10:00": 1, "ask/appointment_found 2026-12-04 11:00": 1,
+                     "ask/appointment_found 2026-12-05 10:00": 1}
+    assert majority([a, b, a])[1] == {"ask/appointment_found 2026-12-04 10:00": 2,
+                                      "ask/appointment_found 2026-12-04 11:00": 1}
     won, _ = majority([a, b, a])
     assert won is a
 
@@ -886,3 +889,18 @@ def test_trace_keeps_rationale_length_only(tmp_path):
 def test_system_prompt_teaches_agent_link_and_the_rationale():
     for needle in ("rationale", "agent_link", "에이전트의 판단"):
         assert needle in SYSTEM_PROMPT
+
+
+def test_an_act_that_wins_the_vote_carries_no_memo_and_nothing_is_sent(tmp_path):
+    from korea.agent.tests.helpers import (approval, outbox_lines, persona_pipeline, run_events, run_more, trace)
+    ask = ai(("submit_decision", {"rationale": "x", "decision": "ask", "reason_code": "agent_link",
+                                  "citations": CITES}))
+    act = ai(submit(), ("draft_kakao_memo", {"text": DRAFT, "citations": CITES}))
+    script = [ask, ai(text="끝"), act, act]  # samples 2 and 3 stop at the memo interrupt of their own graphs
+    pipe = persona_pipeline(tmp_path, lambda tree, p: DeepAgentRunner(FakeToolModel(messages=iter(script)), tree, p),
+                            channel="kakao")
+    d = run_events(pipe, ["e00", "e03", "e04"])["e04"][0]
+    assert (d.decision, d.reason_code, d.kakao_draft, d.approval) == ("act", "document_mentions_medication", "", "")
+    assert trace(tmp_path, "e04")["votes"] == {"ask/agent_link": 1, "act/document_mentions_medication": 2}
+    run_more(pipe, [approval("a04", "e04", "approve")])
+    assert outbox_lines(tmp_path) == []

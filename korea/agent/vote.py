@@ -1,7 +1,7 @@
 """Majority vote over up to three agent samples, for the decisions that rest on the model's judgment alone.
 
 A key is (decision, reason, proposal day+time); the first sample of a key with two or more votes is the result,
-otherwise the event holds as split_vote. Votes are counted per "<decision>/<reason>" for the trace; no text is kept.
+otherwise the event holds as split_vote. Votes are counted per "<decision>/<reason>" (plus " <day> <time>" for a proposal) for the trace; no text is kept.
 """
 from __future__ import annotations
 
@@ -21,7 +21,8 @@ def majority(samples: list[Decision]) -> tuple[Decision, dict[str, int]]:
     tally = Counter(keys)
     votes: dict[str, int] = {}
     for d in samples:
-        label = f"{d.decision}/{d.reason_code}"
+        moment = vote_key(d)[2]
+        label = f"{d.decision}/{d.reason_code}" + (f" {moment}" if moment else "")
         votes[label] = votes.get(label, 0) + 1
     for d, key in zip(samples, keys):
         if tally[key] >= 2:
