@@ -194,13 +194,15 @@ def render_note(a: Appointment, items: list[NoteItem], as_of_day: str, cards: Ca
                   for i in items if i.section == section]
     asks = sum(1 for i in items if i.section == "ask_doctor")
     step = f"진료 때 물을 질문 {asks}개를 챙겨 가세요." if asks else "노트의 기록을 진료 전에 확인해 보세요."
-    return Card(f"진료 준비 노트: {without_contacts(a.title)} ({_md(a.day)})", "\n".join(lines), step)
+    shown = without_contacts(a.title)  # a link or phone number is not shown; nothing left: no separator (minor 9)
+    return Card(f"진료 준비 노트: {shown} ({_md(a.day)})" if shown else f"진료 준비 노트 ({_md(a.day)})", "\n".join(lines), step)
 
 
 def note_memo(a: Appointment, items: list[NoteItem]) -> str:
     n = {s: sum(1 for i in items if i.section == s) for s, _ in SECTIONS}
-    return (f"진료 준비 노트: {without_contacts(a.title)} {_md(a.day)}. 일정 {n['schedule']} · 챙길 것 {n['bring']} · "
-            f"질문 {n['ask_doctor']} · 확인 {n['check']}. 자세한 내용은 앱에서.")
+    shown = without_contacts(a.title)
+    return (f"진료 준비 노트: {shown} {_md(a.day)}" if shown else f"진료 준비 노트 {_md(a.day)}") + (
+        f". 일정 {n['schedule']} · 챙길 것 {n['bring']} · 질문 {n['ask_doctor']} · 확인 {n['check']}. 자세한 내용은 앱에서.")
 
 
 def prep_decision(event_id: str, a: Appointment, items: list[NoteItem], card: Card, profile: Profile) -> Decision:

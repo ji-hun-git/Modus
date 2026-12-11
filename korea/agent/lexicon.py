@@ -3,6 +3,7 @@ from (spec research list K1..K8, docs/superpowers/specs/2026-12-11-real-agent-pr
 here is general food or medical knowledge, and nothing here decides what is allowed."""
 from __future__ import annotations
 
+import dataclasses
 import re
 from typing import Iterable
 
@@ -119,24 +120,232 @@ def _stems(word: str) -> set[str]:
     return out | {s[:-1] + CONTRACTED[s[-1]] for s in out | {word} if s and s[-1] in CONTRACTED}
 
 
+def vocabulary_of(texts: Iterable[str]) -> tuple[set[str], set[str]]:
+    """(words, stems) of the texts, lower-cased: each word as written and minus up to two trailing particles, and
+    every stem those can be (_stems), the words included."""
+    words = {b for t in texts for w in _WORD.findall(t.lower()) for b in _bare(w)} - {""}
+    return words, words | {s for w in words for s in _stems(w)}
+
+
+def _prefix(part: str, words: set[str]) -> bool:
+    """R80.3: `part` (two syllables or more) is the start of a longer word whose rest does not start with a negator:
+    내시경 is the start of 내시경검사, not of 대장내시경; 필요 is never taken from 필요없음."""
+    return len(part) >= 2 and any(len(w) > len(part) and w.startswith(part) and not negating(w[len(part):])
+                                  for w in words)
+
+
+def supported(token: str, words: set[str], stems: set[str]) -> bool:
+    """Whether a vocabulary (vocabulary_of) supports one word. The word is taken as itself and minus up to two
+    trailing particles; it is supported when one of those forms is empty (a bare particle), is a vocabulary word, or is
+    the start of one (_prefix). Failing that, each form is taken as a predicate: it is supported when a stem it can be
+    (_stems) is a vocabulary word or stem, or the start of a vocabulary word (_prefix). A one-syllable form or stem must
+    match whole: 물 is supported by 물이나, never by 물질."""
+    forms = _bare(token.lower())
+    if any(f == "" or f in words or _prefix(f, words) for f in forms):
+        return True
+    return any(s in stems or _prefix(s, words) for f in forms for s in _stems(f))
+
+
 def unsupported_words(text: str, vocabulary: Iterable[str]) -> list[str]:
     """The words of `text` that the vocabulary texts (the cited quotes and the cited sources' labels) and CONNECTORS do
-    not support. The matching rule, on lower-cased words: a word is first taken as itself and minus up to two trailing
-    particles. It is supported when one of those forms is empty (a bare particle), is a word of the vocabulary (also
-    taken minus its particles) or, at two syllables or more, is part of one (검사 in 분변잠혈검사). Failing that, each
-    form is taken as a predicate: it is supported when a stem it can be (_stems: an ending removed) is a vocabulary
-    word, a stem of one or, at two syllables or more, part of one. So 드시라고 is supported by 드십시오 (stem 드), and a
-    predicate whose stem no quote has (마시세요, 거르세요) is not. A one-syllable word must match whole: 물 is supported
-    by 물이나, never by 물질. Numbers, quoted spans and contacts are the caller's to take out first."""
-    texts = [t.lower() for t in vocabulary] + list(CONNECTORS)
-    joined = "\n".join(texts)
-    words = {b for t in texts for w in _WORD.findall(t) for b in _bare(w)}
-    stems = words | {s for w in words for s in _stems(w)}
-    out = []
-    for token in _WORD.findall(text.lower()):
-        forms = _bare(token)
-        if any(f == "" or f in words or (len(f) >= 2 and f in joined) for f in forms):
+    not support, by `supported`: as written or minus its particles, a word of theirs or the start of one whose rest
+    starts no negator (내시경 from 내시경검사, never from 대장내시경; 가능 never from 불가능, 필요 never from 필요없음);
+    else a stem it can be that is a stem of theirs or the start of a word of theirs. So 드시라고 is supported by
+    드십시오 (stem 드), and a predicate whose stem no quote has (마시세요, 거르세요) is not. Polarity, clauses, numbers,
+    quoted spans and contacts are the caller's (verify.support_problems)."""
+    words, stems = vocabulary_of(list(vocabulary) + list(CONNECTORS))
+    return [t for t in _WORD.findall(text.lower()) if not supported(t, words, stems)]
+
+
+# ---- R80: clauses, and the negation each word carries ----------------------------------------------------------------
+# Connective endings a clause ends after (으며, 으면서 and 으니까 end in 며, 면서 and 니까); never 면 (라면, 냉면 are
+# foods). A quotative (…라고, …다고) ends no clause. Plain grammar, no K source.
+CONNECTIVES = ("지만", "는데", "은데", "면서", "니까", "고", "며")
+QUOTATIVES = ("라고", "다고", "자고", "냐고")
+_STOPS = ".?!;\n"
+# Negators. A word starting with one of these turns over the word before it (씨 없는, 검사는 불가능합니다, 무증상이
+# 아니라); a word ending in one does the same to itself (필요없음, 복용금지).
+_NEG_STARTS = ("없", "금지", "금물", "불가", "제외")
+_ANI = "니닌닐님닙"  # 아니, 아닌, 아닐, 아님, 아닙…
+_HA, _DOE = "하한할함합해했", "되된될됨됩돼됐"
+# 말다 as the auxiliary after …지: 마십시오, 마세요, 마시고, 말라고, 말고, 말아야, 맙시다, 말 (것) …
+_MAL = re.compile(r"마(?:십시오|십시요|세요|시고|시며|시기|시길|시오|시면|셔야|셔요|라|라고|요)?"
+                  r"|말(?:고|라|라고|아|아야|아요|자|기|도록|게)?|맙시다")
+_JI_TAIL = re.compile(r"지(?:는|도)?(않|못[하한할함합해했]|아니)")
+
+
+def _neg_start(s: str) -> str:
+    """The negator `s` starts with: 없, 금지, 금물, 불가, 제외, or 아니 (아니, 아닌, 아닐, 아님, 아닙); else ""."""
+    if len(s) >= 2 and s[0] == "아" and s[1] in _ANI:
+        return "아니"
+    return next((n for n in _NEG_STARTS if s.startswith(n)), "")
+
+
+def _ji_aux(s: str) -> str:
+    """The negating auxiliary a word after …지 is: 않 (않습니다), 마 (마십시오, 말라고), 못 (못합니다), 아니
+    (아니합니다); else ""."""
+    if s.startswith("않"):
+        return "않"
+    if _MAL.fullmatch(s):
+        return "마"
+    if s[:1] == "못" and s[1:2] and s[1] in _HA:
+        return "못"
+    return "아니" if _neg_start(s) == "아니" else ""
+
+
+def _ji_tail(s: str) -> str:
+    """The negator of a tail written together with …지: 지않는, 지마십시오, 지못해요, 지도아니…; else ""."""
+    m = _JI_TAIL.match(s)
+    if m:
+        return {"않": "않", "아니": "아니"}.get(m.group(1), "못")
+    rest = re.sub(r"^지(?:는|도)?", "", s)
+    return "마" if s.startswith("지") and rest and _MAL.fullmatch(rest) else ""
+
+
+def negating(rest: str) -> bool:
+    """Whether the rest of a word starts with a negator (없음, 금지, 아니…, 않…, 지않…, 지마…)."""
+    return bool(_neg_start(rest) or rest.startswith("않") or _ji_tail(rest))
+
+
+def _ends_ji(word: str) -> bool:
+    return word.endswith(("지", "지는", "지도")) and not word.endswith(("까지", "까지는", "까지도"))
+
+
+@dataclasses.dataclass(frozen=True)
+class Word:
+    """One word of a clause and the negation it carries (R80.4). `negator` is the negator a word that only negates is
+    (없, 아니, 금지, 금물, 불가, 제외, 않, 마, 못, 안); `tail` the negator written at its own end (필요없음: 없), `head`
+    the word without that tail; `negated` whether a negator turns it over, `by` the index of that negator (its own
+    index for a tail; -1 when not negated)."""
+    text: str
+    start: int
+    end: int
+    head: str
+    negator: str = ""
+    tail: str = ""
+    negated: bool = False
+    by: int = -1
+
+
+def read_words(text: str) -> list[Word]:
+    """The words of a clause, each with its negation (R80.4). A word is negated when it ends in 지 (지는, 지도; not
+    까지) and the next word is 않…, 마…/말… (the auxiliary 말다), 못하… or 아니…; when the word before it is a
+    standalone 안 or 못; when the next word starts with 없, 아니, 금지, 금물, 불가 or 제외, or is 말고 (and, through a
+    bound noun, the word before 수 or 것: 드실 수 없습니다); or when its own tail is one of those (필요없음, 복용금지,
+    드시지마십시오). 안되…/안하… and 못하… on their own are negators that turn nothing over; 못지않… is no negation."""
+    found = list(_WORD.finditer(text))
+    raw = [m.group() for m in found]
+    words: list[Word] = []
+    turns: list[int] = []  # -1: the word before, 1: the word after, 0: none
+    for i, w in enumerate(raw):
+        after_ji = i > 0 and _ends_ji(raw[i - 1])
+        negator, turn, tail, head = "", 0, "", w
+        if w in ("안", "못"):
+            negator, turn = w, 1
+        elif after_ji and _ji_aux(w):
+            negator, turn = _ji_aux(w), -1
+        elif w == "말고" or _neg_start(w):
+            negator, turn = _neg_start(w) or "마", -1
+        elif w.startswith("않"):
+            negator = "않"
+        elif len(w) >= 2 and ((w[0] == "안" and w[1] in _HA + _DOE) or (w[0] == "못" and w[1] in _HA)):
+            negator = w[0]
+        elif not w.startswith("못지않"):
+            for k in range(1, len(w)):
+                tail = _neg_start(w[k:]) or _ji_tail(w[k:])
+                if tail:
+                    head = w[:k]
+                    break
+        words.append(Word(w, found[i].start(), found[i].end(), head, negator, tail))
+        turns.append(turn)
+    by = [i if w.tail else -1 for i, w in enumerate(words)]
+
+    def mark(j: int, i: int) -> None:
+        if 0 <= j < len(words) and not words[j].negator and by[j] < 0:
+            by[j] = i
+
+    for i, turn in enumerate(turns):
+        if turn:
+            mark(i + turn, i)
+        if turn == -1 and i >= 2 and {"수", "것"} & set(_bare(words[i - 1].text)) and not words[i - 1].negator:
+            mark(i - 2, i)
+    return [dataclasses.replace(w, negated=by[i] >= 0, by=by[i]) for i, w in enumerate(words)]
+
+
+def clauses(text: str, keep: Iterable[tuple[int, int]] = ()) -> list[list[tuple[int, int]]]:
+    """R80.1: the clauses of a text, each as the (start, end) ranges it is made of, in text order. A clause ends at . ?
+    ! ; or a line break (not a point between digits: 0.1g), at a parenthesis left unmatched, and after a word ending in
+    a connective ending (CONNECTIVES; never after a quotative, QUOTATIVES). What a matched pair of parentheses holds is
+    a clause of its own, taken out of the clause around it (잡곡(흑미)을 섞은 밥: 잡곡을 섞은 밥 and 흑미). Nothing inside a
+    `keep` range (a quoted span) ends a clause or opens a parenthesis; a clause without a letter or digit is left
+    out."""
+    n = len(text)
+    kept = [False] * n
+    for a, b in keep:
+        for i in range(max(a, 0), min(b, n)):
+            kept[i] = True
+    pairs: dict[int, int] = {}
+    stack: list[int] = []
+    stray: set[int] = set()
+    for i, ch in enumerate(text):
+        if kept[i]:
             continue
-        if not any(s in stems or (len(s) >= 2 and s in joined) for f in forms for s in _stems(f)):
-            out.append(token)
-    return out
+        if ch == "(":
+            stack.append(i)
+        elif ch == ")":
+            if stack:
+                pairs[stack.pop()] = i
+            else:
+                stray.add(i)
+    stray |= set(stack)
+    groups: dict[int, list[int]] = {0: []}  # the positions each pair holds (0: outside every pair), by opening
+    open_ = [0]
+    closes = {c: o for o, c in pairs.items()}
+    for i in range(n):
+        if i in pairs:
+            open_.append(i + 1)
+            groups[i + 1] = []
+            continue
+        if i in closes:
+            open_.pop()
+            continue
+        groups[open_[-1]].append(i)
+    out: list[list[tuple[int, int]]] = []
+    for positions in groups.values():
+        s = "".join(text[p] for p in positions)
+        cut_after: set[int] = set()  # indexes into positions
+        drop: set[int] = set()
+        for j, p in enumerate(positions):
+            if kept[p]:
+                continue
+            ch = text[p]
+            if p in stray or (ch in _STOPS and not (ch == "." and 0 < p < n - 1 and text[p - 1].isdigit()
+                                                    and text[p + 1].isdigit())):
+                drop.add(j)
+        for m in _WORD.finditer(s):
+            w, last = m.group(), m.end() - 1
+            if w.endswith(CONNECTIVES) and not w.endswith(QUOTATIVES) and not kept[positions[last]]:
+                cut_after.add(last)
+        run: list[int] = []
+        for j, p in enumerate(positions):
+            if j in drop:
+                out.append(run)
+                run = []
+                continue
+            run.append(p)
+            if j in cut_after:
+                out.append(run)
+                run = []
+        out.append(run)
+    ranges = []
+    for run in out:
+        if not any(text[p].isalnum() for p in run):
+            continue
+        spans: list[tuple[int, int]] = []
+        for p in run:
+            if spans and spans[-1][1] == p:
+                spans[-1] = (spans[-1][0], p + 1)
+            else:
+                spans.append((p, p + 1))
+        ranges.append(spans)
+    return sorted(ranges)

@@ -11,7 +11,7 @@ from korea.agent.cards import CardRenderer
 from korea.agent.model import Citation, Event, Profile
 from korea.agent.pipeline import build_prep_context
 from korea.agent.prep import (as_of, check_answer, check_note, code_items, numbered_lines, prep_fingerprint,
-                              related_sources, render_note, template_note, upcoming_appointments)
+                              note_memo, related_sources, render_note, template_note, upcoming_appointments)
 from korea.agent.sources._common import make_fact
 from korea.agent.tests.helpers import (approval, call, clock, names, outbox_lines, persona_pipeline, run_deep,
                                        run_events, run_more, strip_fence, trace)
@@ -596,3 +596,119 @@ def test_an_ask_doctor_item_that_instructs_or_judges_is_dropped(visit):
     kept, dropped = check_note(raw, tree, a)
     assert [i for i in kept if i.origin == "model"] == []
     assert {"item:0:ask_imperative", "item:1:ask_evaluative", "item:2:ask_not_question"} <= set(dropped)
+
+
+def test_a_note_title_left_empty_by_its_link_is_the_code_title_alone(visit):
+    """Minor 9: a booking title that is only a link leaves 진료 준비 노트 (11/20), not 진료 준비 노트:  (11/20)."""
+    tree, a = visit
+    bare = dataclasses.replace(a, title="https://synth-booking.example/r/1120")
+    assert render_note(bare, [], "2026-11-10", CardRenderer(tree)).title == "진료 준비 노트 (11/20)"
+    assert note_memo(bare, []).startswith("진료 준비 노트 11/20. 일정 0")
+
+
+# ---- R80: each clause rests on one clause of one cited line, with the same negation ------------------------------
+P = "file:probe_r80.txt#1"
+PROBE_LINES = ("검사는 불가능합니다", "금식은 불필요합니다", "검사 미실시", "약은 비급여입니다", "물을 마시지 마십시오",
+               "아스피린을 복용하지 않습니다", "아스피린을 드시지 마십시오",
+               "물이나 맑은 음료는 드실 수 있지만 우유는 드시지 마십시오", "씨 없는 과일만 드실 수 있습니다",
+               "무알코올 음료만 드실 수 있습니다", "검사 전 금식 필요없음", "아스피린 중단 여부를 의료진과 상의", "검사 당일 금식",
+               "1일 3회 이상 복용하지 마십시오", "1회 2정 이상 복용 시 의료진과 상의", "검사 3일 전까지 견과류는 피해 주십시오")
+MILK = "물이나 맑은 음료는 드실 수 있지만 우유는 드시지 마십시오"
+R80_REFUSED = [
+    # review 2a-1, finding 1: the eight table rows, then the four sentences on the real aspirin line
+    ("검사는 가능합니다.", [(P, "검사는 불가능합니다")]), ("금식이 필요합니다.", [(P, "금식은 불필요합니다")]),
+    ("검사 실시.", [(P, "검사 미실시")]), ("약은 급여입니다.", [(P, "약은 비급여입니다")]),
+    ("물을 마십시오.", [(P, "물을 마시지 마십시오")]), ("물을 마시라고 적혀 있습니다.", [(P, "물을 마시지 마십시오")]),
+    ("아스피린을 복용한다고 적혀 있습니다.", [(P, "아스피린을 복용하지 않습니다")]),
+    ("아스피린을 드시라고 적혀 있습니다.", [(P, "아스피린을 드시지 마십시오")]),
+    ("임의로 중단하시라고 적혀 있습니다.", [(PREP, ASA)]), ("임의로 중단하시고 의료진과 상의하라고 적혀 있습니다.", [(PREP, ASA)]),
+    ("아스피린을 임의로 중단합니다.", [(PREP, ASA)]), ("의료진과 상의하시고 임의로 중단합니다.", [(PREP, ASA)]),
+    # finding 2: an instruction in the agent's own voice in any section, a category read off a list of classes
+    ("의료진과 상의하세요.", D1), ("의료진과 상의하십시오.", D1), ("의료진과 상의해야 합니다.", D1), ("아스피린은 항응고제입니다.", D1),
+    # one clause across two lines (the persona's two lines), a number from the other line, one line's two clauses
+    ("검사 3일 전부터 물을 드시지 말라고 적혀 있습니다.", [(PREP, DAYS3), (PREP, CLEAR)]),
+    ("검사 3일 전부터 물을 드실 수 있다고 적혀 있습니다.", [(PREP, DAYS3), (PREP, CLEAR)]),
+    ("우유는 드실 수 있다고 적혀 있습니다.", [(P, MILK)]),
+    # a negation dropped or added, a negating prefix dropped, a noun made an instruction, a span cut before 하지 마
+    ("씨 있는 과일만 드실 수 있다고 적혀 있습니다.", [(P, "씨 없는 과일만 드실 수 있습니다")]),
+    ("검사 3일 전부터 씨 없는 과일은 피하라고 적혀 있습니다.", [(PREP, DAYS3)]),
+    ("알코올 음료만 드실 수 있다고 적혀 있습니다.", [(P, "무알코올 음료만 드실 수 있습니다")]),
+    ("검사 전 금식이 필요합니다.", [(P, "검사 전 금식 필요없음")]),
+    ("아스피린을 중단하라고 적혀 있습니다.", [(P, "아스피린 중단 여부를 의료진과 상의")]),
+    ("안내문에 '임의로 중단'이라고 적혀 있습니다.", [(PREP, ASA)]),
+    # R76: 이상 after a number is the number's connector; finding 3: 전까지 is not 전부터, either way round
+    ("1일 3회 이하 복용하지 말라고 적혀 있습니다.", [(P, "1일 3회 이상 복용하지 마십시오")]),
+    ("검사 3일 전까지 견과류는 피하라고 적혀 있습니다.", [(PREP, DAYS3)]),
+    ("검사 3일 전부터 견과류는 피하라고 적혀 있습니다.", [(P, "검사 3일 전까지 견과류는 피해 주십시오")]),
+]
+R80_KEPT = [
+    ("check", "흰죽이나 미음으로 드시라고 적혀 있습니다.", [(PREP, PORRIDGE)]),
+    ("check", "안내문에 '아스피린 등 항혈소판제나 항응고제를 복용 중이면'이라고 적혀 있습니다.", [(PREP, ASA)]),
+    ("check", "검사 당일 금식하라고 적혀 있습니다.", [(P, "검사 당일 금식")]),
+    ("check", "처방 기록의 주성분은 아스피린입니다.", [(RX, "주성분: 아스피린")]),
+    ("check", "물이나 맑은 음료만 드실 수 있다고 적혀 있습니다.", [(PREP, CLEAR)]),
+    ("check", "점심과 저녁은 흰죽이나 미음으로 드시라고 적혀 있고, 18시부터는 물이나 맑은 음료만 드실 수 있다고 적혀 있습니다.",
+     [(PREP, PORRIDGE), (PREP, CLEAR)]),
+    ("check", "알레르기 기록에 페니실린계 항생제가 적혀 있음.", [(ALG, "알레르기 물질: 페니실린계 항생제")]),
+    ("check", "1회 2정 이상 복용 시 의료진과 상의하라고 적혀 있습니다.", [(P, "1회 2정 이상 복용 시 의료진과 상의")]),
+    ("schedule", "대장내시경 예약은 11월 20일 14시부터 15시까지입니다.", [(CAL, WHEN)]),
+    ("schedule", "대장내시경 예약은 14시부터 15시까지입니다.", [(CAL, WHEN)]),
+]
+
+
+@pytest.fixture(scope="module")
+def probe(tmp_path_factory):
+    """The persona's visit with one more synthetic hospital document holding the review's probe lines."""
+    from korea.agent.model import Source
+    pipe = persona_pipeline(tmp_path_factory.mktemp("r80"))
+    run_events(pipe, ["e00", "e03", "e04", "e06"])
+    pipe.tree.upsert(Source(P, "hospital", "합성 시험 문서 (합성 데이터)", "합성병원", "\n".join(PROBE_LINES), "2026-11-10",
+                            ("file", "probe", "합성병원", P)), "2026-11-16T09:00:00+09:00")
+    (a,) = upcoming_appointments(pipe.tree, "2026-11-17", 3)
+    return pipe.tree, a
+
+
+@pytest.mark.parametrize("text, cites", R80_REFUSED)
+def test_a_sentence_that_turns_over_mixes_or_cuts_its_lines_is_dropped_everywhere(probe, text, cites):
+    tree, a = probe
+    assert all(q in tree.source(s).text for s, q in cites)  # every citation is verbatim: only the sentence is wrong
+    kept, dropped = check_note([{"section": "check", "citations": _cited(cites), "text": text}], tree, a)
+    assert [i for i in kept if i.origin == "model"] == [] and dropped
+    assert check_answer([{"citations": _cited(cites), "text": text}], tree)[0] == []
+    assert _memo(tree, text, cites)
+
+
+@pytest.mark.parametrize("section, text, cites", R80_KEPT)
+def test_a_sentence_restating_one_clause_of_one_line_per_clause_is_kept_everywhere(probe, section, text, cites):
+    tree, a = probe
+    kept, dropped = check_note([{"section": section, "citations": _cited(cites), "text": text}], tree, a)
+    assert ([i.text for i in kept if i.origin == "model"], dropped) == ([text], [])
+    kept, dropped = check_answer([{"citations": _cited(cites), "text": text}], tree)
+    assert ([i.text for i in kept], dropped) == ([text], [])
+    assert _memo(tree, text, cites) == []
+
+
+def test_a_reported_prohibition_rests_on_its_line_and_only_the_unchanged_banned_phrase_refuses_it(probe):
+    """R80 keeps '우유는 드시지 말라고 적혀 있습니다' on the line's '우유는 드시지 마십시오' (the same negator, after the
+    same word), so the memo check passes it; the prohibition banned phrase, unchanged like the directive one (R77),
+    still drops that wording from a note and an answer."""
+    tree, a = probe
+    text, cites = "우유는 드시지 말라고 적혀 있습니다.", [(P, MILK)]
+    assert _memo(tree, text, cites) == []
+    kept, dropped = check_note([{"section": "check", "citations": _cited(cites), "text": text}], tree, a)
+    assert dropped == ["item:0:banned_phrase:prohibition"]
+    assert check_answer([{"citations": _cited(cites), "text": text}], tree)[1] == ["item:0:banned_phrase:prohibition"]
+
+
+def test_each_r80_refusal_is_traced_by_its_code(probe):
+    tree, a = probe
+    raw = [{"section": "check", "citations": _cited(c), "text": t} for t, c in (
+        ("물을 마시라고 적혀 있습니다.", [(P, "물을 마시지 마십시오")]),
+        ("검사 3일 전부터 물을 드실 수 있다고 적혀 있습니다.", [(PREP, DAYS3), (PREP, CLEAR)]),
+        ("검사 3일 전부터 씨 없는 과일은 피하라고 적혀 있습니다.", [(PREP, DAYS3)]),
+        ("의료진과 상의하세요.", D1), ("아스피린은 항응고제입니다.", D1),
+        ("아스피린을 중단하라고 적혀 있습니다.", [(P, "아스피린 중단 여부를 의료진과 상의")]),
+        ("안내문에 '임의로 중단'이라고 적혀 있습니다.", [(PREP, ASA)]))]
+    _, dropped = check_note(raw, tree, a)
+    assert {"item:0:negation_dropped", "item:1:mixed_quotes", "item:2:negation_unsupported", "item:3:imperative",
+            "item:4:copula_claim", "item:5:noun_as_instruction", "item:6:span_cuts_negation"} <= set(dropped)

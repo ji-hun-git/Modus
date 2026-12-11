@@ -156,7 +156,7 @@ def decision_from_dict(d: dict) -> Decision:
                     source_ids=[str(s) for s in d.get("source_ids") or ()],
                     content_hashes=[str(s) for s in d.get("content_hashes") or ()],
                     visit_key=str(d.get("visit_key") or ""),
-                    memo_origin="model" if d.get("memo_origin") == "model" else "code")
+                    memo_origin=d["memo_origin"] if d.get("memo_origin") in ("model", "person") else "code")
 
 
 def _open_decision(rows: list[Decision]) -> Decision | None:
@@ -379,12 +379,14 @@ class Pipeline:
                 explain(raw, self.tree, today=today, lead_days=self.profile.lead_days, subject_id=subject_id))
 
     def _allergy_row(self, event: Event, ctx: dict, today: str, subject_id: str | None, floor: str) -> tuple:
-        """The code allergy card as a row of its own, `<subject>:allergy`, beside the runner's decision."""
+        """The code allergy card as a row of its own, `<subject>:allergy`, beside the runner's decision; a memo the
+        verifier drops (R47) is traced as `memo_dropped`, as on the main row."""
         subject = dataclasses.replace(event, event_id=f"{event.event_id}:allergy")
-        _, checked, verifier = self._floor_card(subject, ctx, today, subject_id)
+        raw, checked, verifier = self._floor_card(subject, ctx, today, subject_id)
         decision = self._settle(post_gate(checked, self.tree), event.at)
+        dropped = bool(raw.kakao_draft and checked.verified and not checked.kakao_draft)
         info = _info(runner="template", verifier=verifier, allergy_floor=floor, allergy_floor_failed=not checked.verified,
-                     citations_dropped=0)
+                     citations_dropped=0, memo_dropped="contact_info" if dropped else "")
         self._notify(decision, ctx, info, subject.event_id)
         return subject, decision, info
 
@@ -625,18 +627,21 @@ class Pipeline:
             except Exception as exc:  # the approval is recorded and the draft known: answer it once anyway
                 line.update(runner=self.runner_label, resume_error=type(exc).__name__)
         final_text = kakao.clamp_text(text) if choice == "edit" else base.kakao_draft
+        origin = "person" if choice == "edit" else base.memo_origin  # R79: an edited memo is the person's
         if choice == "edit":  # the person's own words: never blocked, the verifier's view is trace-only
             line.update(edited_by_person=True,
-                        edit_verifier=explain(dataclasses.replace(base, kakao_draft=final_text), self.tree,
-                                              today=self.today_fn(event.at), lead_days=self.profile.lead_days))
+                        edit_verifier=explain(dataclasses.replace(base, kakao_draft=final_text, memo_origin=origin),
+                                              self.tree, today=self.today_fn(event.at),
+                                              lead_days=self.profile.lead_days))
         if choice in ("approve", "edit"):
             # the marker is committed before the send: a crash after the send leaves "sending", never a pending draft
             self.tree.record_decision(event, dataclasses.replace(base, approval="sending", kakao_draft=final_text,
+                                                                  memo_origin=origin,
                                                                   trace_id=f"{event.event_id}:{ref}"))
             try:
                 result = self.outbox.send(final_text, event_ref=ref, at=event.at)
             except Exception as exc:  # noqa: BLE001 - e.g. a timeout after the request left: delivery unknown
-                unknown = dataclasses.replace(base, approval="send_unknown", kakao_draft=final_text,
+                unknown = dataclasses.replace(base, approval="send_unknown", kakao_draft=final_text, memo_origin=origin,
                                               trace_id=f"{event.event_id}:{ref}")
                 self.tree.record_decision(event, unknown)
                 self._trace({**line, "approval": "send_unknown", "note": f"send_unknown:{type(exc).__name__}"})
@@ -647,7 +652,7 @@ class Pipeline:
                 return []
             line["sent"] = True
         decision = dataclasses.replace(base, approval=APPROVAL[choice], kakao_draft=final_text,  # type: ignore[arg-type]
-                                       trace_id=f"{event.event_id}:{ref}")
+                                       memo_origin=origin, trace_id=f"{event.event_id}:{ref}")
         self.tree.record_decision(event, decision)
         self._trace({**line, "approval": decision.approval})
         return [decision]

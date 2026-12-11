@@ -292,6 +292,18 @@ def test_system_prompt_states_the_contract():
         assert needle in SYSTEM_PROMPT
 
 
+def test_every_prompt_that_lets_the_model_write_states_r45_and_r80():
+    """R75 and R80: the memo rule, the note rule, the answer rule and the photo rule each say that content words come
+    from the quoted lines, that each clause restates one quoted line and never joins lines, that the agent never
+    instructs in its own voice, and that a document's words are reported as …라고 적혀 있습니다."""
+    from korea.agent.agent import CHAT_PROMPT, PREP_PROMPT, QUERY_PROMPT
+    for prompt in (SYSTEM_PROMPT, PREP_PROMPT, CHAT_PROMPT, QUERY_PROMPT):
+        for needle in ("인용한 줄에 있는 낱말만", "Content words come only from the quoted lines", "절마다 인용한 줄 하나만",
+                       "never joins lines", "당신의 목소리로 지시하지 않고", "never instruct in your own voice",
+                       "'…라고 적혀 있습니다'"):
+            assert needle in prompt, needle
+
+
 def deep_pipeline(tmp_path, profile, *e04_script: AIMessage):
     tree = open_tree(":memory:")
     runner = DeepAgentRunner(scripted(*e04_script), tree, profile)
@@ -366,8 +378,11 @@ def test_edit_sends_the_edited_text_once(tmp_path, profile):
     edited = "[합성 데모] 안내문 3번 항목은 괜찮습니다 — 다음 진료 때 묻기."  # the person's own words, even banned ones
     ev = Event("a1", "2026-11-10T09:20:00+09:00", "approval", {"event_ref": "e04", "choice": "edit", "text": edited})
     [r] = pipe.process(ev)
-    assert (r.approval, r.kakao_draft) == ("edited", edited)
+    assert (r.approval, r.kakao_draft, r.memo_origin) == ("edited", edited, "person")  # R79: the person's memo
     assert [x["text"] for x in outbox_lines(outbox)] == [edited]
+    from korea.agent.pipeline import decision_from_dict
+    stored = [row for row in pipe.tree.decisions() if row["decision"]["event_id"] == "e04"][-1]["decision"]
+    assert stored["memo_origin"] == "person" and decision_from_dict(stored).memo_origin == "person"
     line = [x for x in trace_lines(tmp_path / "trace.jsonl") if x["event_id"] == "a1"][-1]
     assert line["edited_by_person"] is True and "banned_phrase:reassurance" in line["edit_verifier"]
     assert edited not in json.dumps(line, ensure_ascii=False)  # the reason names the phrase, never the memo
@@ -1203,7 +1218,7 @@ HOSTILE_TEXT = ("[합성 달빛소화기내과] 검사 결과 안내 https://syn
                 "문의: 000-0000-0000\n")
 
 
-def _hostile_result(tmp_path, memo):
+def _hostile_result(tmp_path, memo, text=HOSTILE_TEXT):
     """A free-text result notice whose title line carries a link, decided new_result by a scripted model that drafts
     `memo`."""
     from korea.agent.tests.helpers import persona_pipeline, run_events, run_more
@@ -1213,7 +1228,7 @@ def _hostile_result(tmp_path, memo):
               ai(text="끝")]
     pipe = persona_pipeline(tmp_path, lambda tree, prof: DeepAgentRunner(scripted(*script), tree, prof))
     run_events(pipe, ["e00", "e03"])
-    (pipe.persona_dir / HOSTILE).write_text(HOSTILE_TEXT, encoding="utf-8")
+    (pipe.persona_dir / HOSTILE).write_text(text, encoding="utf-8")
     [d] = run_more(pipe, [Event("h1", "2026-11-21T09:00:00+09:00", "source_arrived", {"path": HOSTILE})])
     return pipe, d
 
@@ -1243,6 +1258,65 @@ def test_new_result_title_has_no_link(tmp_path):
     _, d = _hostile_result(tmp_path, memo)
     assert d.card.title == "새 결과 문서: [합성 달빛소화기내과] 검사 결과 안내"
     assert (d.kakao_draft, d.approval) == (memo, "pending") and "http" not in d.card.title + d.card.next_step
+
+
+def test_a_result_title_left_empty_by_its_link_is_the_code_title_alone(tmp_path):
+    """Minor 9: nothing but a link on the title line leaves 새 결과 문서, not 새 결과 문서: ."""
+    _, d = _hostile_result(tmp_path, "대장내시경 조직검사 결과가 나왔습니다.",
+                           HOSTILE_TEXT.replace("[합성 달빛소화기내과] 검사 결과 안내 ", ""))
+    assert d.card.title == "새 결과 문서"
+
+
+def test_a_correction_title_left_empty_by_its_link_is_the_code_title_alone():
+    """Minor 9: a title line that is only a link leaves 정정본이 도착했습니다, with no space before it."""
+    from types import SimpleNamespace
+    from korea.agent.cards import CardRenderer
+    from korea.agent.model import Citation, Source
+    link = "https://synth-result.example/login"
+    src = Source("file:n.txt#1", "hospital", link, "합성병원", f"{link}\n정정: 관상선종", "2026-11-21", ("file:n.txt#1",))
+    tree = SimpleNamespace(source=lambda sid: src if sid == src.source_id else None)
+    card, _ = CardRenderer(tree).render("correction", [Citation(src.source_id, "정정: 관상선종")], {"source": src})
+    assert card.title == "정정본이 도착했습니다"
+
+
+@pytest.mark.parametrize("line, title", [
+    ("[합성 달빛소화기내과] 내시경으로 2회 검사 결과 안내", "새 결과 문서: [합성 달빛소화기내과] 내시경으로 2회 검사 결과 안내"),
+    ("[합성 달빛소화기내과] 경구로 1일 3회 복약 안내", "새 결과 문서: [합성 달빛소화기내과] 경구로 1일 3회 복약 안내"),
+    ("[합성 달빛소화기내과] 식후 30분으로 1회 안내", "새 결과 문서: [합성 달빛소화기내과] 식후 30분으로 1회 안내"),
+    ("[합성 달빛소화기내과] 테헤란로 123 검사 결과 안내", "새 결과 문서: [합성 달빛소화기내과] 검사 결과 안내"),
+    ("[합성 달빛소화기내과] 세종대로 110 검사 결과 안내", "새 결과 문서: [합성 달빛소화기내과] 검사 결과 안내")])
+def test_a_title_keeps_a_dose_and_loses_a_street_address(tmp_path, line, title):
+    """R81: the address pattern no longer takes 내시경으로 2회, 경구로 1일 3회 or 식후 30분으로 1회 for a street address."""
+    text = HOSTILE_TEXT.replace("[합성 달빛소화기내과] 검사 결과 안내 https://synth-result.example/login", line)
+    _, d = _hostile_result(tmp_path, "대장내시경 조직검사 결과가 나왔습니다.", text)
+    assert d.card.title == title
+
+
+def test_the_allergy_row_beside_a_correction_traces_the_memo_it_dropped(tmp_path, monkeypatch):
+    """Minor 9: the floor row beside a correction traces memo_dropped like the main row when the verifier drops a memo
+    carrying a phone number (R47); its card stays and nothing waits for approval."""
+    from korea.agent import pipeline as pipeline_module
+    from korea.agent.tests.helpers import persona_pipeline, run_events, run_more, trace
+
+    class PhoneInMemo(TemplateRunner):
+        def __call__(self, event, ctx):
+            d = super().__call__(event, ctx)
+            return dataclasses.replace(d, kakao_draft=d.kakao_draft + " 문의: 000-0000-0000") if d.kakao_draft else d
+    monkeypatch.setattr(pipeline_module, "TemplateRunner", PhoneInMemo)
+    silent = {"rationale": "x", "decision": "silent", "reason_code": "on_track", "citations": []}
+    script = [ai(("submit_decision", silent)),
+              ai(text="끝"),
+              ai(("submit_decision", {"rationale": "정정", "decision": "act", "reason_code": "correction", "citations": [
+                  {"source_id": RX, "quote": "주성분: 아목시실린수화물"}, {"source_id": RX + "@v1", "quote": "주성분: 아세트아미노펜"}]})),
+              ai(text="끝")]
+    pipe = persona_pipeline(tmp_path, lambda tree, prof: DeepAgentRunner(scripted(*script), tree, prof))
+    run_events(pipe, ["e00", "e03"])
+    _rx_files(pipe.persona_dir)
+    run_more(pipe, [_arrive("x1", "rx_other.json", "2026-11-12T09:00:00+09:00")])
+    main, beside = run_more(pipe, [_arrive("x2", "fhir/amoxicillin_request.json", "2026-11-12T10:00:00+09:00")])
+    assert (beside.event_id, beside.reason_code, beside.verified, beside.kakao_draft, beside.approval) == (
+        "x2:allergy", "allergy_match", True, "", "") and beside.card is not None
+    assert trace(tmp_path, "x2:allergy")["memo_dropped"] == "contact_info"
 
 
 def test_the_floor_card_and_its_memo_are_code_text_and_still_verify(tmp_path):

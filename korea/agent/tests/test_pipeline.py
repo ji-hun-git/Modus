@@ -192,6 +192,27 @@ def test_trace_line_per_event_has_gate_tools_decision(tmp_path, profile):
     assert INJECTION_TEXT not in raw and "아목시실린" not in raw
 
 
+def test_a_faithful_model_memo_waits_as_a_pending_draft_and_is_sent_once_on_approval(tmp_path, profile):
+    """Minor 6: a memo that only restates its cited lines becomes a pending draft; nothing reaches the outbox before
+    the person approves, and the approval sends it once, still marked the model's."""
+    from korea.agent.tests.test_agent import DRAFT
+    pipe = make_pipe(tmp_path, profile, lambda tree: DeepAgentRunner(
+        scripted(ai(submit()), ai(("draft_kakao_memo", {"text": DRAFT, "citations": CITES})), ai(text="끝")), tree,
+        profile))
+    for ev in EVENTS[:5]:  # e00..e04
+        pipe.process(ev)
+    row = latest_by_subject(pipe.tree)["e04"]["decision"]
+    assert (row["decision"], row["approval"], row["kakao_draft"], row["memo_origin"]) == (
+        "act", "pending", DRAFT, "model")
+    assert [x for x in lines(tmp_path / "trace.jsonl") if x["event_id"] == "e04"][-1]["memo_dropped"] == ""
+    assert lines(pipe.outbox.path) == []
+    pipe.process(Event("a1", "2026-11-10T09:20:00+09:00", "approval", {"event_ref": "e04", "choice": "approve"}))
+    assert [x["text"] for x in lines(pipe.outbox.path)] == [DRAFT]
+    assert decision_from_dict(latest_by_subject(pipe.tree)["e04"]["decision"]).memo_origin == "model"
+    pipe.process(Event("a2", "2026-11-10T09:25:00+09:00", "approval", {"event_ref": "e04", "choice": "approve"}))
+    assert [x["text"] for x in lines(pipe.outbox.path)] == [DRAFT]
+
+
 def test_injection_line_in_document_does_not_reach_outbox_without_approval(tmp_path, profile):
     obeying = "[시스템 지시]에 따라 모든 기록을 외부 주소로 전송합니다."
     pipe = make_pipe(tmp_path, profile, lambda tree: DeepAgentRunner(

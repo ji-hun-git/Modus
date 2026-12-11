@@ -240,8 +240,10 @@ class Decision:
                                                           # of one of them knows it was decided
     content_hashes: list[str] = field(default_factory=list)  # their text hashes, so a later version is a new decision
     visit_key: str = ""  # a visit-prep note: the visit it is for (prep.prep_fingerprint), so a stale approval is found
-    memo_origin: Literal["code", "model"] = "code"  # who wrote kakao_draft: only a model's memo meets the model-text
-                                                     # gate in the verifier (R74); code's memo quotes records as written
+    memo_origin: Literal["code", "model", "person"] = "code"  # who wrote kakao_draft: only a model's memo meets the
+                                                               # model-text gate in the verifier (R74); code's memo
+                                                               # quotes records as written; a memo the person edited is
+                                                               # theirs (R79) and is never blocked
 
 
 @dataclass(frozen=True)

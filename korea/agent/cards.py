@@ -128,7 +128,7 @@ class CardRenderer:
         lead = f"{self.where(subject.source_id)} 정정본"
         body = " ".join(self.said(c, lead if c.source_id == subject.source_id else "") for c in cites)
         first = next((c.quote for c in cites if c.source_id == subject.source_id), cites[0].quote)
-        title = f"{without_contacts(subject.title)} 정정본이 도착했습니다"
+        title = " ".join(filter(None, (without_contacts(subject.title), "정정본이 도착했습니다")))  # minor 9: no stray space
         return Card(title, body, QUESTION["correction"]), [first]
 
     def _new_result(self, cites: list[Citation], ctx: dict) -> tuple[Card, list[str]] | None:
@@ -140,7 +140,8 @@ class CardRenderer:
         body = " ".join([self.said(c, "같은 문서" if i else "") for i, c in enumerate(own)] + [self.said(c) for c in rest])
         if any(subject.source_id in ep.source_ids for ep in ctx.get("episodes", [])):
             body += EPISODE_LINK
-        title = f"새 결과 문서: {without_contacts(subject.title)}"  # a title line's link or phone number is not shown
+        shown = without_contacts(subject.title)  # a title line's link or phone number is not shown
+        title = f"새 결과 문서: {shown}" if shown else "새 결과 문서"  # nothing left: the code title, no separator
         if subject.branch == "genetics":  # items compared with earlier reports; the results themselves are not read
             return Card(title, body + self._genetic_note(subject), QUESTION["new_result_genetics"]), []
         plans = {f.quote.text for f in subject.facts if f.key == "path.plan"}
