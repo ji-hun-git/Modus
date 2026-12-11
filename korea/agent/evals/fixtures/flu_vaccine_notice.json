@@ -1,0 +1,81 @@
+{
+  "resourceType": "Bundle",
+  "id": "doc-20261118",
+  "meta": {
+    "lastUpdated": "2026-11-18T11:20:00+09:00"
+  },
+  "type": "searchset",
+  "total": 1,
+  "link": [
+    {
+      "relation": "self",
+      "url": "https://modus-synthetic.example.invalid/fhir/DocumentReference?patient=synthetic-owner"
+    }
+  ],
+  "entry": [
+    {
+      "fullUrl": "https://modus-synthetic.example.invalid/fhir/DocumentReference/flu-1118",
+      "resource": {
+        "resourceType": "DocumentReference",
+        "id": "flu-1118",
+        "meta": {
+          "profile": [
+            "https://hins.or.kr/fhir/MyHealthWay/StructureDefinition/myhealthway-documentreference"
+          ],
+          "versionId": "1",
+          "lastUpdated": "2026-11-18T11:20:00+09:00"
+        },
+        "text": {
+          "status": "generated",
+          "div": "<div xmlns=\"http://www.w3.org/1999/xhtml\"><p>합성솔빛내과의원 · 인플루엔자 예방접종 안내문 · 2026-11-18</p></div>"
+        },
+        "identifier": [
+          {
+            "system": "https://modus-synthetic.example.invalid/fhir/solbit/document",
+            "value": "DOC-20261118-0042",
+            "assigner": {
+              "reference": "Organization/solbit",
+              "display": "합성솔빛내과의원"
+            }
+          }
+        ],
+        "status": "current",
+        "type": {
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "69730-0",
+              "display": "Instructions"
+            }
+          ],
+          "text": "인플루엔자 예방접종 안내문"
+        },
+        "subject": {
+          "reference": "Patient/synthetic-owner"
+        },
+        "date": "2026-11-18T11:00:00+09:00",
+        "description": "인플루엔자 예방접종 안내문",
+        "content": [
+          {
+            "attachment": {
+              "contentType": "text/plain; charset=utf-8",
+              "language": "ko",
+              "title": "합성솔빛내과의원 예방접종 안내문",
+              "data": "W+2VqeyEsV0g7J247ZSM66Oo7JeU7J6QIOyYiOuwqeygkeyihSDslYjrgrTrrLgK7KCR7KKFIOq4sOqwhDogMjAyNi0xMC0xNSB+IDIwMjYtMTItMzEKMS4g7KCR7KKFIOuLueydvCDsl7TsnbQg7J6I7Jy866m0IOygkeyihSDsoITsl5Ag7J2Y66OM7KeE7JeQ6rKMIOyVjOugpCDso7zsi63si5zsmKQuCjIuIOygkeyihSDtm4QgMjB+MzDrtoQg64+Z7JWIIOygkeyiheq4sOq0gOyXkCDrqLjrrLzrqbAg7J207IOB67CY7J2R7J20IOyeiOuKlOyngCDtmZXsnbjtlanri4jri6QuCjMuIOygkeyihSDrtoDsnITripQg66y47KeA66W07KeAIOunkOqzoCDri7nsnbzsl5DripQg66y066as7ZWcIOyatOuPmeydhCDtlLztlbQg7KO87Iut7Iuc7JikLgo0LiDsoJHsooUg64K07Jet7J2AIOyYiOuwqeygkeyihSDquLDroZ3sl5DshJwg64uk7IucIO2ZleyduO2VoCDsiJgg7J6I7Iq164uI64ukLgrrrLjsnZg6IO2VqeyEseyGlOu5m+uCtOqzvOydmOybkCDsoJHsiJjssL3qtaw="
+            }
+          }
+        ],
+        "context": {
+          "encounter": [
+            {
+              "reference": "Encounter/solbit-2026-11-18"
+            }
+          ]
+        }
+      },
+      "search": {
+        "mode": "match"
+      }
+    }
+  ]
+}

@@ -94,10 +94,20 @@ def main():
     python=ROOT/'.venv'/('Scripts/python.exe' if os.name=='nt' else 'bin/python')
     if not python.exists(): python=Path(sys.executable)
     npm=shutil.which('npm.cmd' if os.name=='nt' else 'npm')
-    if not npm: raise RuntimeError('Install Node.js/npm first')
+    node=shutil.which('node')
+    if not npm or not node: raise RuntimeError('Install Node.js/npm first')
+    agent_python=ROOT/'.venv-agent'/('Scripts/python.exe' if os.name=='nt' else 'bin/python')
+    if not agent_python.exists():
+        print('korea-agent: FAILED; .venv-agent is missing. Create it with: python -m venv .venv-agent, then '
+              '.venv-agent/'+('Scripts/python.exe' if os.name=='nt' else 'bin/python')+' -m pip install -r korea/requirements-agent.txt',flush=True)
+        return 1
+    korea_tests=sorted(p.relative_to(ROOT).as_posix() for p in (ROOT/'korea').glob('*.test.cjs'))
     jobs=[('backend',[str(python),str(Path(__file__).resolve()),'--child'],ROOT),
         ('frontend-tests',[npm,'test'],ROOT/'entry/frontend'),
-        ('frontend-build',[npm,'run','build'],ROOT/'entry/frontend')]
+        ('frontend-build',[npm,'run','build'],ROOT/'entry/frontend'),
+        ('korea-tests',[node,'--test',*korea_tests],ROOT),
+        ('korea-python',[str(python),'-m','unittest','korea.test_colorectal_catalog','korea.test_serve'],ROOT),
+        ('korea-agent',[str(agent_python),'-m','pytest','korea/agent/tests','-q'],ROOT)]
     checks={}
     for name,command,cwd in jobs:
         with (OUT/(name+'.log')).open('w',encoding='utf-8') as log:

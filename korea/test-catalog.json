@@ -1,0 +1,139 @@
+{
+  "nhis": {
+    "edition": "국민건강보험공단_건강검진검사항목기본_20240731",
+    "metadataUpdated": "2026-04-23",
+    "metadataSha256": "57767d82b8ad110c9226fe7714947b26e1831133f70263242027b7076db54b4b",
+    "colorectalRows": [
+      {
+        "code": "D3201002",
+        "name": "대장암분변잠혈반응검사결과(음성/양성)"
+      },
+      {
+        "code": "D3207001",
+        "name": "대장내시경검사판독소견(1set)"
+      },
+      {
+        "code": "D3208001",
+        "name": "대장내시경검사판독소견(2set)"
+      },
+      {
+        "code": "D3209001",
+        "name": "대장내시경검사판독소견(3set)"
+      },
+      {
+        "code": "D3212001",
+        "name": "대장조직진단"
+      }
+    ],
+    "rows": [
+      {
+        "code": "A1104001",
+        "name": "혈색소수치"
+      },
+      {
+        "code": "A1104002",
+        "name": "공복혈당수치"
+      },
+      {
+        "code": "A1104003",
+        "name": "총콜레스테롤수치"
+      },
+      {
+        "code": "A1104004",
+        "name": "중성지방수치"
+      },
+      {
+        "code": "A1104005",
+        "name": "HDL-콜레스테롤수치"
+      },
+      {
+        "code": "A1104006",
+        "name": "LDL-콜레스테롤수치"
+      },
+      {
+        "code": "A1104007",
+        "name": "혈청크레아티닌수치"
+      },
+      {
+        "code": "A1104008",
+        "name": "AST(SGOT)수치"
+      },
+      {
+        "code": "A1104009",
+        "name": "ALT(SGPT)수치"
+      },
+      {
+        "code": "A1104010",
+        "name": "감마지피티수치"
+      },
+      {
+        "code": "M1104001",
+        "name": "혈색소수치"
+      },
+      {
+        "code": "M1104002",
+        "name": "공복혈당수치"
+      },
+      {
+        "code": "M1104003",
+        "name": "총콜레스테롤수치"
+      },
+      {
+        "code": "M1104004",
+        "name": "중성지방수치"
+      },
+      {
+        "code": "M1104005",
+        "name": "HDL-콜레스테롤수치"
+      },
+      {
+        "code": "M1104006",
+        "name": "LDL-콜레스테롤수치"
+      },
+      {
+        "code": "M1104007",
+        "name": "혈청크레아티닌수치"
+      },
+      {
+        "code": "M1104008",
+        "name": "AST(SGOT)수치"
+      },
+      {
+        "code": "M1104009",
+        "name": "ALT(SGPT)수치"
+      },
+      {
+        "code": "M1104010",
+        "name": "감마지피티수치"
+      }
+    ],
+    "sourceRows": 1953,
+    "sha256": "38af9056b2e32e0611f17e8e7b4cf513e4fab3ca0c38a10bd0d1fc2ae8fa5f6a",
+    "channel": "공단 공개 CSV",
+    "retrieved": "2026-12-05T15:44:59+00:00"
+  },
+  "dtc": {
+    "rows": [
+      {
+        "name": "수면습관/시간",
+        "english": "Sleep habits/duration"
+      },
+      {
+        "name": "유당불내증",
+        "english": "Lactose intolerance"
+      },
+      {
+        "name": "카페인대사",
+        "english": "Caffeine metabolism"
+      },
+      {
+        "name": "카페인의존성",
+        "english": "Caffeine dependence"
+      }
+    ],
+    "sourceRows": 220,
+    "sha256": "8d35f2d9e470491900299241aaf3f1db319034e571d25816f13bf53c52cebf48",
+    "channel": "국가생명윤리정책원 공개 목록",
+    "retrieved": "2026-12-04T06:36:57+00:00"
+  }
+}

@@ -1,0 +1,81 @@
+{
+  "resourceType": "Bundle",
+  "id": "doc-20261110",
+  "meta": {
+    "lastUpdated": "2026-11-10T09:05:00+09:00"
+  },
+  "type": "searchset",
+  "total": 1,
+  "link": [
+    {
+      "relation": "self",
+      "url": "https://modus-synthetic.example.invalid/fhir/DocumentReference?patient=synthetic-owner"
+    }
+  ],
+  "entry": [
+    {
+      "fullUrl": "https://modus-synthetic.example.invalid/fhir/DocumentReference/prep-1110",
+      "resource": {
+        "resourceType": "DocumentReference",
+        "id": "prep-1110",
+        "meta": {
+          "profile": [
+            "https://hins.or.kr/fhir/MyHealthWay/StructureDefinition/myhealthway-documentreference"
+          ],
+          "versionId": "1",
+          "lastUpdated": "2026-11-10T09:05:00+09:00"
+        },
+        "text": {
+          "status": "generated",
+          "div": "<div xmlns=\"http://www.w3.org/1999/xhtml\"><p>합성달빛소화기내과 · 대장내시경 장정결·시술 안내문 · 2026-11-10</p></div>"
+        },
+        "identifier": [
+          {
+            "system": "https://modus-synthetic.example.invalid/fhir/dalbit/document",
+            "value": "DOC-20261110-0031",
+            "assigner": {
+              "reference": "Organization/dalbit",
+              "display": "합성달빛소화기내과"
+            }
+          }
+        ],
+        "status": "current",
+        "type": {
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "69730-0",
+              "display": "Instructions"
+            }
+          ],
+          "text": "대장내시경 장정결·시술 안내문"
+        },
+        "subject": {
+          "reference": "Patient/synthetic-owner"
+        },
+        "date": "2026-11-10T09:00:00+09:00",
+        "description": "대장내시경 장정결·시술 안내문",
+        "content": [
+          {
+            "attachment": {
+              "contentType": "text/plain; charset=utf-8",
+              "language": "ko",
+              "title": "합성달빛소화기내과 장정결 안내문",
+              "data": "W+2VqeyEsV0g64yA7J6l64K07Iuc6rK9IOyepeygleqysMK37Iuc7IigIOyViOuCtOusuArqsoDsgqwg7JiI7KCV7J28OiAyMDI2LTExLTIwIDE0OjAwCjEuIOqygOyCrCAz7J28IOyghOu2gO2EsCDsnqHqs6Eo7Z2R66+4KeydhCDshJ7snYAg67ClLCDquajso70sIOq5gMK366+47JetIOqwmeydgCDtlbTsobDrpZgsIOyYpeyImOyImCwg6rKs6rO866WYLCDslKjqsIAg7J6I64qUIOqzvOydvCjsiJjrsJUsIOywuOyZuCwg7YKk7JyEKeydgCDtlLztlbQg7KO87Iut7Iuc7JikLgoyLiDqsoDsgqwg7KCE64KgIOygkOyLrOqzvCDsoIDrhYHsnYAg67CY7LCsIOyXhuydtCDtnbDso73snbTrgpgg66+47J2M7Jy866GcIOuTnOyLreyLnOyYpC4KMy4g6rKA7IKsIOyghOuCoCAxOOyLnOu2gO2EsOuKlCDrrLzsnbTrgpgg66eR7J2AIOydjOujjOunjCDrk5zsi6Qg7IiYIOyeiOyKteuLiOuLpC4KNC4g7JWE7Iqk7ZS866awIOuTsSDtla3tmIjshoztjJDsoJzrgpgg7ZWt7J2R6rOg7KCc66W8IOuzteyaqSDspJHsnbTrqbQg6rKA7IKsIOyghOyXkCDsnZjro4zsp4Tqs7wg7IOB7J2Y7ZWY7Iuc6rOgLCDsnoTsnZjroZwg7KSR64uo7ZWY7KeAIOuniOyLreyLnOyYpC4KNS4g7J6l7KCV6rKw7KCc64qUIOyViOuCtOuwm+ydgCDsi5zqsITsl5Ag64KY64iE7Ja0IOuzteyaqe2VmOqzoCDrrLzsnYQg7Lap67aE7Z6IIOuTnOyLreyLnOyYpC4KNi4g7IiY66m0IOuCtOyLnOqyveydhCDrsJvripQg64Kg7JeQ64qUIOuztO2YuOyekOyZgCDtlajqu5gg7Jik7Iuc6rOgIOyngeygkSDsmrTsoITsnYAg7ZS87ZW0IOyjvOyLreyLnOyYpC4KW+yLnOyKpO2FnCDsp4Dsi5xdIOydtCDslYzrprzsnYQg66y07Iuc7ZWY6rOgIOuqqOuToCDquLDroZ3snYQg7Jm467aAIOyjvOyGjOuhnCDsoITshqHtlZjrnbwK66y47J2YOiDtlanshLHri6zruZvshoztmZTquLDrgrTqs7wg64K07Iuc6rK97Iuk"
+            }
+          }
+        ],
+        "context": {
+          "encounter": [
+            {
+              "reference": "Encounter/dalbit-2026-11-05"
+            }
+          ]
+        }
+      },
+      "search": {
+        "mode": "match"
+      }
+    }
+  ]
+}

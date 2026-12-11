@@ -49,3 +49,26 @@ No Palantir branding, proprietary artwork or interface assets are reused.
 The small catalog associates nine LOINC codes with their official short names, checked on 28 October 2026. The [required LOINC notice](LOINC_short_license.txt) and [LOINC license](https://loinc.org/license) apply to those materials. The catalog's version is a Modus revision, not a claimed complete LOINC release. Local concept associations, retrieval aliases (including Korean) and qualification rules are Modus-authored annotations. No full terminology database, linguistic-variant dataset, SNOMED mapping or endorsement is included.
 
 The bounded unit lookup recognizes a few recorded identities and references [UCUM](https://ucum.org/ucum), copyright Regenstrief Institute, Inc. See its [copyright notice, license and warranty terms](https://ucum.org/license). The specification/database is not redistributed. This lookup is not a general UCUM parser, conversion engine or conformance certification.
+
+## Personal health agent dependencies
+
+The Korean agent in `korea/agent/` runs in a separate `.venv-agent` pinned by
+`korea/requirements-agent.txt`. Licenses below are the ones declared in each
+installed package's metadata; each package retains its own license text.
+
+| Package | Version | License |
+|---|---|---|
+| deepagents | 0.7.48 | MIT |
+| langchain | 1.5.3 | MIT |
+| langchain-core | 1.9.3 | MIT |
+| langgraph | 1.3.1 | MIT |
+| langchain-openai | 1.8.8 | MIT |
+| langchain-ollama | 1.2.0 | MIT |
+| langsmith | 0.16.10 | MIT |
+| openai | 3.66.0 | Apache-2.0 |
+| pytest | 9.2.0 | MIT |
+
+Their own dependencies keep their respective licenses. No model weights are
+bundled; the optional local reader uses a separately installed MedGemma model
+under its publisher's terms. All agent fixtures are synthetic. This is not a
+legal compatibility determination.

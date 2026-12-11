@@ -1,0 +1,24 @@
+{
+  "frame_id": "snack-2",
+  "ocr": {
+    "engine": "none",
+    "note": "손으로 쓴 프레임: 줄별 신뢰도는 OCR 엔진 값이 아님"
+  },
+  "lines": [
+    {
+      "text": "제품명: 합성 바삭한 쿠키",
+      "conf": 0.91
+    },
+    {
+      "text": "원재료명: 밀가루(국산), 설탕, 식물성유지",
+      "conf": 0.94
+    }
+  ],
+  "barcode": {
+    "code": "2000000000021",
+    "responses": [
+      "barcode_c005_peanut.json",
+      "barcode_c002_peanut.json"
+    ]
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "resourceType": "Bundle",
+  "id": "doc-20261201",
+  "meta": {
+    "lastUpdated": "2026-12-01T09:20:00+09:00"
+  },
+  "type": "searchset",
+  "total": 1,
+  "link": [
+    {
+      "relation": "self",
+      "url": "https://modus-synthetic.example.org/fhir/DocumentReference?patient=synthetic-owner"
+    }
+  ],
+  "entry": [
+    {
+      "fullUrl": "https://modus-synthetic.example.org/fhir/DocumentReference/prep-1201",
+      "resource": {
+        "resourceType": "DocumentReference",
+        "id": "prep-1201",
+        "meta": {
+          "profile": [
+            "https://hins.or.kr/fhir/MyHealthWay/StructureDefinition/myhealthway-documentreference"
+          ],
+          "versionId": "1",
+          "lastUpdated": "2026-12-01T09:20:00+09:00"
+        },
+        "text": {
+          "status": "generated",
+          "div": "<div xmlns=\"http://www.w3.org/1999/xhtml\"><p>합성은하내과의원 · 대장내시경 검사 전 식사·약 안내문 · 2026-12-01</p></div>"
+        },
+        "identifier": [
+          {
+            "system": "https://modus-synthetic.example.org/fhir/eunha/document",
+            "value": "DOC-20261201-0044",
+            "assigner": {
+              "reference": "Organization/eunha",
+              "display": "합성은하내과의원"
+            }
+          }
+        ],
+        "status": "current",
+        "type": {
+          "coding": [
+            {
+              "system": "http://loinc.org",
+              "code": "69730-0",
+              "display": "Instructions"
+            }
+          ],
+          "text": "대장내시경 검사 전 식사·약 안내문"
+        },
+        "subject": {
+          "reference": "Patient/synthetic-owner"
+        },
+        "date": "2026-12-01T09:20:00+09:00",
+        "description": "대장내시경 검사 전 식사·약 안내문",
+        "content": [
+          {
+            "attachment": {
+              "contentType": "text/plain; charset=utf-8",
+              "language": "ko",
+              "title": "합성은하내과의원 검사 전 안내문",
+              "data": "W+2VqeyEsV0g64yA7J6l64K07Iuc6rK9IOqygOyCrCDsoIQg7Iud7IKswrfslb0g7JWI64K066y4CuqygOyCrCDsmIjsoJXsnbw6IDIwMjYtMTItMDkgMTA6MDAKMS4g6rKA7IKsIDPsnbwg7KCE67aA7YSwIOq5gMK366+47JetIOqwmeydgCDtlbTsobDrpZgsIOqyrOqzvOulmCwg6rmo7KO9LCDslKjqsIAg7J6I64qUIOqzvOydvCjsiJjrsJUsIOywuOyZuCwg7YKk7JyEKeydgCDtlLztlbQg7KO87Iut7Iuc7JikLgoyLiDqsoDsgqwg7KCE64KgIOygkOyLrOqzvCDsoIDrhYHsnYAg67CY7LCsIOyXhuydtCDtnbDso73snLzroZwg65Oc7Iut7Iuc7JikLgozLiDqsoDsgqwg7KCE64KgIDE37Iuc67aA7YSw64qUIOusvOydtOuCmCDrp5HsnYAg7J2M66OM66eMIOuTnOyLpCDsiJgg7J6I7Iq164uI64ukLgo0LiDslYTsiqTtlLzrprAg65OxIO2Vre2YiOyGjO2MkOygnOuCmCDtla3snZHqs6DsoJzrpbwg67O17JqpIOykkeydtOuptCDqsoDsgqwg7KCE7JeQIOydmOujjOynhOqzvCDsg4HsnZjtlZjsi5zqs6AsIOyehOydmOuhnCDspJHri6jtlZjsp4Ag66eI7Iut7Iuc7JikLgo1LiDsnqXsoJXqsrDsoJzripQg7JWI64K067Cb7J2AIOyLnOqwhOyXkCDrgpjriITslrQg67O17Jqp7ZWY7Iut7Iuc7JikLgrrrLjsnZg6IO2VqeyEseydgO2VmOuCtOqzvOydmOybkCDrgrTsi5zqsr3si6Q="
+            }
+          }
+        ]
+      },
+      "search": {
+        "mode": "match"
+      }
+    }
+  ]
+}

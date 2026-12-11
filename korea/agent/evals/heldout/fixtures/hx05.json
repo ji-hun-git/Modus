@@ -1,0 +1,19 @@
+{
+  "C005": {
+    "total_count": "1",
+    "row": [
+      {
+        "BAR_CD": "2000000000039",
+        "PRDLST_REPORT_NO": "200000000003",
+        "PRDLST_NM": "합성 바삭 쿠키",
+        "PRDLST_DCNM": "과자",
+        "BSSH_NM": "합성제과",
+        "POG_DAYCNT": "합성 값 180일"
+      }
+    ],
+    "RESULT": {
+      "MSG": "정상 처리되었습니다. (합성 응답)",
+      "CODE": "INFO-000"
+    }
+  }
+}

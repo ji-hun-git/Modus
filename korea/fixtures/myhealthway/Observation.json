@@ -1,0 +1,78 @@
+{
+  "resourceType": "Bundle",
+  "type": "searchset",
+  "total": 1,
+  "link": [
+    {
+      "relation": "self",
+      "url": "https://modus-synthetic.example.invalid/fhir/Observation?patient=synthetic-owner"
+    }
+  ],
+  "entry": [
+    {
+      "fullUrl": "https://modus-synthetic.example.invalid/fhir/Observation/fit-702",
+      "resource": {
+        "resourceType": "Observation",
+        "id": "fit-702",
+        "meta": {
+          "profile": [
+            "https://hins.or.kr/fhir/MyHealthWay/StructureDefinition/myhealthway-observation-laboratory"
+          ],
+          "versionId": "1"
+        },
+        "identifier": [
+          {
+            "system": "https://modus-synthetic.example.invalid/fhir/sol/accession",
+            "value": "FM-702",
+            "assigner": {
+              "reference": "Organization/sol",
+              "display": "합성 솔빛검진원"
+            }
+          }
+        ],
+        "status": "final",
+        "code": {
+          "coding": [
+            {
+              "system": "http://www.hl7korea.or.kr/CodeSystem/hira-edi-procedure",
+              "code": "D0319",
+              "display": "분변잠혈반응검사"
+            }
+          ]
+        },
+        "subject": {
+          "reference": "Patient/synthetic-owner"
+        },
+        "encounter": {
+          "reference": "Encounter/sol-2026-10-06"
+        },
+        "category": [
+          {
+            "coding": [
+              {
+                "system": "http://terminology.hl7.org/CodeSystem/observation-category",
+                "code": "laboratory"
+              }
+            ]
+          }
+        ],
+        "effectiveDateTime": "2026-10-06",
+        "issued": "2026-10-07T10:30:00+09:00",
+        "valueString": "양성",
+        "performer": [
+          {
+            "reference": "PractitionerRole/synthetic-sol-lab",
+            "display": "합성 솔빛검진원 검사실 담당자"
+          }
+        ],
+        "text": {
+          "status": "generated",
+          "div": "<div xmlns=\"http://www.w3.org/1999/xhtml\"><p>합성 솔빛검진원 · 분변잠혈반응검사 · 2026-10-06</p><p>양성</p></div>"
+        }
+      },
+      "search": {
+        "mode": "match"
+      }
+    }
+  ]
+}

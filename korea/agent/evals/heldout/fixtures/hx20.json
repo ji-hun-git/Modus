@@ -1,0 +1,214 @@
+{
+  "resourceType": "Bundle",
+  "id": "rx-20261112-sync",
+  "meta": {
+    "lastUpdated": "2026-11-12T09:50:00+09:00"
+  },
+  "type": "searchset",
+  "total": 2,
+  "link": [
+    {
+      "relation": "self",
+      "url": "https://modus-synthetic.example.org/fhir/MedicationRequest?patient=synthetic-owner"
+    }
+  ],
+  "entry": [
+    {
+      "fullUrl": "https://modus-synthetic.example.org/fhir/MedicationRequest/rx-1105",
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "rx-1105",
+        "meta": {
+          "profile": [
+            "https://hins.or.kr/fhir/MyHealthWay/StructureDefinition/myhealthway-medicationrequest"
+          ],
+          "versionId": "1",
+          "lastUpdated": "2026-11-05T10:00:00+09:00"
+        },
+        "text": {
+          "status": "generated",
+          "div": "<div xmlns=\"http://www.w3.org/1999/xhtml\"><p>합성솔빛내과의원 · 처방 · 2026-11-05</p><p>합성철분정(황산제일철)_(0.256g/1정) · 1일 1회 1정, 저녁 식후</p></div>"
+        },
+        "identifier": [
+          {
+            "system": "https://modus-synthetic.example.org/fhir/solbit/prescription",
+            "value": "RX-20261105-0188",
+            "assigner": {
+              "reference": "Organization/solbit",
+              "display": "합성솔빛내과의원"
+            }
+          }
+        ],
+        "status": "on-hold",
+        "statusReason": {
+          "text": "대장내시경 준비를 위해 일시 중지(의사 지시)"
+        },
+        "intent": "order",
+        "reportedBoolean": false,
+        "medicationCodeableConcept": {
+          "coding": [
+            {
+              "system": "http://www.hl7korea.or.kr/CodeSystem/hira-edi-medication",
+              "code": "999000401",
+              "display": "합성철분정(황산제일철)_(0.256g/1정)"
+            },
+            {
+              "system": "http://www.whocc.no/atc",
+              "code": "B03AA07",
+              "display": "ferrous sulfate"
+            }
+          ],
+          "text": "합성철분정(황산제일철)_(0.256g/1정)"
+        },
+        "subject": {
+          "reference": "Patient/synthetic-owner"
+        },
+        "encounter": {
+          "reference": "Encounter/solbit-2026-11-05"
+        },
+        "authoredOn": "2026-11-05",
+        "requester": {
+          "reference": "PractitionerRole/synthetic-solbit-md",
+          "display": "합성솔빛내과의원 담당 의사"
+        },
+        "dosageInstruction": [
+          {
+            "text": "1일 1회 1정, 저녁 식후",
+            "timing": {
+              "repeat": {
+                "frequency": 1,
+                "period": 1,
+                "periodUnit": "d"
+              }
+            },
+            "route": {
+              "coding": [
+                {
+                  "system": "http://snomed.info/sct",
+                  "code": "26643006",
+                  "display": "Oral route (qualifier value)"
+                }
+              ]
+            },
+            "doseAndRate": [
+              {
+                "doseQuantity": {
+                  "value": 1,
+                  "unit": "정"
+                }
+              }
+            ]
+          }
+        ],
+        "dispenseRequest": {
+          "expectedSupplyDuration": {
+            "value": 30,
+            "unit": "일",
+            "system": "http://unitsofmeasure.org",
+            "code": "d"
+          }
+        }
+      },
+      "search": {
+        "mode": "match"
+      }
+    },
+    {
+      "fullUrl": "https://modus-synthetic.example.org/fhir/MedicationRequest/rx-0315",
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "rx-0315",
+        "meta": {
+          "profile": [
+            "https://hins.or.kr/fhir/MyHealthWay/StructureDefinition/myhealthway-medicationrequest"
+          ],
+          "versionId": "1",
+          "lastUpdated": "2026-03-15T10:00:00+09:00"
+        },
+        "text": {
+          "status": "generated",
+          "div": "<div xmlns=\"http://www.w3.org/1999/xhtml\"><p>합성별빛이비인후과 · 처방 · 2026-03-15</p><p>합성세티리진정(세티리진염산염)_(10mg/1정) · 1일 1회 1정, 자기 전</p></div>"
+        },
+        "identifier": [
+          {
+            "system": "https://modus-synthetic.example.org/fhir/byeolbit/prescription",
+            "value": "RX-20260315-0091",
+            "assigner": {
+              "reference": "Organization/byeolbit",
+              "display": "합성별빛이비인후과"
+            }
+          }
+        ],
+        "status": "completed",
+        "intent": "order",
+        "reportedBoolean": false,
+        "medicationCodeableConcept": {
+          "coding": [
+            {
+              "system": "http://www.hl7korea.or.kr/CodeSystem/hira-edi-medication",
+              "code": "999000501",
+              "display": "합성세티리진정(세티리진염산염)_(10mg/1정)"
+            },
+            {
+              "system": "http://www.whocc.no/atc",
+              "code": "R06AE07",
+              "display": "cetirizine"
+            }
+          ],
+          "text": "합성세티리진정(세티리진염산염)_(10mg/1정)"
+        },
+        "subject": {
+          "reference": "Patient/synthetic-owner"
+        },
+        "encounter": {
+          "reference": "Encounter/byeolbit-2026-03-15"
+        },
+        "authoredOn": "2026-03-15",
+        "requester": {
+          "reference": "PractitionerRole/synthetic-byeolbit-md",
+          "display": "합성별빛이비인후과 담당 의사"
+        },
+        "dosageInstruction": [
+          {
+            "text": "1일 1회 1정, 자기 전",
+            "timing": {
+              "repeat": {
+                "frequency": 1,
+                "period": 1,
+                "periodUnit": "d"
+              }
+            },
+            "route": {
+              "coding": [
+                {
+                  "system": "http://snomed.info/sct",
+                  "code": "26643006",
+                  "display": "Oral route (qualifier value)"
+                }
+              ]
+            },
+            "doseAndRate": [
+              {
+                "doseQuantity": {
+                  "value": 1,
+                  "unit": "정"
+                }
+              }
+            ]
+          }
+        ],
+        "dispenseRequest": {
+          "expectedSupplyDuration": {
+            "value": 7,
+            "unit": "일",
+            "system": "http://unitsofmeasure.org",
+            "code": "d"
+          }
+        }
+      },
+      "search": {
+        "mode": "match"
+      }
+    }
+  ]
+}

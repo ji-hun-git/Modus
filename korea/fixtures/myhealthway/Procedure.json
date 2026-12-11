@@ -1,0 +1,65 @@
+{
+  "resourceType": "Bundle",
+  "type": "searchset",
+  "total": 1,
+  "link": [
+    {
+      "relation": "self",
+      "url": "https://modus-synthetic.example.invalid/fhir/Procedure?patient=synthetic-owner"
+    }
+  ],
+  "entry": [
+    {
+      "fullUrl": "https://modus-synthetic.example.invalid/fhir/Procedure/scope-208",
+      "resource": {
+        "resourceType": "Procedure",
+        "id": "scope-208",
+        "meta": {
+          "profile": [
+            "https://hins.or.kr/fhir/MyHealthWay/StructureDefinition/myhealthway-procedure"
+          ],
+          "versionId": "1"
+        },
+        "identifier": [
+          {
+            "system": "https://modus-synthetic.example.invalid/fhir/dal/accession",
+            "value": "SC-208",
+            "assigner": {
+              "reference": "Organization/dal",
+              "display": "합성 달빛내시경실"
+            }
+          }
+        ],
+        "status": "completed",
+        "code": {
+          "coding": [
+            {
+              "system": "http://www.hl7korea.or.kr/CodeSystem/hira-edi-procedure",
+              "code": "E7660",
+              "display": "결장경검사"
+            }
+          ]
+        },
+        "subject": {
+          "reference": "Patient/synthetic-owner"
+        },
+        "encounter": {
+          "reference": "Encounter/dal-2026-10-12"
+        },
+        "performedDateTime": "2026-10-12",
+        "note": [
+          {
+            "text": "하행결장에서 조직 한 점을 채취함."
+          }
+        ],
+        "text": {
+          "status": "generated",
+          "div": "<div xmlns=\"http://www.w3.org/1999/xhtml\"><p>합성 달빛내시경실 · 결장경검사 · 2026-10-12</p><p>하행결장에서 조직 한 점을 채취함.</p></div>"
+        }
+      },
+      "search": {
+        "mode": "match"
+      }
+    }
+  ]
+}

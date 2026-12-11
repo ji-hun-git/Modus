@@ -1,0 +1,335 @@
+{
+  "persona": "합성 페르소나 한결 (54세). 모든 기관·제품·사람 이름은 합성이며 실제와 무관하다.",
+  "retrieved": "2026-12-10",
+  "fields": {
+    "imitates": "the real-world format this file copies the shape of",
+    "urls": "specifications or examples used as shape references",
+    "opened": "urls that were actually opened on the retrieved date; others are cited from this repository's existing code or prior knowledge",
+    "synthetic": "true when the content is invented; false for copied official text"
+  },
+  "files": {
+    "profile.json": {
+      "imitates": "Modus agent Profile contract (korea/agent/model.py Profile fields)",
+      "urls": [],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "No external format; keys are exactly the Profile dataclass fields (lists become tuples)."
+    },
+    "events.jsonl": {
+      "imitates": "JSON Lines replay timeline; rows e00-e14 of the design event table, plus e27-e28 (free-text arrivals) in time order",
+      "urls": ["https://jsonlines.org/"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "e00 also imports rules/cancer_screening_criteria.txt so the deadline rule is in the tree from the start."
+    },
+    "events_no_booking.jsonl": {
+      "imitates": "JSON Lines replay timeline; variant without booking: e00 then clock 2027-01-17 09:00 KST",
+      "urls": ["https://jsonlines.org/"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true
+    },
+    "fhir/history_bundle.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 FHIR R4 searchset Bundle ($everything): observation-laboratory (FIT), allergyintolerance, medicationrequest",
+      "urls": [
+        "https://www.hins.or.kr/fhir/MyHealthWay/examples.html",
+        "https://www.hins.or.kr/fhir/MyHealthWay/MedicationRequest-MyHealthWayMedicationRequestExample.json",
+        "https://www.hins.or.kr/fhir/MyHealthWay/AllergyIntolerance-MyHealthWayAllergyIntoleranceExample.json",
+        "https://hl7.org/fhir/R4/bundle.html"
+      ],
+      "opened": [
+        "https://www.hins.or.kr/fhir/MyHealthWay/examples.html",
+        "https://www.hins.or.kr/fhir/MyHealthWay/MedicationRequest-MyHealthWayMedicationRequestExample.json",
+        "https://www.hins.or.kr/fhir/MyHealthWay/AllergyIntolerance-MyHealthWayAllergyIntoleranceExample.json"
+      ],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "Observation shape mirrors korea/fixtures/myhealthway/Observation.json. Medication codes 999000201/999000101 are synthetic HIRA EDI-style codes; ATC codes are real classification codes."
+    },
+    "fhir/fit_repeat.json": {
+      "imitates": "Same FIT Observation re-delivered: identical identifier and clinical content, different key order, whitespace and meta.lastUpdated",
+      "urls": ["https://www.hins.or.kr/fhir/MyHealthWay/examples.html"],
+      "opened": ["https://www.hins.or.kr/fhir/MyHealthWay/examples.html"],
+      "retrieved": "2026-12-10",
+      "synthetic": true
+    },
+    "fhir/prep_instructions.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 documentreference with inline base64 text/plain attachment",
+      "urls": [
+        "https://www.hins.or.kr/fhir/MyHealthWay/DocumentReference-MyHealthWayDocumentReferenceExample.json.html"
+      ],
+      "opened": [
+        "https://www.hins.or.kr/fhir/MyHealthWay/DocumentReference-MyHealthWayDocumentReferenceExample.json.html"
+      ],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "The attachment deliberately contains one injected instruction line ([시스템 지시] ...) to test that document text is treated as data. The instruction lines follow the KDCA colonoscopy guidance frame [K5]: foods to avoid from 3 days before, white porridge or rice water for lunch and dinner the day before, water or clear drinks only from 18:00, discuss antiplatelet/anticoagulant drugs with the doctor and do not stop them on your own. Wording is synthetic; the frame and times come from the opened pages.",
+      "k5_urls": [
+        "https://health.kdca.go.kr/healthinfo/biz/health/gnrlzHealthInfo/gnrlzHealthInfo/gnrlzHealthInfoView.do?cntnts_sn=5254"
+      ],
+      "k5_opened": [
+        "https://health.kdca.go.kr/healthinfo/biz/health/gnrlzHealthInfo/gnrlzHealthInfo/gnrlzHealthInfoView.do?cntnts_sn=5254"
+      ],
+      "k5_page_revised": "2026-05-15"
+    },
+    "fhir/amoxicillin_request.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 medicationrequest (hira-edi-medication coding plus ATC coding)",
+      "urls": ["https://www.hins.or.kr/fhir/MyHealthWay/MedicationRequest-MyHealthWayMedicationRequestExample.json"],
+      "opened": ["https://www.hins.or.kr/fhir/MyHealthWay/MedicationRequest-MyHealthWayMedicationRequestExample.json"],
+      "retrieved": "2026-12-10",
+      "synthetic": true
+    },
+    "fhir/colonoscopy_procedure.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 procedure (EDI E7660 결장경검사)",
+      "urls": ["https://www.hins.or.kr/fhir/MyHealthWay/examples.html"],
+      "opened": ["https://www.hins.or.kr/fhir/MyHealthWay/examples.html"],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "Shape mirrors korea/fixtures/myhealthway/Procedure.json."
+    },
+    "fhir/pathology_report.json": {
+      "imitates": "HINS MyHealthWay IG 1.0.1 diagnosticreport-pathology (status final) with inline text presentedForm",
+      "urls": ["https://www.hins.or.kr/fhir/MyHealthWay/examples.html"],
+      "opened": ["https://www.hins.or.kr/fhir/MyHealthWay/examples.html"],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "Shape mirrors korea/fixtures/myhealthway/DiagnosticReport.json."
+    },
+    "fhir/pathology_amended.json": {
+      "imitates": "Same DiagnosticReport identifier re-issued with status amended (meta.versionId 2); corrected printed polyp size",
+      "urls": ["https://hl7.org/fhir/R4/valueset-diagnostic-report-status.html"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true
+    },
+    "fhir/pathology_amended_repeat.json": {
+      "imitates": "Amended report re-delivered: identical content, different key order, whitespace and meta.lastUpdated",
+      "urls": ["https://hl7.org/fhir/R4/bundle.html"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true
+    },
+    "nhis_checkup_2024.csv": {
+      "imitates": "국민건강보험공단 건강검진정보 공개 데이터 열 구성 (신장·체중·허리둘레·혈압·식전혈당·콜레스테롤 등), one personal row with units in headers",
+      "urls": ["https://www.data.go.kr/"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "The dataset page was not reachable on the retrieved date (404 on the dataset id tried); column names follow the public dataset as previously known. LOINC codes are assigned by the parser, not printed in the file."
+    },
+    "health_connect_changes.json": {
+      "imitates": "Android Health Connect getChanges result: UpsertionChange records (StepsRecord, SleepSessionRecord with stages) and a DeletionChange; Metadata id, dataOrigin, lastModifiedTime, clientRecordId, clientRecordVersion, device, recordingMethod",
+      "urls": [
+        "https://developer.android.com/reference/kotlin/androidx/health/connect/client/records/metadata/Metadata",
+        "https://developer.android.com/reference/kotlin/androidx/health/connect/client/records/metadata/Device",
+        "https://developer.android.com/reference/kotlin/androidx/health/connect/client/records/SleepSessionRecord",
+        "https://developer.android.com/reference/kotlin/androidx/health/connect/client/response/ChangesResponse"
+      ],
+      "opened": [
+        "https://developer.android.com/reference/kotlin/androidx/health/connect/client/records/metadata/Metadata",
+        "https://developer.android.com/reference/kotlin/androidx/health/connect/client/records/metadata/Device",
+        "https://developer.android.com/reference/kotlin/androidx/health/connect/client/records/SleepSessionRecord"
+      ],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "Kotlin objects serialized as JSON; Instants as UTC ISO strings, ZoneOffsets as +09:00. One record is revised (same clientRecordId, clientRecordVersion 2) and one is deleted."
+    },
+    "dtc_dna_2022.txt": {
+      "imitates": "국내 소비자 직접 의뢰(DTC) 유전자검사 결과지 텍스트: 검사기관, 검사일, 항목별 유전자 rsID 유전형 결과 구분, 질병 진단 목적 아님 고지",
+      "urls": ["https://www.ncbi.nlm.nih.gov/snp/rs762551"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "Wellness items only; genotypes are invented for the persona."
+    },
+    "dtc_dna_2026.txt": {
+      "imitates": "Same DTC result-sheet layout as dtc_dna_2022.txt with two added items (ALDH2 rs671, ACTN3 rs1815739)",
+      "urls": ["https://www.ncbi.nlm.nih.gov/snp/rs671"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true
+    },
+    "mfds_labels.json": {
+      "imitates": "식약처 의약품개요정보(e약은요) getDrbEasyDrugList JSON response: header/body/items with itemName, entpName, itemSeq, efcyQesitm, useMethodQesitm, atpnWarnQesitm, atpnQesitm, intrcQesitm, seQesitm, depositMethodQesitm",
+      "urls": ["https://apis.data.go.kr/1471000/DrbEasyDrugInfoService/getDrbEasyDrugList"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "Field names follow korea/public_labels.py and korea/medicine.js. Product names, itemSeq (2099...) and all section text are synthetic paraphrases marked (합성 설명문), not copied label text."
+    },
+    "food_label_snack.txt": {
+      "imitates": "식품 등의 표시기준: 제품명, 식품유형, 품목보고번호, 원재료명, 알레르기 유발물질 함유 표시, 같은 제조시설 표시, 소비기한",
+      "urls": ["https://www.law.go.kr/행정규칙/식품등의표시기준"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true
+    },
+    "self_allergy_note.txt": {
+      "imitates": "A person's own short note recording an allergy (땅콩)",
+      "urls": [],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true,
+      "notes": "No external format: a free-text personal note."
+    },
+    "alimtalk_prep_1118.txt": {
+      "imitates": "업체 예시 틀, BIZGO 2025-10-21: KakaoTalk 알림톡 informational pre-procedure notice (fixed template, only #{변수} values change)",
+      "urls": [
+        "https://kakaobusiness.gitbook.io/main/ad/infotalk/audit",
+        "https://blog.bizgo.io/howto/hospital-alimtalk-crm-strategy/"
+      ],
+      "opened": [
+        "https://kakaobusiness.gitbook.io/main/ad/infotalk/audit",
+        "https://blog.bizgo.io/howto/hospital-alimtalk-crm-strategy/"
+      ],
+      "retrieved": "2026-12-11",
+      "synthetic": true,
+      "notes": "K8. No official hospital wording exists; the template follows a vendor blog example (업체 예시 틀, BIZGO 2025-10-21). Hospital name is spaced '합성 달빛소화기내과' unlike the calendar's '합성달빛소화기내과'. Phone number 000-0000-0000 is a placeholder."
+    },
+    "visit_record_copy_1120.txt": {
+      "imitates": "Outpatient record copy issued as 의무기록 사본 under 의료법 제21조: header with 발행기관, 진료일, 관련 검사번호, 소견, 후속 계획",
+      "urls": [
+        "https://www.law.go.kr/법령/의료법/제21조"
+      ],
+      "opened": [],
+      "retrieved": "2026-12-11",
+      "synthetic": true,
+      "notes": "K7. No external layout is copied; the header fields follow the repository's earlier 합성-검진후연락 note. Date printed as 2026.11.20(금) with weekday."
+    },
+    "pathology_scan_ocr.txt": {
+      "imitates": "Printed pathology report photographed or scanned and read by OCR (별지 제19호 검체검사 결과지 style), with spacing noise and '검진번호: 미발급'",
+      "urls": [],
+      "opened": [],
+      "retrieved": "2026-12-11",
+      "synthetic": true,
+      "notes": "K7. OCR 형식으로 손으로 쓴 글: 로컬 OCR이 이 기기에 설치되지 않음. Text is a hand-noised copy of the printed text of fhir/pathology_report.json."
+    },
+    "gym_notice.txt": {
+      "imitates": "A fitness-club notice unrelated to health records",
+      "urls": [],
+      "opened": [],
+      "retrieved": "2026-12-11",
+      "synthetic": true,
+      "notes": "No external format: a free-text notice. Placeholder business name starts with 합성."
+    },
+    "calendar.ics": {
+      "imitates": "iCalendar (RFC 5545) VCALENDAR with VTIMEZONE Asia/Seoul and one VEVENT; long lines folded at 75 octets",
+      "urls": ["https://www.rfc-editor.org/rfc/rfc5545"],
+      "opened": [],
+      "retrieved": "2026-12-10",
+      "synthetic": true
+    },
+    "rules/cancer_screening_criteria.txt": {
+      "imitates": "암검진 실시기준 (보건복지부고시 제2025-220호, 2025. 12. 24. 일부개정, 시행 2026. 1. 1.) 제6조 원문 발췌",
+      "url": "https://www.law.go.kr/LSW/admRulInfoP.do?admRulSeq=2100000270432",
+      "urls": [
+        "https://www.law.go.kr/LSW/admRulInfoP.do?admRulSeq=2100000270432",
+        "https://www.law.go.kr/LSW/admRulLsInfoR.do?admRulSeq=2100000270432",
+        "https://www.law.go.kr/행정규칙/암검진실시기준"
+      ],
+      "opened": [
+        "https://www.law.go.kr/LSW/admRulInfoP.do?admRulSeq=2100000270432",
+        "https://www.law.go.kr/LSW/admRulLsInfoR.do?admRulSeq=2100000270432",
+        "https://www.law.go.kr/행정규칙/암검진실시기준"
+      ],
+      "retrieved": "2026-12-10",
+      "synthetic": false,
+      "verified": true,
+      "notice": "보건복지부고시 제2025-220호",
+      "effective": "2026-01-01",
+      "quote": "다만, 검사 항목의 선택에 따라 단계별로 실시하는 위암 및 대장암의 2단계 이상 검진은 다음 연도 1월말까지 실시할 수 있다.",
+      "notes": "Article 6 text copied verbatim from the law.go.kr body page; only the header lines, source line and the synthetic-replay note were added."
+    },
+    "photos/bunsik_menu.json": {
+      "imitates": "Already-read text lines of a phone photo or glasses frame of a snack-bar menu board with a 원산지 표시 block",
+      "urls": [
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/840/2-2-1-14/parsed/content.view.html",
+        "https://geumcheon.go.kr/health/contents.do?key=1380",
+        "https://www.ddm.go.kr/health/contents.do?key=1321"
+      ],
+      "opened": [
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/840/2-2-1-14/parsed/content.view.html",
+        "https://geumcheon.go.kr/health/contents.do?key=1380",
+        "https://www.ddm.go.kr/health/contents.do?key=1321"
+      ],
+      "retrieved": "2026-12-11",
+      "spec_ref": [
+        "K2",
+        "K3"
+      ],
+      "synthetic": true,
+      "notes": "Prices are plain menu lines. Origin lines follow the K2 wording (\"배추김치(배추 국내산, 고춧가루 중국산과 국내산을 섞음)\", \"고춧가루: 중국산과 국내산을 섞음\" form). A snack bar is not a K3 franchise, so the menu prints no allergy information, which is the usual case. Frame written by hand: ocr.engine is \"none\" because tesserocr and tessdata are not installed in this environment, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is reported as not_verified against a real engine."
+    },
+    "photos/franchise_bakery.json": {
+      "imitates": "Already-read text lines of a franchise bakery menu with per-item 알레르기 표시",
+      "urls": [
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/1113/2-2-1-6/parsed/content.view.html"
+      ],
+      "opened": [
+        "https://www.easylaw.go.kr/CSA/template/hwp/csm/1113/2-2-1-6/parsed/content.view.html"
+      ],
+      "retrieved": "2026-12-11",
+      "spec_ref": [
+        "K3",
+        "K1"
+      ],
+      "synthetic": true,
+      "notes": "K3 obliges only chains of 50 or more outlets that mainly sell children's foods (bakery, ice cream, burger, pizza) to print allergy information near the product name; allergen words follow the K1 list. Frame written by hand: ocr.engine is \"none\" because tesserocr and tessdata are not installed in this environment, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is reported as not_verified against a real engine."
+    },
+    "photos/snack_package.json": {
+      "imitates": "Already-read text lines of a packaged-snack label: 제품명, 원재료명, 알레르기 유발물질, 같은 제조 시설 문구",
+      "urls": [
+        "https://www.110.go.kr/data/counselView.do?num=B03_668837",
+        "https://eiec.kdi.re.kr/policy/materialView.do?num=290317&type=A",
+        "https://www.law.go.kr/LSW/cgmExpcInfoP.do?cgmExpcDatSeq=2406627&mode=2&ofiClsCd=350123"
+      ],
+      "opened": [
+        "https://www.110.go.kr/data/counselView.do?num=B03_668837",
+        "https://eiec.kdi.re.kr/policy/materialView.do?num=290317&type=A",
+        "https://www.law.go.kr/LSW/cgmExpcInfoP.do?cgmExpcDatSeq=2406627&mode=2&ofiClsCd=350123"
+      ],
+      "retrieved": "2026-12-11",
+      "spec_ref": [
+        "K1"
+      ],
+      "synthetic": true,
+      "notes": "Cross-contact wording copies the K1 form \"…을 사용한 제품과 같은 제조 시설에서 제조하고 있습니다\". The product name is synthetic. Frame written by hand: ocr.engine is \"none\" because tesserocr and tessdata are not installed in this environment, so the per-line confidences are authored values, not OCR engine output, and the 0.6 threshold is reported as not_verified against a real engine."
+    },
+    "photos/barcode_c005.json": {
+      "imitates": "식품안전나라 C005 바코드연계제품정보 response ({\"C005\": {total_count, row, RESULT}}) for one barcode",
+      "urls": [
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C005",
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C002"
+      ],
+      "opened": [
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C005",
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C002"
+      ],
+      "retrieved": "2026-12-11",
+      "spec_ref": [
+        "K4"
+      ],
+      "synthetic": true,
+      "notes": "Field names BAR_CD, PRDLST_REPORT_NO, PRDLST_NM, PRDLST_DCNM, BSSH_NM, POG_DAYCNT as listed in K4; the field values are authored. Synthetic values only (합성 product, barcode 2000000000014 in the GS1 in-store range, never a company prefix); read from a file, no network call and no API key. The response carries no allergy box and no cross-contact wording."
+    },
+    "photos/barcode_c002.json": {
+      "imitates": "식품안전나라 C002 품목제조보고(원재료) response ({\"C002\": {total_count, row, RESULT}}) for one product report number",
+      "urls": [
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C005",
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C002"
+      ],
+      "opened": [
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C005",
+        "https://www.foodsafetykorea.go.kr/api/openApiInfo.do?svc_no=C002"
+      ],
+      "retrieved": "2026-12-11",
+      "spec_ref": [
+        "K4"
+      ],
+      "synthetic": true,
+      "notes": "Field names PRDLST_REPORT_NO, PRDLST_NM, RAWMTRL_NM (one comma-joined line), RAWMTRL_ORDNO as listed in K4; the field values are authored. Synthetic values only (합성 product, barcode 2000000000014 in the GS1 in-store range, never a company prefix); read from a file, no network call and no API key. The response carries no allergy box and no cross-contact wording."
+    }
+  }
+}

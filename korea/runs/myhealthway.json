@@ -1,0 +1,27 @@
+{
+  "build": {
+    "name": "workspace-d593e83a57c73059.js",
+    "sha256": "d593e83a57c730592f942094879b482aecb247bb16181935e8373fa17437b5fd"
+  },
+  "at": "2026-12-06T04:47:59.419Z",
+  "synthetic": true,
+  "initialPdfs": 3,
+  "localFhirResponses": 3,
+  "cancelledFirstPreviewSaved": 0,
+  "identifierMatch": 1,
+  "manualSameRecord": 1,
+  "newPathology": 1,
+  "caseCandidates": 2,
+  "afterFirstSave": 4,
+  "afterReview": 4,
+  "afterRepeat": 4,
+  "sourcePdfPageOpened": 1,
+  "originalResourceTypesInspected": [
+    "Procedure",
+    "DiagnosticReport"
+  ],
+  "otherCaseExcluded": true,
+  "reopenedBrowser": true,
+  "mobileWidth": 390,
+  "pageErrors": []
+}
