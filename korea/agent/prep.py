@@ -17,8 +17,10 @@ from .cards import QUESTION, CardRenderer
 from .model import Card, Citation, Decision, Fact, NoteItem, Profile, Source, Tree
 from .rules import CURRENT_PRESCRIPTION, NOT_AN_ALLERGY_NOW, document_medication_mentions, \
     screening_episodes
-from .verify import fingerprint
+from .sources._common import instruction_lines, lines_with_offsets
+from .verify import _on_instruction_line, fingerprint, item_problems
 
+MAX_MODEL_ITEMS = 12
 NOT_RELATED = ("calendar", "medication", "allergy", "device", "genetics")
 SECTIONS = (("schedule", "일정"), ("bring", "챙길 것"), ("ask_doctor", "의사에게 물을 것"), ("check", "확인할 기록"))
 _MOMENT_LINE = re.compile(r"^일시: .+$", re.MULTILINE)
@@ -195,3 +197,61 @@ def code_only_note(event_id: str, tree: Tree, profile: Profile, cards: CardRende
     a = ctx["appointment"]
     items = template_note(tree, a, ctx)
     return prep_decision(event_id, a, items, render_note(a, items, ctx["as_of"], cards), profile)
+
+
+def numbered_lines(source: Source) -> tuple[list[dict], int]:
+    """The non-empty lines of a source as {"n": 1-based line number, "line": verbatim}, instruction lines left out.
+    Returns the lines and how many instruction lines were removed. Numbers are the lines of the canonical text."""
+    hidden = {n for n, _, _ in instruction_lines(source.text)}
+    out = [{"n": n, "line": line} for n, (_, _, line) in enumerate(lines_with_offsets(source.text), 1)
+           if line.strip() and n not in hidden]
+    return out, len(hidden)
+
+
+def check_note(raw: list[dict], tree: Tree, a: Appointment) -> tuple[list[NoteItem], list[str]]:
+    """Code items first, then the model items that pass: a valid section, citations verbatim and not on an instruction
+    line, no sentence problem, `ask_doctor` as a question, `schedule` citing the appointment. A failing item is dropped
+    with `item:<i>:<code>` for each reason. The caller holds the note when no model or code schedule item remains."""
+    kept: list[NoteItem] = []
+    dropped: list[str] = []
+    sections = {s for s, _ in SECTIONS}
+    for i, item in enumerate(raw):
+        problems: list[str] = []
+        section = item.get("section") if isinstance(item, dict) else None
+        text = item.get("text") if isinstance(item, dict) else None
+        cites = item.get("citations") if isinstance(item, dict) else None
+        if i >= MAX_MODEL_ITEMS:
+            problems.append("too_many_items")
+        if section not in sections:
+            problems.append("bad_section")
+        if not isinstance(text, str) or not text.strip():
+            problems.append("empty_text")
+        if not isinstance(cites, list) or not cites:
+            problems.append("no_citation")
+        if problems:
+            dropped += [f"item:{i}:{p}" for p in problems]
+            continue
+        good: list[Citation] = []
+        for c in cites:
+            source = tree.source(str(c.get("source_id", ""))) if isinstance(c, dict) else None
+            quote = str(c.get("quote", "")) if isinstance(c, dict) else ""
+            if source is None:
+                problems.append("citation_unknown_source")
+            elif not quote.strip() or quote not in source.text:
+                problems.append("citation_not_verbatim")
+            elif _on_instruction_line(source.text, quote):
+                problems.append("citation_on_instruction_line")
+            else:
+                good.append(Citation(source.source_id, quote))
+        text = text.strip()
+        if not problems:
+            problems += item_problems(text, [c.quote for c in good])
+            if section == "ask_doctor" and not text.endswith("?"):
+                problems.append("ask_not_question")
+            if section == "schedule" and not any(c.source_id == a.source_id for c in good):
+                problems.append("schedule_not_appointment")
+        if problems:
+            dropped += [f"item:{i}:{p}" for p in dict.fromkeys(problems)]
+        else:
+            kept.append(NoteItem(section, tuple(good), text, "model"))
+    return code_items(tree, a) + kept, dropped

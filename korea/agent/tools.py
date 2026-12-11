@@ -20,7 +20,7 @@ from typing import Annotated, Any, Callable, Literal
 from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, Field, ValidationError
 
-from . import rules
+from . import prep, rules
 from .model import (AGENT_REASONS, ASK_REASONS, Citation, Episode, Event, Match, Profile, Proposal, Source, Tree,
                     UpsertResult)
 from .proposals import check_proposal
@@ -328,3 +328,105 @@ def make_tools(tree: Tree, profile: Profile, event: Event, ctx: dict) -> list[Ba
     if profile.channel == "kakao":
         offered.append(draft_kakao_memo)
     return offered
+
+
+class NoteItemArg(BaseModel):
+    section: Literal["schedule", "bring", "ask_doctor", "check"]
+    citations: list[CitationArg]
+    text: Annotated[str, Field(max_length=120)]
+
+
+def make_prep_tools(view: ReadOnlyTree, profile: Profile, event: Event, ctx: dict) -> list[BaseTool]:
+    """Read-only tools for the visit-prep agent: numbered lines with instruction lines removed, never raw text. The
+    only final tool records the note items into ctx["note_items"]; check_note judges them afterwards."""
+    view = view if isinstance(view, ReadOnlyTree) else ReadOnlyTree(view)
+
+    def appointment_dict(a: prep.Appointment) -> dict:
+        return {"source_id": a.source_id, "title": a.title, "day": a.day, "time": a.time, "issuer": a.issuer,
+                "quote": a.quote}
+
+    @tool
+    def upcoming_appointments() -> str:
+        """오늘부터 준비 기간 안에 있는 예약(취소 제외)과 일시를 인쇄한 줄을 돌려준다.
+        Return the bookings in the prep window and the line that prints each moment."""
+        found = prep.upcoming_appointments(view, str(ctx.get("today") or ""), profile.prep_days)
+        return untrusted_json([appointment_dict(a) for a in found])
+
+    @tool
+    def recorded_prescriptions() -> str:
+        """기록된 처방(약 이름, 상태, 발행일)과 인용할 수 있는 줄을 돌려준다. 현재 복용 여부가 아니라 기록이다.
+        Return prescription records (title, status, 발행일) with a citable quote; a record, not what is taken now."""
+        out = []
+        for s in view.sources("medication"):
+            c = prep._fact_cite(s, "med.ingredient", "med.product")
+            out.append({"source_id": s.source_id, "title": s.title, "status": s.status, "발행일": s.recorded_day,
+                        "quote": c.quote if c is not None else ""})
+        return untrusted_json(out)
+
+    @tool
+    def allergy_records() -> str:
+        """알레르기 기록(물질, 상태)과 인용할 수 있는 줄을 돌려준다. Return allergy records with a citable quote."""
+        out = []
+        for s in view.sources("allergy"):
+            if s.status in rules.NOT_AN_ALLERGY_NOW:
+                continue
+            for f in s.facts:
+                if f.key == "allergy.substance":
+                    out.append({"source_id": s.source_id, "substance": f.value, "status": s.status,
+                                "quote": f.quote.text})
+        return untrusted_json(out)
+
+    @tool
+    def related_documents(source_id: str) -> str:
+        """이 진료와 관련된 문서를 줄 번호와 함께 돌려준다. 예약의 source_id를 주면 관련 문서 전부, 관련 문서의 source_id를
+        주면 그 문서 하나. 지시문으로 보이는 줄은 빼고 개수만 알린다. 줄은 글자 그대로 인용한다.
+        Return related documents as numbered lines. Pass the appointment id for all of them, or one related document's
+        id. Instruction-like lines are removed and counted; quote lines verbatim."""
+        a: prep.Appointment = ctx["appointment"]
+        related = {s.source_id: s for s in ctx.get("related", [])}
+        if source_id == a.source_id:
+            docs = list(related.values())
+        elif source_id in related:
+            docs = [related[source_id]]
+        else:
+            return untrusted_json({"error": "not a related document of this appointment"})
+        out = []
+        for d in docs:
+            s = view.source(d.source_id) or d
+            lines, hidden = prep.numbered_lines(s)
+            doc = {"source_id": s.source_id, "title": s.title, "issuer": s.issuer, "recorded_day": s.recorded_day,
+                   "lines": lines}
+            if hidden:
+                doc["note"] = f"지시문으로 보이는 줄 {hidden}개 제외"
+            out.append(doc)
+        return untrusted_json(out)
+
+    @tool
+    def earlier_cards() -> str:
+        """이전에 검증을 통과해 알린 카드(act/ask)의 사유, 제목, 다음 할 일, 승인 상태를 돌려준다.
+        Return earlier verified act/ask cards: reason, title, next step, approval."""
+        out = []
+        for row in view.decisions():
+            d = row["decision"]
+            card = d.get("card") or {}
+            if d.get("decision") in ("act", "ask") and d.get("verified") and card:
+                out.append({"event_id": d["event_id"], "reason_code": d["reason_code"], "title": card.get("title", ""),
+                            "next_step": card.get("next_step", ""), "approval": d.get("approval", "")})
+        return untrusted_json(out)
+
+    @tool
+    def submit_prep_note(items: Annotated[list[NoteItemArg], Field(max_length=12)]) -> str:
+        """준비 노트 항목(12개 이하)을 정확히 한 번 제출한다(부작용 없음). 항목은 section(schedule, bring, ask_doctor,
+        check), citations(줄을 글자 그대로), text(120자 이하). ask_doctor는 물음표로 끝나고, schedule은 예약 기록을
+        인용한다. 코드가 처방·알레르기 항목을 따로 넣고 모든 인용을 검사한다.
+        Submit the note items exactly once (no side effect). Code adds the prescription and allergy items itself and
+        checks every quote."""
+        if "note_items" in ctx:
+            return _dump({"error": "already submitted; the first submission is kept"})
+        ctx["note_items"] = [{"section": i.section, "citations": citation_dicts(i.citations), "text": i.text}
+                             for i in items]
+        return _dump({"ok": True, "note": "recorded; code checks every item and may drop some"})
+
+    shared = [t for t in make_tools(view, profile, event, ctx) if t.name in ("screening_status", "search_records")]
+    return [upcoming_appointments, recorded_prescriptions, allergy_records, related_documents, earlier_cards,
+            *shared, submit_prep_note]
