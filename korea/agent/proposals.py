@@ -16,8 +16,9 @@ from .sources._common import printed_day
 _FULL_DATE = re.compile(r"(?<!\d)(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})(?!\d)")
 _SLASH_DATE = re.compile(r"(?<![\d/.])(\d{1,2})/(\d{1,2})(?![\d/])")
 _KOREAN_DATE = re.compile(r"(?<!\d)(\d{1,2})\s*월\s*(\d{1,2})\s*일")
-_COLON_TIME = re.compile(r"(?<![\d:])(\d{1,2}):(\d{2})(?![\d:])")
-_KOREAN_TIME = re.compile(r"(오전|오후)?\s*(?<!\d)(\d{1,2})\s*시(?:\s*(\d{1,2})\s*분)?")
+_COLON_TIME = re.compile(r"(오전|오후)?\s*(?<![\d:])(\d{1,2}):(\d{2})(?![\d:])")
+# "N시" is a clock time only when it is not "N시간" (a duration) or "N시 간…" (the hour is a word's start)
+_KOREAN_TIME = re.compile(r"(오전|오후)?\s*(?<!\d)(\d{1,2})\s*시(?!\s*간)(?:\s*(\d{1,2})\s*분)?")
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _TIME = re.compile(r"\d{2}:\d{2}")
 _VISIT_DAY = re.compile(r"(?m)^\s*(?:진료일|작성일)\s*[:：]?\s*(.*)$")
@@ -51,17 +52,15 @@ def printed_moments(quote: str, default_year: int) -> list[tuple[str, str]]:
                 dates.append((m.start(), m.end(), day))
     dates.sort()
     times: list[tuple[int, str]] = []
-    for m in _COLON_TIME.finditer(quote):
-        if at := _clock(int(m.group(1)), int(m.group(2))):
-            times.append((m.start(), at))
-    for m in _KOREAN_TIME.finditer(quote):
-        hour = int(m.group(2))
-        if m.group(1) == "오후" and hour < 12:
-            hour += 12
-        elif m.group(1) == "오전" and hour == 12:
-            hour = 0
-        if at := _clock(hour, int(m.group(3) or 0)):
-            times.append((m.start(), at))
+    for rx in (_COLON_TIME, _KOREAN_TIME):
+        for m in rx.finditer(quote):
+            hour = int(m.group(2))
+            if m.group(1) == "오후" and hour < 12:
+                hour += 12
+            elif m.group(1) == "오전" and hour == 12:
+                hour = 0
+            if at := _clock(hour, int(m.group(3) or 0)):
+                times.append((m.start(), at))
     times.sort()
     out = []
     for i, (_, end, day) in enumerate(dates):
