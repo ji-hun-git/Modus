@@ -190,6 +190,24 @@ class QueryItem:
 
 
 @dataclass(frozen=True)
+class DateMismatch:
+    """An instruction sheet that prints one exam day while the person's own booking from the same issuer has another: the
+    two days (YYYY-MM-DD) and the two verbatim lines (the sheet's moment line, the booking's moment line)."""
+    sheet_day: str
+    booking_day: str
+    sheet: Citation
+    booking: Citation
+
+    @property
+    def text(self) -> str:
+        return f"안내문 날짜 {int(self.sheet_day[5:7])}/{int(self.sheet_day[8:10])}, 예약 {int(self.booking_day[5:7])}/{int(self.booking_day[8:10])}"
+
+    @property
+    def citations(self) -> tuple[Citation, Citation]:
+        return (self.sheet, self.booking)
+
+
+@dataclass(frozen=True)
 class QueryAnswer:
     place: str
     place_type: str
@@ -199,6 +217,8 @@ class QueryAnswer:
     unreadable_lines: int = 0
     barcode_note: bool = False       # a barcode response's raw-material line was joined to an item's printed lines
     uncompared_allergies: tuple[str, ...] = ()   # recorded allergies (as written) that carry no code, so no line was compared with them
+    date_mismatch: tuple[DateMismatch, ...] = ()   # instruction sheets whose printed exam day is not the day of the person's own booking
+    unread_instruction_lines: int = 0            # instruction sentences naming a prep food or a time that code read into no clause
 
 
 @dataclass(frozen=True)

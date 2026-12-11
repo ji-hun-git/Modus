@@ -853,3 +853,19 @@ def test_phone_bodies_mark_the_agents_sentences_and_only_those(tmp_path):
     paragraphs = {i.name: p for i, p in zip(d.query.items, phone_body(d.query, cards).split("\n\n"))}
     assert paragraphs["김밥"].startswith("추정 김밥: 메뉴 이름으로 보아 김이 들어갈 수 있음(표시 없음, 에이전트 추정) (에이전트 문장) ")
     assert [n for n, p in paragraphs.items() if MODEL_MARK in p] == ["김밥"]
+
+
+def test_a_moved_booking_is_said_on_the_phone_and_survives_the_stored_json(tmp_path):
+    from korea.agent.tests.test_glasses import _move_booking
+    pipe = persona_pipeline(tmp_path)
+    run_events(pipe, list(HOLD_BASE))
+    _move_booking(pipe.tree, tmp_path)
+    (d,) = run_more(pipe, [chat("q1", "2026-11-26T19:00:00+09:00", BUNSIK)])
+    assert (d.decision, d.reason_code, d.verified) == ("act", "query_answer", True)
+    (m,) = d.query.date_mismatch
+    assert m.text == "안내문 날짜 11/20, 예약 11/27" and [c.quote for c in m.citations] == [
+        "검사 예정일: 2026-11-20 14:00", "일시: 2026-11-27 14:00–15:00 (KST)"]
+    assert not [i for i in d.query.items if i.state == "instruction_window"]
+    assert m.text in d.card.body and "검사 예정일: 2026-11-20 14:00" in d.card.body
+    assert decision_from_dict(dataclasses.asdict(d)).query.date_mismatch == d.query.date_mismatch
+    assert answer_problems(d.query, pipe.tree) == []

@@ -22,6 +22,7 @@ from .rules import CURRENT_PRESCRIPTION, NOT_AN_ALLERGY_NOW, document_medication
     screening_episodes
 from .sources._common import instruction_lines, lines_with_offsets
 from .verify import _on_instruction_line, ask_problems, fingerprint, item_problems, without_contacts
+from .windows import date_mismatches
 
 MAX_MODEL_ITEMS = 12
 PROPOSAL_PREFIX = "agent-proposal:"
@@ -137,12 +138,16 @@ def _fact_cite(source: Source, *keys: str) -> Citation | None:
 
 
 def code_items(tree: Tree, a: Appointment) -> list[NoteItem]:
-    """The schedule item and every recorded prescription and allergy, written by code from the record lines."""
+    """The schedule item, a check item for each instruction sheet whose printed exam day is not this booking's, and every
+    recorded prescription and allergy, written by code from the record lines."""
     source = tree.source(a.source_id)
     cites = [Citation(a.source_id, a.quote)]
     if source is not None and (line := _fact_cite(source, "calendar.appointment")) is not None and line not in cites:
         cites.append(line)  # the printed title, beside the line that prints the moment
     items = [NoteItem("schedule", tuple(cites), f"{a.title}, {a.day} {a.time}".strip(), "code")]
+    for m in date_mismatches(tree):     # an instruction sheet that prints another day than this booking: both lines, side by side
+        if m.booking.source_id == a.source_id:
+            items.append(NoteItem("check", m.citations, m.text, "code"))
     for s in tree.sources("medication"):
         if s.status in CURRENT_PRESCRIPTION and (c := _fact_cite(s, "med.ingredient", "med.product")) is not None:
             name = next((f.value for f in s.facts if f.quote.text == c.quote and f.value), "") or s.title

@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from korea.agent.glasses import (Frame, _PRICE, _hit, check_guess, code_states, guess_item, frame_source, josa_iga, load_frame, menu_items, photo_kind)
+from korea.agent.cards import CardRenderer
+from korea.agent.glasses import (Frame, _PRICE, _hit, check_guess, code_states, guess_item, frame_source, hud_lines, josa_iga, load_frame, menu_items, phone_body, photo_kind)
 from korea.agent.lexicon import GLASSES_BANNED
 from korea.agent.glasses import answer_problems
 from korea.agent.model import Citation, QueryAnswer, QueryItem
@@ -18,7 +19,7 @@ from korea.agent.pipeline import decision_from_dict
 import dataclasses
 from korea.agent.windows import active
 from korea.agent.sources.foodsafety import parse_c002, parse_c005, response_source
-from korea.agent.tests.helpers import EVAL_FIXTURES, PERSONA, persona_pipeline, run_events, trace
+from korea.agent.tests.helpers import EVAL_FIXTURES, PERSONA, instruction_sheet, persona_pipeline, run_events, trace
 
 PHOTOS = PERSONA / "photos"
 EVAL_PHOTOS = EVAL_FIXTURES / "photos"
@@ -729,3 +730,121 @@ def test_the_photo_names_every_match_of_a_label(tmp_path):
     assert "표시된 '땅콩'" in item.basis and "혼입 표시: 땅콩" not in item.basis       # a declared allergen is never shown only as 혼입
     [item] = photo_items(note_tree(tmp_path, "땅콩, 호두"), [*lines[:2], lines[3]])
     assert item.state == "may_contain" and "'땅콩'" in item.basis and "'호두'" in item.basis
+
+
+# ---- R56-R59: instruction windows per segment, on the booking, in real time forms ---------------------------------------
+SHEET_AT = "2026-11-10T09:00:00+09:00"
+SAMPLE = "2026-11-19T12:30:00+09:00"
+
+
+def sheet_tree(*sentences, **kw):
+    """An in-memory tree holding one synthetic instruction sheet (exam 2026-11-20 14:00 unless `exam` says otherwise)."""
+    from korea.agent.tree import open_tree
+    tree = open_tree(":memory:")
+    tree.upsert(instruction_sheet(*sentences, **kw), SHEET_AT)
+    return tree
+
+
+def bunsik_items(tree, at):
+    f = load_frame(PHOTOS / "bunsik_menu.json")
+    src = frame_source(f, photo_kind(f))
+    tree.upsert(src, at)
+    return code_states(f, "restaurant", src, tree, datetime.fromisoformat(at))[0]
+
+
+def test_forbidden_food_is_never_instruction_suggests():
+    items = {i.name: i for i in bunsik_items(sheet_tree("검사 전날에는 흑미, 김은 먹지 말고 흰죽을 드세요."), SAMPLE)}
+    assert items["흑미 주먹밥"].state == "instruction_window"
+    assert items["흰죽"].state == "instruction_suggests"
+    assert not any(line.startswith("· 흑미") for line in hud_lines(list(items.values())))
+    # the mirror case: what the sheet tells the person to eat is not restricted
+    items = {i.name: i for i in bunsik_items(sheet_tree("검사 전날에는 김·미역 같은 해조류는 피하시고 흰죽이나 미음을 드십시오."), SAMPLE)}
+    assert items["흰죽"].state == "instruction_suggests" and items["흑미 주먹밥"].state == "no_overlap_printed"
+
+
+def test_only_window_needs_every_token_allowed():
+    names = ["맑은 곰탕", "맑은 순두부", "물 냉면", "물냉면", "떡볶이", "물", "맑은 음료"]
+    lines = ["합성 식당 메뉴", *(f"{n} 9,000" for n in names)]
+    got = {i.name: i.state for i in photo_items(sheet_tree("검사 전날 18시부터는 물이나 맑은 음료만 드실 수 있습니다."),
+                                                lines, at="2026-11-19T19:00:00+09:00")}
+    assert [got[n] for n in names[:5]] == ["instruction_window"] * 5
+    assert got["물"] == got["맑은 음료"] == "no_overlap_printed"      # every token of the name is an allowed word
+
+
+def _move_booking(tree, tmp_path, frm="20261120T140000", to="20261127T140000", end=("20261120T150000", "20261127T150000")):
+    from korea.agent.sources import load_any
+    ics = (PERSONA / "calendar.ics").read_text(encoding="utf-8")
+    moved = ics.replace(frm, to).replace(*end).replace("SEQUENCE:0", "SEQUENCE:1") \
+               .replace("LAST-MODIFIED:20261105T030000Z", "LAST-MODIFIED:20261112T030000Z")
+    path = Path(tmp_path) / f"calendar{next(_REPLAYS)}.ics"
+    path.write_text(moved, encoding="utf-8")
+    [src] = load_any(path)
+    assert tree.upsert(src, "2026-11-12T12:00:00+09:00").state == "revision"
+
+
+def test_moved_booking_moves_or_flags_the_windows(tmp_path):
+    from korea.agent.windows import date_mismatches
+    tree = persona_tree(("e00", "e03", "e04"), tmp_path)
+    _move_booking(tree, tmp_path)
+    at = "2026-11-26T19:00:00+09:00"
+    items = bunsik_items(tree, at)
+    [flag] = date_mismatches(tree, datetime.fromisoformat(at))
+    assert flag.text == "안내문 날짜 11/20, 예약 11/27"
+    assert (flag.sheet.quote, flag.booking.quote) == ("검사 예정일: 2026-11-20 14:00", "일시: 2026-11-27 14:00–15:00 (KST)")
+    assert all(c.quote in tree.source(c.source_id).text for c in flag.citations)
+    assert not [i for i in items if i.state == "instruction_window"]      # nothing is read against a day the person no longer has
+    answer = QueryAnswer("합성 분식", "restaurant", tuple(items), hud_lines(items), date_mismatch=(flag,))
+    body = phone_body(answer, CardRenderer(tree))
+    assert flag.text in body and flag.sheet.quote in body and flag.booking.quote in body
+    assert answer_problems(answer, tree) == []
+    assert date_mismatches(tree, datetime.fromisoformat("2026-11-28T09:00:00+09:00")) == []     # both days have passed
+
+
+def test_the_booking_time_anchors_the_windows(tmp_path):
+    tree = persona_tree(("e00", "e03", "e04"), tmp_path)
+    _move_booking(tree, tmp_path, "T140000", "T153000", ("T150000", "T160000"))
+    only = [c for c in active(tree, datetime.fromisoformat("2026-11-19T19:00:00+09:00")) if c.direction == "only"]
+    assert [c.end.isoformat()[:16] for c in only] == ["2026-11-20T15:30"]
+
+
+def test_a_booking_on_the_printed_day_leaves_the_sheet_alone(tmp_path):
+    from korea.agent.windows import date_mismatches
+    tree = persona_tree(("e00", "e03", "e04"), tmp_path)
+    assert date_mismatches(tree) == []
+    assert [c.direction for c in active(tree, datetime.fromisoformat("2026-11-19T19:00:00+09:00"))] == ["restrict", "suggest", "only"]
+
+
+def test_unread_instruction_sentence_is_counted(tmp_path):
+    from korea.agent.windows import unread_sentences
+    at = datetime.fromisoformat(SAMPLE)
+    tree = sheet_tree("검사 전날 6시부터는 물만 드실 수 있습니다.", "검사 3일 전부터 김은 피해 주십시오.",
+                      "검사 4시간 전부터 금식하십시오.", "보호자와 함께 오십시오.", "수박은 피해 주십시오.")
+    assert unread_sentences(tree, at) == 3          # a bare hour, an unread time form, a food with no time; the plain sentence is not counted
+    assert unread_sentences(persona_tree(("e00", "e03", "e04"), tmp_path), at) == 0
+    assert unread_sentences(tree, datetime.fromisoformat("2026-11-21T09:00:00+09:00")) == 0      # the exam has passed
+    answer = QueryAnswer("합성", "restaurant", (), (), unread_instruction_lines=3)
+    assert "안내문 문장 3개는 기간을 읽지 못했습니다." in phone_body(answer, CardRenderer(tree))
+    assert "기간을 읽지 못했습니다" not in phone_body(QueryAnswer("합성", "restaurant", (), ()), CardRenderer(tree))
+
+
+def two_sheets(second, tmp_path=None):
+    from korea.agent.tree import open_tree
+    tree = open_tree(":memory:")
+    tree.upsert(instruction_sheet("검사 전날 18시부터는 물이나 맑은 음료만 드실 수 있습니다.", sid="file:sheet-a#1"), SHEET_AT)
+    tree.upsert(instruction_sheet(second, sid="file:sheet-b#1"), SHEET_AT)
+    return tree
+
+
+def test_disagreeing_instruction_sheets_are_both_quoted():
+    a, b = "검사 전날 18시부터는 물이나 맑은 음료만 드실 수 있습니다.", "검사 전날 점심부터 흰죽을 드시되 19시까지만 드십시오."
+    [item] = photo_items(two_sheets(b), ["합성 분식 메뉴", "흰죽 4,000"], at="2026-11-19T18:30:00+09:00")
+    assert item.state == "instruction_window"                     # the more restrictive reading shows
+    assert item.basis == f"안내문끼리 다릅니다: '{a}' / '{b}'"
+    assert [c.quote for c in item.citations] == ["흰죽 4,000", a, b]
+    # two sheets that say the same stay one quote
+    [item] = photo_items(two_sheets(a), ["합성 분식 메뉴", "흰죽 4,000"], at="2026-11-19T18:30:00+09:00")
+    assert item.basis == f"안내문: '{a}'" and [c.quote for c in item.citations] == ["흰죽 4,000", a]
+    # two suggestions against a restriction: the restriction shows, both are quoted
+    c = "검사 전날에는 흰죽을 드세요."
+    [item] = photo_items(two_sheets(c), ["합성 분식 메뉴", "흰죽 4,000"], at="2026-11-19T12:30:00+09:00")
+    assert item.state == "instruction_suggests" and item.basis == f"안내문: '{c}'"

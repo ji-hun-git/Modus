@@ -22,7 +22,7 @@ ALLOWED_DRINKS = ("물", "맑은", "음료")
 # [K5] sentence endings in the KDCA guide and in the other hospitals' guides it is compared with (Severance
 # https://sev.severance.healthcare/sev/patient-carer/appointment/checkup/health-ready02.do , Seoul Asan
 # https://www.amc.seoul.kr/asan/healthinfo/management/managementDetail.do?managementId=45 for 금식).
-RESTRICT = ("피해", "피하", "드시지 마", "금지", "삼가")
+RESTRICT = ("피해", "피하", "드시지 마", "금지", "삼가", "먹지 마", "먹지 말", "드시지 말", "드시면 안", "섭취하지 마", "섭취하지 말")
 ONLY = ("만 드실 수", "만 드십시오", "만 드세요")
 FAST = ("금식",)
 SUGGEST = ("드십시오", "드세요", "드시되", "가볍게")

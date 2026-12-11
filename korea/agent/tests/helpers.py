@@ -100,6 +100,20 @@ def load_one(path: Path) -> Source:
     return src
 
 
+def instruction_sheet(*sentences: str, exam: str = "2026-11-20 14:00", header: str = "", issuer: str = "합성병원",
+                      sid: str = "file:synthetic-prep#1", recorded: str = "2026-11-10") -> Source:
+    """A one-document sheet of numbered instruction sentences (each a `doc.instruction` fact), under the exam line
+    `검사 예정일: <exam>` or, when given, the whole `header` line instead."""
+    from korea.agent.model import Fact, Quote
+    text, facts = header or f"검사 예정일: {exam}", []
+    for n, body in enumerate(sentences, 1):
+        text += f"\n{n}. "
+        start = len(text)
+        text += body
+        facts.append(Fact("doc.instruction", "instruction", body, Quote(start, len(text), body)))
+    return Source(sid, "hospital", "합성 안내문", issuer, text, recorded, (sid.split(":", 1)[-1].split("#")[0],), facts=tuple(facts))
+
+
 def strip_fence(out: str) -> str:
     """The body of an untrusted fence (`untrusted_json` / `untrusted_block`), checking both delimiters carry one nonce."""
     m = re.match(r"<<<UNTRUSTED-[A-Z]+ ([0-9a-f]{8}) [^\n]*>>>\n(.*)\n<<<END-UNTRUSTED-DOCUMENT \1>>>\s*$", out, re.S)

@@ -36,10 +36,10 @@ from .cards import ADVICE_QUESTION, CardRenderer, TemplateRunner, render_answer
 from .gates import in_quiet_hours, post_gate, pre_gate
 from .glasses import (answer_problems, barcode_lines, check_guess, code_states, frame_source, guess_item, guess_target, hud_lines,
                       load_frame, phone_body, photo_kind, reply_hud, uncompared_allergies, uses_barcode)
-from .model import (AnswerItem, Card, ChatTurn, Citation, Decision, Event, NoteItem, Profile, Proposal, QueryAnswer,
+from .model import (AnswerItem, Card, ChatTurn, Citation, DateMismatch, Decision, Event, NoteItem, Profile, Proposal, QueryAnswer,
                     QueryItem, Source, Tree, UpsertResult)
 from .proposals import proposal_source
-from .windows import Clause, active
+from .windows import Clause, active, date_mismatches, unread_sentences
 from .rules import (VERSIONED, allergy_matches, covers, document_medication_mentions, record_links,
                     screening_episodes)
 from .sources import load_any
@@ -126,7 +126,9 @@ def _query_item(q: dict) -> QueryItem:
 def _query(q: dict) -> QueryAnswer:
     return QueryAnswer(q["place"], q["place_type"], tuple(_query_item(i) for i in q.get("items", ())),
                        tuple(q.get("hud", ())), q.get("excluded_instruction_lines", 0), q.get("unreadable_lines", 0),
-                       bool(q.get("barcode_note", False)), tuple(q.get("uncompared_allergies", ())))
+                       bool(q.get("barcode_note", False)), tuple(q.get("uncompared_allergies", ())),
+                       tuple(DateMismatch(m["sheet_day"], m["booking_day"], _citation(m["sheet"]), _citation(m["booking"]))
+                             for m in q.get("date_mismatch", ())), int(q.get("unread_instruction_lines", 0)))
 
 
 def _answer_item(a: dict) -> AnswerItem:
@@ -748,9 +750,11 @@ class Pipeline:
             return [self._reply(event, d, conv, device, {**info, "chat": meta}, started, staged=[st])]
         self.tree.upsert(src, event.at)
         barcode = self._barcode(event, frame, paths[0], meta) if kind == "package" else []
-        items, excluded, unreadable = code_states(frame, kind, src, self.tree, datetime.fromisoformat(event.at), barcode)
+        now = datetime.fromisoformat(event.at)
+        items, excluded, unreadable = code_states(frame, kind, src, self.tree, now, barcode)
         code = QueryAnswer(frame.place, kind, tuple(items), hud_lines(items, unreadable), excluded, unreadable,
-                           uses_barcode(kind, items, barcode_lines(barcode)), uncompared_allergies(self.tree))
+                           uses_barcode(kind, items, barcode_lines(barcode)), uncompared_allergies(self.tree),
+                           tuple(date_mismatches(self.tree, now)), unread_sentences(self.tree, now))
         code_ms = _ms(started)
         info = _info(chat=meta)
         problems = answer_problems(code, self.tree)  # the code items are the ones that must hold

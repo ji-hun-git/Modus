@@ -934,3 +934,18 @@ def test_note_lists_every_allergy_record(tmp_path):
     [a] = upcoming_appointments(pipe.tree, "2026-11-17", 3)
     check = [i.text for i in code_items(pipe.tree, a) if i.section == "check"]
     assert "알레르기 기록: 갑각류(새우, 게)" in check
+
+
+def test_a_booking_that_differs_from_the_sheet_adds_a_check_item_quoting_both_lines(tmp_path):
+    pipe = persona_pipeline(tmp_path)
+    (first,) = notes(run_events(pipe, UNTIL_E15)[SUBJECT])
+    assert not any("안내문 날짜" in i.text for i in first.note)         # booking and sheet agree: nothing to say
+    write_calendar(pipe, {"DTSTART;TZID=Asia/Seoul:20261120T140000": "DTSTART;TZID=Asia/Seoul:20261127T140000",
+                          "DTEND;TZID=Asia/Seoul:20261120T150000": "DTEND;TZID=Asia/Seoul:20261127T150000"})
+    out = run_more(pipe, [calendar_changed("c1", "2026-11-17T12:00:00+09:00"), clock("c2", "2026-11-24T09:00:00+09:00")])
+    (second,) = notes(out)
+    (item,) = [i for i in second.note if "안내문 날짜" in i.text]
+    assert (item.section, item.origin, item.text) == ("check", "code", "안내문 날짜 11/20, 예약 11/27")
+    assert [c.quote for c in item.citations] == ["검사 예정일: 2026-11-20 14:00", "일시: 2026-11-27 14:00–15:00 (KST)"]
+    assert "검사 예정일: 2026-11-20 14:00" in second.card.body and "일시: 2026-11-27 14:00–15:00 (KST)" in second.card.body
+    assert second.verified

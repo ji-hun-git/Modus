@@ -331,16 +331,33 @@ def code_states(f: Frame, kind: str, src: Source, tree: Tree, at: datetime,
             continue
         toks = [t for n in own for t in tokens(texts[n])]
         named = lambda c: any(norm(t, c.foods) in c.foods for t in toks)
-        clause = next((c for c in clauses if c.direction == "restrict" and named(c)), None)             or next((c for c in clauses if c.direction == "only" and not named(c)), None)
-        state = "instruction_window"
-        if clause is None:
-            state, clause = "instruction_suggests", next((c for c in clauses if c.direction == "suggest" and named(c)), None)
+        # an `only` clause (clear liquids only, fast) holds for the item unless every token of its own name is an allowed word
+        name_tokens = tokens(m.name)
+        outside = lambda c: not (c.foods and name_tokens and all(norm(t, c.foods) in c.foods for t in name_tokens))
+        # per instruction sheet, the clause that holds for this item: a restriction naming it, else an `only` window it is outside of,
+        # else a suggestion naming it; a window beats a suggestion within one sheet
+        found: list[Clause] = []
+        for sid in dict.fromkeys(c.source_id for c in clauses):
+            mine = [c for c in clauses if c.source_id == sid]
+            pick = (next((c for c in mine if c.direction == "restrict" and named(c)), None)
+                    or next((c for c in mine if c.direction == "only" and outside(c)), None)
+                    or next((c for c in mine if c.direction == "suggest" and named(c)), None))
+            if pick is not None:
+                found.append(pick)
+        clause = found[0] if found else None
+        state = "instruction_suggests" if found and all(c.direction == "suggest" for c in found) else "instruction_window"
+        # sheets that hold different things for the item (another direction or another window) are all quoted; the window shows
+        disagree = len({(c.direction, c.start, c.end) for c in found}) > 1
         if clause is None and kind == "package" and lost:
             items.append(QueryItem(m.name, m.line, "unreadable", (), "표시 줄 일부를 읽지 못했습니다"))
         elif clause is None and kind == "restaurant" and lost_origin:
             items.append(QueryItem(m.name, m.line, "unreadable", (), "원산지 표시 줄 일부를 읽지 못했습니다"))
         elif clause is None:
             items.append(QueryItem(m.name, m.line, "no_overlap_printed", (cite(m.line),), _NO_OVERLAP))
+        elif disagree:
+            quotes = list(dict.fromkeys(c.quote for c in found))
+            items.append(QueryItem(m.name, m.line, state, (cite(m.line), *(Citation(c.source_id, c.quote) for c in found)),
+                                   "안내문끼리 다릅니다: " + " / ".join(f"'{q}'" for q in quotes)))
         else:
             items.append(QueryItem(m.name, m.line, state, (cite(m.line), Citation(clause.source_id, clause.quote)),
                                    f"안내문: '{clause.quote}'"))
@@ -486,8 +503,11 @@ def phone_body(answer: QueryAnswer, cards: CardRenderer) -> str:
         mark = MODEL_MARK if i.origin == "model" else ""
         parts = [f"{STATE_LABEL[i.state]} {i.name}: {i.basis}{mark}", *(cards.said(c) for c in i.citations)]
         paragraphs.append(" ".join(parts + ([i.next_step] if i.next_step else [])))
-    notes = ([NOTE] if answer.barcode_note else []) + ([f"지시문으로 보이는 줄 {answer.excluded_instruction_lines}개 제외"] if answer.excluded_instruction_lines else []) + \
-            ([f"읽을 수 없는 줄 {answer.unreadable_lines}개"] if answer.unreadable_lines else []) + \
+    notes = [" ".join([f"{m.text}.", *(cards.said(c) for c in m.citations)]) for m in answer.date_mismatch]
+    notes += [f"안내문 문장 {answer.unread_instruction_lines}개는 기간을 읽지 못했습니다."] if answer.unread_instruction_lines else []
+    notes += ([NOTE] if answer.barcode_note else []) + \
+             ([f"지시문으로 보이는 줄 {answer.excluded_instruction_lines}개 제외"] if answer.excluded_instruction_lines else []) + \
+             ([f"읽을 수 없는 줄 {answer.unreadable_lines}개"] if answer.unreadable_lines else []) + \
             [f"기록된 알레르기 '{text}'{josa(text, '은', '는')} 대조 낱말이 아니어서 코드로 대조하지 못했습니다." for text in answer.uncompared_allergies]
     return "\n\n".join(paragraphs) + ("\n" if paragraphs and notes else "") + "\n".join(notes)
 
@@ -498,22 +518,22 @@ def answer_problems(answer: QueryAnswer, tree: Tree) -> list[str]:
     or that advises, reassures or diagnoses."""
     out: list[str] = []
     quotes: list[str] = []
-    for i in answer.items:
-        for c in i.citations:
-            src = tree.source(c.source_id)
-            if src is None or not c.quote or c.quote not in src.text:
-                out.append(f"citation_not_verbatim:{c.source_id}")
-            elif _on_instruction_line(src.text, c.quote):
-                out.append(f"citation_on_instruction_line:{c.source_id}")
-            else:
-                quotes.append(c.quote)
+    cited = [c for i in answer.items for c in i.citations] + [c for m in answer.date_mismatch for c in m.citations]
+    for c in cited:
+        src = tree.source(c.source_id)
+        if src is None or not c.quote or c.quote not in src.text:
+            out.append(f"citation_not_verbatim:{c.source_id}")
+        elif _on_instruction_line(src.text, c.quote):
+            out.append(f"citation_on_instruction_line:{c.source_id}")
+        else:
+            quotes.append(c.quote)
     if len(answer.hud) > MAX_HUD_LINES:
         out.append("hud_too_long")
     names = [n for i in answer.items for n in (i.name, _short(i.name))] + list(answer.uncompared_allergies)
     cards = CardRenderer(tree)
     own = [*answer.hud, phone_body(answer, cards)]
     # where a cited document came from is a label, not the agent's words: the exact `where` strings are set aside like quotes
-    wheres = [cards.where(c.source_id) for i in answer.items for c in i.citations]
+    wheres = [cards.where(c.source_id) for c in cited]
     for text in own:
         for q in sorted(set(quotes + names + wheres), key=len, reverse=True):
             text = text.replace(q, " ")
