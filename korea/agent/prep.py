@@ -193,8 +193,7 @@ def template_note(tree: Tree, a: Appointment, ctx: dict) -> list[NoteItem]:
 
 
 def code_only_note(event_id: str, tree: Tree, profile: Profile, cards: CardRenderer, ctx: dict) -> Decision:
-    """The whole note written by code from the prep context (the template runner, and the deep runner until its own
-    note exists)."""
+    """The whole note written by code from the prep context (the template runner)."""
     a = ctx["appointment"]
     items = template_note(tree, a, ctx)
     return prep_decision(event_id, a, items, render_note(a, items, ctx["as_of"], cards), profile)

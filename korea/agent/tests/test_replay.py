@@ -145,8 +145,10 @@ def test_deep_replay_survives_a_model_server_that_went_away(tmp_path, monkeypatc
     assert (e04["decision"], e04["reason_code"], e04["agent_error"]) == ("hold", "agent_error", "ConnectionError")
     assert {x["event_id"] for x in trace} >= {"e13", "e14"}  # the timeline ran to the end
     acts = [x for x in trace if x["decision"] == "act" and x["type"] != "approval"]
-    assert [x["reason_code"] for x in acts] == ["visit_prep"]  # the code-written note: no model call behind it
-    assert [b["event_ref"] for b in lines(out / "outbox.jsonl")] == ["e15:prep:file:calendar.ics#1"]
+    assert acts == []  # the prep note is model-written now: no model, no note
+    note = [x for x in trace if x["event_id"] == "e15:prep:file:calendar.ics#1"][-1]
+    assert (note["decision"], note["reason_code"], note["agent_error"]) == ("hold", "agent_error", "ConnectionError")
+    assert lines(out / "outbox.jsonl") == []
     assert "scripted model failure" not in (out / "trace.jsonl").read_text(encoding="utf-8")
 
 

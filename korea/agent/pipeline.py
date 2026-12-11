@@ -118,7 +118,7 @@ def _cites(decision: Decision | None) -> list[dict]:
 def _info(**over: Any) -> dict:
     return {"runner": "", "tool_calls": [], "verifier": [], "untrusted_instructions": [], "memo_dropped": "",
             "memo_citations": [], "agent_stop": {}, "usage": {}, "agent_error": "", "load_error": "", "citations_dropped": 0,
-            "rationale_chars": 0, "votes": {}, **over}
+            "rationale_chars": 0, "votes": {}, "plan": {}, "note_items": {}, **over}
 
 
 def build_prep_context(tree: Tree, profile: Profile, event: Event, a: prep.Appointment, today: str) -> dict:
@@ -248,7 +248,8 @@ class Pipeline:
         untrusted = info["untrusted_instructions"]
         usage = {"usage": info["usage"]} if info["usage"] else {}
         votes = {"votes": info["votes"]} if info["votes"] else {}
-        self._trace({**usage, **votes, "event_id": subject.event_id, "at": at, "type": subject.type,
+        prep_counts = {k: info[k] for k in ("plan", "note_items") if info[k]}  # counts only, never item text
+        self._trace({**usage, **votes, **prep_counts, "event_id": subject.event_id, "at": at, "type": subject.type,
                      "trigger": trigger.event_id,
                      "upsert": [{"state": s.upsert.state, "source_id": s.upsert.source_id,
                                  "prior_source_id": s.upsert.prior_source_id} for s in staged],
@@ -354,7 +355,10 @@ class Pipeline:
                                         info=_info(runner=self.runner_label, agent_error=type(exc).__name__)))
                 continue
             info = _info(runner=self.runner_label, tool_calls=list(ctx.get("tool_calls", [])),
-                         verifier=explain(raw, self.tree, today=today, lead_days=self.profile.lead_days))
+                         verifier=explain(raw, self.tree, today=today, lead_days=self.profile.lead_days),
+                         agent_stop=dict(ctx.get("agent_stop") or {}), agent_error=str(ctx.get("agent_error") or ""),
+                         usage=dict(ctx.get("usage") or {}), plan=dict(ctx.get("plan") or {}),
+                         note_items=dict(ctx.get("note_items_count") or {}))
             checked = verify(raw, self.tree, today=today, lead_days=self.profile.lead_days)
             info["citations_dropped"] = len(raw.citations) - len(checked.citations)
             decision = self._settle(post_gate(checked, self.tree), event.at)

@@ -15,6 +15,7 @@ from korea.agent.prep import (as_of, check_note, code_items, numbered_lines, pre
 from korea.agent.sources._common import make_fact
 from korea.agent.tests.helpers import (approval, call, clock, names, outbox_lines, persona_pipeline, run_deep,
                                        run_events, run_more, strip_fence, trace)
+from korea.agent.tests.test_agent import ai
 from korea.agent.tools import ReadOnlyTree, make_prep_tools
 
 CAL = "file:calendar.ics#1"
@@ -207,12 +208,15 @@ def test_card_without_questions_points_at_the_records(tmp_path):
     assert card.next_step == "노트의 기록을 진료 전에 확인해 보세요."
 
 
-def test_deep_runner_builds_the_same_code_only_note_without_a_model_call(tmp_path):
-    ids = ["e00", "e02", "e03", "e15"]  # no document reaches the model: the script is empty
-    template = notes(run_events(persona_pipeline(tmp_path / "t"), ids)[SUBJECT])[0]
-    deep = notes(run_deep(tmp_path / "d", ids, script=[])[SUBJECT])
+def test_deep_runner_with_an_empty_submission_keeps_exactly_the_code_items(tmp_path):
+    ids = ["e00", "e02", "e03", "e15"]  # no document reaches the model before the prep run
+    script = [ai(("submit_prep_note", {"items": []})), ai(text="끝")]
+    pipe = persona_pipeline(tmp_path / "t")
+    run_events(pipe, ids)
+    (a,) = upcoming_appointments(pipe.tree, "2026-11-17", 3)
+    deep = notes(run_deep(tmp_path / "d", ids, script=script)[SUBJECT])
     assert len(deep) == 1
-    assert deep[0].card == template.card and deep[0].note == template.note
+    assert list(deep[0].note) == code_items(pipe.tree, a)
     assert trace(tmp_path / "d", SUBJECT, "visit_prep")["runner"].startswith("deep_agent:")
 
 
