@@ -74,7 +74,7 @@ MASKED = ("굴비", "굴림", "게임", "밀키트", "스크랩", "콩팥", "홍
           "굴뚝", "밀푀유", "까닭", "돼지감자")
 # 대하 is a verb stem in most text (기대하다, 위대하다, 이 제품에 대하여): it is not read after these syllables or before these.
 _NOT_DAEHA_BEFORE = "기상반확위거중막관환"
-_NOT_DAEHA_AFTER = "여다고게세지면며기니시"
+_NOT_DAEHA_AFTER = "여다고게지면며기니시"      # and 세요 (대하세요, 기대하세요); 대하세트 is the prawn
 # One-syllable words are read at the start of a token only (게, 굴, 잣, 밀: 가게 is not 게); these two are read anywhere (찜닭, 검은콩).
 ANYWHERE_SINGLE = ("닭", "콩")
 ALLERGEN_TABLE: dict[str, tuple[str, ...]] = {**{w: (i,) for w, i in ALLERGENS.items()}, **ALLERGEN_SYNONYMS}
@@ -83,7 +83,8 @@ _SPLIT = re.compile(r"[\s,，、·/():—]+")
 
 
 def _daeha_is_a_verb(text: str, start: int, end: int) -> bool:
-    return text[start - 1:start] in tuple(_NOT_DAEHA_BEFORE) * (start > 0) or text[end:end + 1] in tuple(_NOT_DAEHA_AFTER)
+    return (text[start - 1:start] in tuple(_NOT_DAEHA_BEFORE) * (start > 0) or text[end:end + 1] in tuple(_NOT_DAEHA_AFTER)
+            or text[end:end + 2] == "세요")
 
 
 def token_allergens(token: str) -> list[tuple[str, tuple[str, ...]]]:
@@ -92,8 +93,12 @@ def token_allergens(token: str) -> list[tuple[str, tuple[str, ...]]]:
     words only at its start. Overlaps go to the longest word, so 밀크티 holds 밀크 (milk), not 밀 (wheat), and 땅콩 is
     not also 콩."""
     text = token
+    long_words = [(m.start(), m.end()) for w in _WORDS_LONGEST_FIRST if len(w) >= 2 for m in re.finditer(re.escape(w), token)]
     for mask in MASKED:
-        text = text.replace(mask, "\0" * len(mask))
+        for m in re.finditer(re.escape(mask), token):
+            # a mask never cuts a longer table word that starts before it (메밀키트 holds 메밀; 밀키트 alone holds nothing)
+            if not any(a < m.start() < b for a, b in long_words):
+                text = text[:m.start()] + "\0" * len(mask) + text[m.end():]
     spans = []
     for word in _WORDS_LONGEST_FIRST:
         start = text.find(word)

@@ -33,6 +33,10 @@ SUGGEST = ("드십시오", "드세요", "드시되", "가볍게")
 # The two cross-contact phrases themselves (K1 above); what they name stands before them, see split_cross_contact.
 CROSS_CONTACT = (re.compile(r"\s*(?:을|를)?\s*사용한\s*제품과\s*같은\s*제조\s*시설에서\s*제조(?:\s*하고\s*있습니다|\s*합니다|\s*함)?\.?"),
                  re.compile(r"\s*혼입\s*가능(?:성\s*(?:이\s*)?있(?:음|습니다))?\.?"))
+# The same two phrases said the other way round (… 혼입 가능성 없음, … 제조하지 않습니다): they name nothing, so the words
+# before them are neither declared nor may-contain (R115). Plain grammar, no K source.
+CROSS_NEGATED = (re.compile(r"\s*(?:을|를)?\s*사용한\s*제품과\s*같은\s*제조\s*시설에서\s*(?:제조\s*(?:하지\s*(?:않|아니)|하고\s*있지\s*않|안\s*함)\S*|제조하지\s*않\S*)\.?"),
+                 re.compile(r"\s*혼입\s*(?:가능성?\s*(?:이\s*|은\s*)?없(?:음|습니다|어요)?|(?:되?지|될\s*수\s*있지)\s*않(?:음|습니다|아요)?)\.?"))
 _OPENING = re.compile(r"(?:이|본)\s*제품은")
 
 
@@ -47,7 +51,8 @@ def split_cross_contact(line: str) -> tuple[list[tuple[int, int]], list[tuple[in
     for ch in line:
         depth.append(level)
         level += (ch in "(（") - (ch in ")）")
-    found = sorted((m.start(), m.end(), i) for i, p in enumerate(CROSS_CONTACT) for m in p.finditer(line))
+    found = sorted(((m.start(), m.end(), i) for i, p in enumerate(CROSS_CONTACT + CROSS_NEGATED) for m in p.finditer(line)),
+                   key=lambda x: (x[0], -x[1], x[2]))
     declared, cross, taken = [], [], 0
     for ps, pe, which in found:
         if ps < taken:
@@ -59,24 +64,24 @@ def split_cross_contact(line: str) -> tuple[list[tuple[int, int]], list[tuple[in
         for m in _OPENING.finditer(line[taken:ps]):
             if depth[taken + m.start()] == 0:
                 start = max(start, taken + m.end())
-        while start < ps and line[start] in " ,(（	":
+        while start < ps and not line[start].isalnum():   # no leading space, comma, bracket or symbol (; ※ • …)
             start += 1
         if start < taken:
             continue
         declared.append((taken, start))
-        if start < ps:
+        if start < ps and which < len(CROSS_CONTACT):    # a negated phrase names nothing
             cross.append((start, ps, which))
         taken = pe
     declared.append((taken, len(line)))
     return [(a, b) for a, b in declared if a < b], cross
 
 
-def split_list(text: str) -> list[str]:
+def split_list(text: str, seps: str = ",，、·/") -> list[str]:
     """The items of a printed list: split on , ， 、 · / outside parentheses (조개류(굴, 전복) stays one item)."""
     out, level, cur = [], 0, ""
     for ch in text:
         level += (ch in "(（") - (ch in ")）")
-        if ch in ",，、·/" and level <= 0:
+        if ch in seps and level <= 0:
             out.append(cur)
             cur = ""
         else:

@@ -438,7 +438,8 @@ def test_mixed_line_makes_declared_and_may_contain_facts_apart(tmp_path):
     path = tmp_path / "mixed.txt"
     path.write_text(f"[합성 식품 표시 예시]\n제품명: 합성 과자\n원재료명: 밀가루, 설탕\n{MIXED}\n", encoding="utf-8")
     [label] = load_any(path)
-    assert [f.value for f in label.facts if f.key == "food.allergen"] == ["우유", "대두", "밀"]
+    # R109: the 원재료명 line is read too (밀가루), after the declaration line's facts; this checks the declaration line's own
+    assert [f.value for f in label.facts if f.key == "food.allergen" and f.quote.text.startswith("알레르기")] == ["우유", "대두", "밀"]
     assert [f.value for f in label.facts if f.key == "food.may_contain"] == ["땅콩"]
 
 
@@ -505,11 +506,18 @@ M = "may"
     ([*FRAME[:2], "알레르기 유발물질: 밀, 땅콩 함유", "이 제품은 땅콩, 호두를 사용한 제품과 같은 제조 시설에서 제조하고 있습니다."],
      ["밀", "땅콩"], {"밀": K, "땅콩": K}),
     (framed("알레르기 유발물질: 우유, 대두 / 땅콩 혼입 가능"), ["우유", "대두", "땅콩"], {"우유": M, "대두": M, "땅콩": M}),   # accepted residual
+    # R109: every printed line is read on the notification path too
+    (["제품명: 우유맛 쿠키", *FRAME[1:]], ["우유"], {"우유": K}),
+    ([FRAME[0], "원재료명: 설탕, 우유분말", FRAME[2]], ["우유"], {"우유": K}),
+    (PERSONA_LINES, ["대두"], {"대두": K}),
+    # R115: a negated cross-contact phrase names nothing
+    (framed("알레르기 유발물질: 밀 함유, 땅콩 혼입 가능성 없음"), ["땅콩"], {}),
+    (framed("알레르기 유발물질: 밀 함유, 땅콩 혼입 가능성이 없습니다"), ["땅콩", "밀"], {"밀": K}),
 ])
 def test_one_label_gives_one_result_on_both_paths(tmp_path, lines, recorded, expected):
     notified, photo, state = both_paths(tmp_path, lines, recorded)
     assert notified == photo == expected
-    assert state == ("record_match" if K in expected.values() else "may_contain")
+    assert state == ("record_match" if K in expected.values() else "may_contain" if expected else "no_overlap_printed")
 
 
 def test_the_persona_label_reads_as_it_is_on_the_notification_path(tree, tmp_path):
@@ -545,6 +553,9 @@ def test_an_uncoded_fhir_allergy_to_amoxicillin_matches_the_persona_prescription
     ("아목시실린", "아목시실린수화물", True), ("아목시실린", "아목시실린나트륨", True), ("암로디핀", "암로디핀베실산염", True),
     ("아목시실린수화물", "아목시실린", True), ("메트포르민", "메트포르민염산염", True), ("아목시실린", "아목시실린삼수화물을", True),
     ("칼슘", "탄산칼슘", False), ("나트륨", "염화나트륨", False), ("칼슘", "칼슘", True), ("암로디핀", "암로디핀과", True),
+    ("염화나트륨", "염화칼륨", False), ("염화칼륨", "염화칼슘", False), ("구연산나트륨", "구연산칼륨", False),
+    ("탄산수소나트륨", "탄산수소칼륨", False), ("인산칼슘", "인산나트륨", False), ("탄산칼슘", "탄산", False),
+    ("아목시실린수화물", "아목시실린나트륨", True), ("클라불란산", "클라불란산칼륨", True),
     ("아스피린", "아세트아미노펜", False)])
 def test_salt_and_hydrate_suffixes_do_not_make_another_substance(allergy, ingredient, same):
     from korea.agent.rules import same_substance
@@ -554,3 +565,45 @@ def test_salt_and_hydrate_suffixes_do_not_make_another_substance(allergy, ingred
 def test_a_bare_salt_word_never_matches_everything():
     from korea.agent.rules import same_substance
     assert not same_substance("칼슘", "염화칼슘") and not same_substance("수화물", "아목시실린수화물")
+
+
+# ---- fix round 2: R109 (every line), R115, minors ---------------------------------------------------------------------
+def test_one_match_per_allergen_cites_every_line_it_appears_on(tree, tmp_path):
+    label = load_any(PERSONA / "food_label_snack.txt")[0]
+    tree.upsert(note_file(tmp_path, "대두"), "2026-11-01T09:00:00+09:00")
+    tree.upsert(label, "2026-11-16T13:00:00+09:00")
+    [m] = allergy_matches(tree, label.source_id)
+    assert (m.kind, m.basis) == ("food_allergy", "ALLERGEN soy")
+    assert m.left.quote == "알레르기 유발물질: 밀, 땅콩, 대두 함유"      # the declaration line leads
+    assert [c.quote for c in m.more] == [next(l for l in label.text.splitlines() if l.startswith("원재료명"))]
+
+
+def test_a_declared_allergen_is_not_also_a_may_contain_match(tree, tmp_path):
+    path = tmp_path / "both.txt"
+    path.write_text("[합성 식품 표시 예시]\n제품명: 합성 과자\n원재료명: 설탕\n알레르기 유발물질: 땅콩 함유\n"
+                    "이 제품은 땅콩, 호두를 사용한 제품과 같은 제조 시설에서 제조\n", encoding="utf-8")
+    [label] = load_any(path)
+    tree.upsert(note_file(tmp_path, "땅콩"), "2026-11-01T09:00:00+09:00")
+    tree.upsert(label, "2026-11-16T13:00:00+09:00")
+    assert [m.kind for m in allergy_matches(tree, label.source_id)] == ["food_allergy"]
+
+
+def test_a_label_without_the_allergy_line_is_still_refused(tmp_path):
+    path = tmp_path / "plain.txt"
+    path.write_text("[합성 식품 표시 예시]\n제품명: 우유맛 쿠키\n원재료명: 설탕, 우유분말\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_any(path)
+
+
+def test_declared_lists_hold_no_punctuation_only_items_and_may_values_no_leading_symbols(tmp_path):
+    def read(*lines):
+        path = tmp_path / f"r{abs(hash(lines))}.txt"
+        path.write_text("[합성 식품 표시 예시]\n제품명: 합성 과자\n원재료명: 설탕\n" + "\n".join(lines) + "\n", encoding="utf-8")
+        return load_any(path)[0]
+    label = read("알레르기 유발물질: 우유, 대두 함유 (땅콩 혼입가능)")
+    assert [f.value for f in label.facts if f.key == "food.allergen" and f.quote.text.startswith("알레르기")] == ["우유", "대두"]
+    assert [f.value for f in label.facts if f.key == "food.may_contain"] == ["땅콩"]
+    label = read("알레르기 유발물질: 밀 함유; 땅콩 혼입 가능")
+    assert [f.value for f in label.facts if f.key == "food.may_contain"] == ["땅콩"]
+    label = read("알레르기 유발물질: 밀 함유", "※ 땅콩을 사용한 제품과 같은 제조시설에서 제조")
+    assert [f.value for f in label.facts if f.key == "food.may_contain"] == ["땅콩"]

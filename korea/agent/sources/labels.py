@@ -100,24 +100,33 @@ def parse_food(raw: str, filename: str) -> list[Source]:
     lines = lines_with_offsets(text)
     product = issuer = number = ""
     facts = []
+    declared_first = any(DECLARATION.match(line) for _, _, line in lines)
     for start, end, line in lines:
         product = product or labeled_value(line, "제품명") or ""
         issuer = issuer or labeled_value(line, "제조원", "제조사", "제조업소", "판매원") or ""
         number = number or labeled_value(line, "품목보고번호") or ""
-        # a cross-contact phrase ("… 사용한 제품과 같은 제조 시설에서 제조", "… 혼입 가능") names what MAY be in the product: its
-        # words are food.may_contain facts. Everything else on the 알레르기 유발물질 line is the declaration (함유). One span
-        # is read one way (korea/agent/lexicon.py split_cross_contact), the same way the photo path reads it.
+        # A cross-contact phrase ("… 사용한 제품과 같은 제조 시설에서 제조", "… 혼입 가능") names what MAY be in the product: its
+        # words are food.may_contain facts. Every other word of the label is declared (함유), on the 알레르기 유발물질 line
+        # whatever it is, on any other line when it holds an allergen word (제품명: 우유맛 쿠키; R109). One span is read one
+        # way (korea/agent/lexicon.py split_cross_contact), the same way the photo path reads it. The 알레르기 line is how
+        # a label is recognised: without it only the cross-contact phrases are read.
         declared_spans, cross_spans = split_cross_contact(line)
         for a, b, _ in cross_spans:
             for word in split_list(line[a:b]):
-                facts.append(make_fact(text, start, end, "food.may_contain", "allergen", word, code=allergen_code(word)))
+                if any(c.isalnum() for c in word):
+                    facts.append((1, make_fact(text, start, end, "food.may_contain", "allergen", word, code=allergen_code(word))))
         declaration = DECLARATION.match(line)
-        if not declaration:
+        if not declared_first:
             continue
         for a, b in declared_spans:
-            for sentence in re.split(r"함유\.?|\.(?=\s|$)|(?:이|본)\s*제품은", line[max(a, declaration.start("body")):b]):
+            for sentence in re.split(r"함유\.?|\.(?=\s|$)|(?:이|본)\s*제품은", line[max(a, declaration.start("body") if declaration else 0):b]):
+                if not declaration:
+                    sentence = re.sub(r"^\s*[^\s:,，、]{1,12}\s*:\s*", "", sentence)   # 제품명: 우유맛 쿠키 -> 우유맛 쿠키
                 for word in split_list(sentence.strip(" \t,，、·/.")):
-                    facts.append(make_fact(text, start, end, "food.allergen", "allergen", word, code=allergen_code(word)))
+                    if any(c.isalnum() for c in word) and (declaration or allergen_code(word)):
+                        facts.append((0 if declaration else 1, make_fact(text, start, end, "food.allergen", "allergen", word,
+                                                                        code=allergen_code(word))))
+    facts = [f for _, f in sorted(facts, key=lambda x: x[0])]    # the declaration line's facts lead (stable)
     if not facts:
         raise ValueError("food label without an 알레르기 유발물질 declaration")
     return [Source(source_id=f"file:{filename}#1", branch="food", title=product or "식품 표시", issuer=issuer,
@@ -140,7 +149,7 @@ def parse_note(raw: str, filename: str) -> list[Source]:
         body = labeled_value(line, "알레르기")
         if body is None:
             continue
-        for word in (w.strip() for w in re.split(r"[,，、·/]", body)):
+        for word in (w.strip() for w in split_list(body, ",，、")):    # a record ends at a comma outside parentheses (R110)
             if not word:
                 continue
             atc = ingredient_atc(word)

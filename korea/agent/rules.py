@@ -231,6 +231,12 @@ SALT_SUFFIXES = tuple(sorted((
     "나트륨", "칼륨", "칼슘"), key=len, reverse=True))
 
 
+# A base that is only an anion names no drug by itself: 염화나트륨 and 염화칼륨 are two substances, so a salt suffix after one
+# of these is part of the name and is never stripped (a base like 아목시실린 is a drug; 인산, 염화 are not).
+ANION_BASES = frozenset({"염화", "탄산", "탄산수소", "인산", "인산수소", "황산", "질산", "구연산", "아세트산", "젖산", "글루콘산",
+                         "수산화", "산화", "브롬화", "요오드화", "불화"})
+
+
 def _substance(name: str) -> str:
     """A substance name as compared: NFKC, no spacing, one trailing particle taken off (아스피린을 -> 아스피린), then one
     salt or hydrate suffix (SALT_SUFFIXES) taken off."""
@@ -240,7 +246,7 @@ def _substance(name: str) -> str:
             text = text[: -len(particle)]
             break
     for suffix in SALT_SUFFIXES:
-        if text.endswith(suffix) and len(text) - len(suffix) >= 2:
+        if text.endswith(suffix) and len(text) - len(suffix) >= 2 and text[: -len(suffix)] not in ANION_BASES:
             return text[: -len(suffix)]
     return text
 
@@ -266,13 +272,21 @@ def allergy_matches(tree: Tree, source_id: str) -> list[Match]:
                                  f"ATC {code} ⊂ {af.code[4:]}"))
             elif not code_allergen_ids(af.code) and same_substance(af.value, f.value):   # a medication allergy, whatever its ATC code
                 out.append(Match("medication_allergy", _cite(src, f), _cite(a, af), f"성분명 일치: {af.value}"))
-    # a declared (함유) allergen and a cross-contact (혼입) allergen are matched apart, each quoting its own line
+    # A declared (함유) allergen and a cross-contact (혼입) allergen are matched apart; one allergen is declared or may-contain
+    # on a label, declared first. One match per allergen and kind: the first line leads, the other lines that name it follow.
+    declared = {i for f in _facts(src, "food.allergen") for i in code_allergen_ids(f.code)}
     for key, kind, tail in (("food.allergen", "food_allergy", ""), ("food.may_contain", "food_may_contain", " (혼입 표시)")):
-        for f in _facts(src, key):
-            for a, af in allergies:
-                common = [i for i in code_allergen_ids(f.code) if i in code_allergen_ids(af.code)]
+        for a, af in allergies:
+            groups: dict[tuple[str, ...], list[Citation]] = {}
+            for f in _facts(src, key):
+                common = tuple(i for i in code_allergen_ids(f.code) if i in code_allergen_ids(af.code)
+                               and (key == "food.allergen" or i not in declared))
                 if common:
-                    out.append(Match(kind, _cite(src, f), _cite(a, af), f"ALLERGEN {','.join(common)}{tail}"))
+                    lines = groups.setdefault(common, [])
+                    if _cite(src, f) not in lines:
+                        lines.append(_cite(src, f))
+            for common, lines in groups.items():
+                out.append(Match(kind, lines[0], _cite(a, af), f"ALLERGEN {','.join(common)}{tail}", tuple(lines[1:])))
     return out
 
 

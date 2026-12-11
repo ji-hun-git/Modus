@@ -117,8 +117,8 @@ class CardRenderer:
         matches = [m for m in pool if covers(m.left, cites) and covers(m.right, cites)]
         if not matches:  # no rule match covers the cited pair: the relation is not asserted, no card
             return None
-        sides = [s for m in matches for s in (m.left, m.right)]
-        parts = [f"{self.said(m.left)} {self.said(m.right)} 연결 근거(코드 규칙): {m.basis}." for m in matches]
+        sides = [s for m in matches for s in (m.left, m.right, *m.more)]
+        parts = [" ".join(self.said(c) for c in (m.left, m.right, *m.more)) + f" 연결 근거(코드 규칙): {m.basis}." for m in matches]
         parts += [self.said(c) for c in cites if not any(covers(s, [c]) for s in sides)]
         kind, left, right = matches[0].kind, matches[0].left.quote, matches[0].right.quote
         step = QUESTION[kind].format(left=f"('{left}')", right=f"('{right}')")
@@ -239,7 +239,7 @@ class TemplateRunner:
         src, up = ctx.get("source"), ctx.get("upsert")
         fresh = [m for m in ctx.get("allergy_matches") or [] if not self.tree.was_notified(allergy_fingerprint(m))]
         if fresh:  # an overlap already told falls through: the document's next reason (a correction) is still news
-            return "allergy_match", [c for m in fresh for c in (m.left, m.right)]
+            return "allergy_match", [c for m in fresh for c in (m.left, m.right, *m.more)]
         if ctx.get("medication_mentions"):
             return "document_mentions_medication", [c for m in ctx["medication_mentions"] for c in (m.left, m.right)]
         if src is not None and up is not None:

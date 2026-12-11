@@ -729,3 +729,14 @@ def test_the_photo_names_every_match_of_a_label(tmp_path):
     assert "표시된 '땅콩'" in item.basis and "혼입 표시: 땅콩" not in item.basis       # a declared allergen is never shown only as 혼입
     [item] = photo_items(note_tree(tmp_path, "땅콩, 호두"), [*lines[:2], lines[3]])
     assert item.state == "may_contain" and "'땅콩'" in item.basis and "'호두'" in item.basis
+
+
+def test_a_mask_never_cuts_a_longer_table_word(tmp_path):
+    assert photo_items(note_tree(tmp_path, "메밀"), ["합성 메뉴", "메밀키트 9,000"])[0].state == "record_match"
+    assert photo_items(note_tree(tmp_path, "밀"), ["합성 메뉴", "밀키트 9,000"])[0].state != "record_match"
+
+
+def test_daeha_is_skipped_before_seyo_only(tmp_path):
+    assert photo_items(note_tree(tmp_path, "새우"), ["합성 메뉴", "대하세트 30,000"])[0].state == "record_match"
+    assert photo_items(note_tree(tmp_path, "새우"), ["합성 메뉴", "대하세요 30,000"])[0].state != "record_match"
+    assert photo_items(note_tree(tmp_path, "새우"), ["합성 메뉴", "기대하세요 30,000"])[0].state != "record_match"

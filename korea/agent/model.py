@@ -266,6 +266,7 @@ class Match:
     left: Citation
     right: Citation
     basis: str                       # e.g. "ATC J01CA (페니실린계) ⊂ 알레르기 물질군 penicillins"
+    more: tuple[Citation, ...] = ()  # other lines of the same label that name the same allergen (left leads; R109)
 
 
 class Tree(Protocol):

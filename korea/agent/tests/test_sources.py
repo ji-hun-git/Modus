@@ -96,7 +96,9 @@ def test_allergy_penicillins_prefix():
 def test_food_label_finds_peanut():
     (label,) = load("food_label_snack.txt")
     assert label.branch == "food" and label.issuer.startswith("합성")
-    allergens = {f.code: f for f in facts(label, "food.allergen")}
+    allergens: dict = {}
+    for f in facts(label, "food.allergen"):      # the declaration line leads (R109), so its fact is the first of each code
+        allergens.setdefault(f.code, f)
     peanut = allergens["ALLERGEN:peanut"]
     assert peanut.kind == "allergen" and peanut.value == "땅콩"
     assert peanut.quote.text.startswith("알레르기 유발물질")
@@ -392,3 +394,10 @@ def test_fhir_allergy_without_atc_coding_uses_the_ingredient_fallback(tmp_path):
     (tmp_path / "a.json").write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
     (source,) = load_any(tmp_path / "a.json")
     assert [(f.value, f.code) for f in facts(source, "allergy.substance")] == [("아목시실린", "ATC:J01CA04")]
+
+
+def test_note_splits_allergy_records_only_at_commas_outside_parentheses(tmp_path):
+    (tmp_path / "n.txt").write_text("[합성] 본인 메모\n작성일: 2026-10-20\n알레르기: 갑각류(새우, 게), 복숭아\n", encoding="utf-8")
+    (note,) = load_any(tmp_path / "n.txt")
+    assert [(f.value, f.code) for f in facts(note, "allergy.substance")] == [
+        ("갑각류(새우, 게)", "ALLERGEN:crab,shrimp"), ("복숭아", "ALLERGEN:peach")]
