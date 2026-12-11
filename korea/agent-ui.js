@@ -1,5 +1,5 @@
-/* The agent board on 내 건강: the local agent's health tree and decision log, read-only.
-   Record text is untrusted, so it only ever becomes text nodes. */
+/* The agent board on 내 건강: the local agent's health tree and decision log, and a chat with the agent.
+   Record text and the agent's replies are untrusted, so they only ever become text nodes. */
 const AgentBoard=(()=>{
   "use strict";
   const Core=typeof AgentCore!=="undefined"?AgentCore:require("./agent-core.js");
@@ -61,6 +61,42 @@ const AgentBoard=(()=>{
     return time;
   }
 
+  const citeBlocks=(el,cites)=>cites.filter(c=>c.quote).map(c=>el("blockquote",c.quote,"agent-cite"));
+  const tag=(el,label)=>label?el("span",label,"agent-tag"):null;
+
+  // An appointment the agent found in a document: it enters the record only after the person approves it.
+  function proposalBlock(el,p) {
+    const box=el("div","","agent-proposal"),line=el("p","","agent-proposal-head");
+    line.append(el("strong","확인 요청"),el("span",[p.when,p.title].filter(Boolean).join(" · ")));
+    if(p.tierLabel)line.append(el("span",p.tierLabel,"agent-tier"));
+    const state=el("strong",p.statusLabel,"agent-proposal-status");
+    state.dataset.status=p.status;
+    line.append(state);
+    box.append(line,...citeBlocks(el,p.citations));
+    return box;
+  }
+
+  // The visit-prep note: always its four sections; the agent's own sentences are tagged.
+  function noteBlock(el,sections) {
+    const box=el("div","","agent-note");
+    for(const section of sections){
+      const part=el("section","","agent-note-section"),list=el("ul");
+      part.dataset.section=section.section;
+      part.append(el("h4",section.label));
+      for(const item of section.items){
+        const li=el("li","","agent-note-item");
+        li.append(el("span",item.text));
+        const t=tag(el,item.tag);
+        if(t)li.append(" ",t);
+        li.append(...citeBlocks(el,item.citations));
+        list.append(li);
+      }
+      part.append(section.items.length?list:el("p","항목 없음","agent-none"));
+      box.append(part);
+    }
+    return box;
+  }
+
   // Card, message draft and evidence path, each only when the decision recorded one.
   function details(el,entry) {
     const parts=[];
@@ -70,6 +106,8 @@ const AgentBoard=(()=>{
       card.append(el("h4",entry.card.title||"제목 없음"),el("p",entry.card.body),next);
       parts.push(card);
     }
+    if(entry.proposal)parts.push(proposalBlock(el,entry.proposal));
+    if(entry.note)parts.push(noteBlock(el,entry.note));
     if(entry.draft){
       const draft=el("div","","agent-draft"),line=el("p","","agent-draft-head");
       line.append(el("span","카카오톡 초안"));
@@ -124,6 +162,7 @@ const AgentBoard=(()=>{
     meta.append(stamp(el,entry),el("span"," · "+[entry.typeLabel,entry.eventId,entry.target&&"대상 이벤트 "+entry.target,entry.updatedLater&&"뒤에 다시 기록됨"].filter(Boolean).join(" · ")));
     const verdict=el("p","","agent-verdict");
     verdict.append(el("strong",entry.kindLabel,"agent-kind"),el("span",entry.reasonLabel||"사유 기록 없음","agent-reason"));
+    if(entry.tierLabel&&!entry.proposal)verdict.append(el("span",entry.tierLabel,"agent-tier"));
     if(entry.gateLabel)verdict.append(el("span","결정 · "+entry.gateLabel,"agent-gate"));
     item.append(meta,verdict,...details(el,entry));
     return item;
@@ -155,6 +194,179 @@ const AgentBoard=(()=>{
     board.replaceChildren(head(el,reload),panels);
   }
 
+
+  // ---- chat -----------------------------------------------------------------------------------------------------
+  const DEVICES=[["phone","휴대폰"],["glasses","글래스"]];
+  const MAX_SIDE=1600;
+
+  function agentBubble(el,view) {
+    const bubble=el("div","","agent-bubble agent-bubble-agent");
+    if(view.hud.length){  // the glasses view: exactly the lines the pipeline wrote, drawn above the reply
+      const hud=el("div","","agent-hud");
+      hud.setAttribute("aria-label","글래스 화면");
+      for(const line of view.hud)hud.append(el("p",line,"agent-hud-line"));
+      bubble.append(hud);
+    }
+    if(view.held){
+      bubble.append(el("p","답을 보여 주지 않고 보류했습니다 · "+view.reasonLabel,"agent-held"));
+      return bubble;
+    }
+    const {card,query}=view;
+    if(card){
+      bubble.append(el("h4",card.title,"agent-reply-title"));
+      if(card.body&&card.body!==card.title&&!query)bubble.append(el("p",card.body,"agent-reply-body"));
+    }
+    if(query){
+      const items=el("ul","","agent-phone");
+      for(const item of query.items){
+        const li=el("li","","agent-menu-item"),state=el("span",item.stateLabel,"agent-state");
+        state.dataset.state=item.state;
+        li.append(state," ",el("strong",item.name),el("span"," "+item.basis));
+        const t=tag(el,item.tag);
+        if(t)li.append(" ",t);
+        if(item.nextStep)li.append(" ",el("span",item.nextStep,"agent-item-next"));
+        li.append(...citeBlocks(el,item.citations));
+        items.append(li);
+      }
+      bubble.append(items);
+      for(const note of [query.barcodeNote,query.excluded?"지시문으로 보이는 줄 "+query.excluded+"개 제외":"",
+        query.unreadable?"읽을 수 없는 줄 "+query.unreadable+"개":""])
+        if(note)bubble.append(el("p",note,"agent-reply-note"));
+    }
+    if(view.answer.length){
+      const answer=el("ul","","agent-answer");
+      for(const a of view.answer){
+        const li=el("li","","agent-answer-item");
+        li.append(el("span",a.text));
+        const t=tag(el,a.tag);
+        if(t)li.append(" ",t);
+        li.append(...citeBlocks(el,a.citations));
+        answer.append(li);
+      }
+      bubble.append(answer);
+    }
+    if(card?.nextStep){
+      const next=el("p","","agent-next");
+      next.append(el("strong","다음 단계"),el("span",card.nextStep));
+      bubble.append(next);
+    }
+    return bubble;
+  }
+
+  function personBubble(el,person) {
+    const bubble=el("div","","agent-bubble agent-bubble-person");
+    if(person.text)bubble.append(el("p",person.text));
+    if(person.photo)bubble.append(el("p","사진 1장","agent-photo-note"));
+    return bubble;
+  }
+
+  function newConversationId() {
+    const c=globalThis.crypto;
+    return "c-"+(c?.randomUUID?c.randomUUID().replaceAll("-","").slice(0,8):Date.now().toString(36));
+  }
+
+  // A photo becomes one PNG (longest side at most 1600 px) in the page; nothing else about it leaves the browser.
+  async function photoToPng(file) {
+    const image=await createImageBitmap(file),scale=Math.min(1,MAX_SIDE/Math.max(image.width,image.height));
+    const canvas=document.createElement("canvas");
+    canvas.width=Math.max(1,Math.round(image.width*scale));canvas.height=Math.max(1,Math.round(image.height*scale));
+    canvas.getContext("2d").drawImage(image,0,0,canvas.width,canvas.height);
+    image.close?.();
+    return canvas.toDataURL("image/png").split(",")[1];
+  }
+
+  const SEND_FAILED={400:"보낼 수 없는 내용입니다. 글자 수와 사진을 확인해 주세요.",401:"내 공간을 먼저 열어 주세요.",
+    429:"에이전트가 다른 요청을 처리 중입니다. 잠시 뒤에 다시 보내 주세요.",503:"에이전트를 지금 쓸 수 없습니다."};
+
+  // The chat form is built once, so a draft survives every redraw of the conversation list and thread.
+  function chatPanel(doc,{send,toPng=photoToPng,onSent}={}) {
+    const el=maker(doc),root=el("section","","agent-chat");
+    const ui={selected:"",chosen:false,device:"phone",busy:false,file:null},fresh=[],sent={};
+    let last={decisions:[]};
+    const list=el("ul","","agent-conversations"),thread=el("div","","agent-thread");
+    thread.setAttribute("aria-live","polite");
+    const form=el("form","","agent-chat-form"),box=el("textarea","","agent-chat-text");
+    box.maxLength=500;box.rows=2;box.value="";box.setAttribute("aria-label","에이전트에게 물어볼 내용");
+    box.setAttribute("placeholder","기록에 대해 물어보거나 사진을 보내세요");
+    const pick=el("input","","agent-chat-photo");pick.type="file";pick.accept="image/*";pick.setAttribute("aria-label","사진 고르기");
+    const picked=el("span","","agent-chat-picked"),toggle=el("div","","agent-device"),submit=el("button","보내기");
+    submit.type="submit";
+    toggle.setAttribute("role","group");toggle.setAttribute("aria-label","보낸 기기");
+    const buttons=DEVICES.map(([id,label])=>{
+      const b=el("button",label);b.type="button";b.dataset.device=id;
+      b.addEventListener("click",()=>{ui.device=id;sync();});
+      return b;
+    });
+    toggle.append(...buttons);
+    const problem=el("p","","agent-chat-error");problem.setAttribute("role","alert");
+    form.append(box,el("div","","agent-chat-row"),problem);
+    form.children[1].append(pick,picked,toggle,submit);
+    const fresher=el("button","새 대화");fresher.type="button";
+    fresher.addEventListener("click",()=>{ui.selected=newConversationId();ui.chosen=true;draw();});
+    const side=el("div","","agent-chat-side");
+    side.append(fresher,list);
+    const head=el("div","","agent-chat-head");
+    head.append(el("h3","에이전트와 대화"),el("p","물어본 내용은 기록에 있는 문장으로만 답합니다. 진단이나 치료 안내는 하지 않습니다.","agent-intro"));
+    const main=el("div","","agent-chat-main");
+    main.append(thread,form);
+    const body=el("div","","agent-chat-body");
+    body.append(side,main);
+    root.append(head,body);
+
+    function sync() {
+      for(const b of buttons)b.setAttribute("aria-pressed",String(b.dataset.device===ui.device));
+      picked.textContent=ui.file?"사진 1장 선택됨":"";
+      submit.disabled=ui.busy;
+    }
+    function draw() {
+      const all=Core.conversations({decisions:[...last.decisions,...fresh.filter(f=>!last.decisions.some(r=>r.event_id===f.event_id))]},sent);
+      // Until the person picks one, the newest conversation is open; with none yet, a new one waits for the first message.
+      if(!ui.chosen)ui.selected=all[0]?.id||ui.selected||newConversationId();
+      list.replaceChildren(...all.map(c=>{
+        const li=el("li"),b=el("button",c.title+" · "+c.last);b.type="button";
+        b.setAttribute("aria-current",String(c.id===ui.selected));
+        b.addEventListener("click",()=>{ui.selected=c.id;ui.chosen=true;draw();});
+        li.append(b);return li;
+      }));
+      const open=all.find(c=>c.id===ui.selected);
+      thread.replaceChildren(...(open?open.turns.flatMap(t=>[t.person&&personBubble(el,t.person),agentBubble(el,t.reply)].filter(Boolean))
+        :[el("p","아직 이 대화에 메시지가 없습니다.","agent-empty")]));
+      sync();
+    }
+    pick.addEventListener("change",()=>{ui.file=pick.files&&pick.files[0]||null;sync();});
+    form.addEventListener("submit",async event=>{
+      event.preventDefault?.();
+      const text=box.value.trim();
+      if(ui.busy||(!text&&!ui.file))return;
+      ui.busy=true;ui.chosen=true;problem.textContent="";sync();
+      const message={conversation_id:ui.selected,text,device:ui.device},photo=Boolean(ui.file);
+      try{
+        if(photo)message.png=await toPng(ui.file);
+        const reply=await send(message);
+        const row={event_id:reply.event_id,at:reply.at,type:"chat_message",
+          decision:{decision:reply.decision,reason_code:reply.reason_code,card:reply.card,chat:reply.chat,query:reply.query}};
+        fresh.push(row);sent[reply.event_id]={text,photo};
+        box.value="";ui.file=null;pick.value="";
+        draw();
+        if(onSent)onSent();
+      }catch(err){
+        problem.textContent=err&&err.userMessage||"보내지 못했습니다. 로컬 서버가 켜져 있는지 확인해 주세요.";
+      }finally{ui.busy=false;sync();}
+    });
+    draw();
+    return {node:root,update(state){last={decisions:Array.isArray(state?.decisions)?state.decisions:[]};draw();}};
+  }
+
+  async function sendChat(message) {
+    if(typeof Device==="undefined")throw Object.assign(Error("no device"),{userMessage:SEND_FAILED[401]});
+    let response;
+    try{
+      response=await Device.request("/agent/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(message)});
+    }catch{throw Object.assign(Error("network"),{userMessage:"보내지 못했습니다. 로컬 서버가 켜져 있는지 확인해 주세요."});}
+    if(!response.ok)throw Object.assign(Error(String(response.status)),{userMessage:SEND_FAILED[response.status]||"에이전트가 답하지 못했습니다."});
+    return response.json();
+  }
+
   const FAILED="에이전트 기록을 읽지 못했습니다. 로컬 서버가 켜져 있는지 확인한 뒤 다시 읽어 주세요.";
 
   // Shown with the 내 건강 tab; read again each time the tab opens or on request.
@@ -164,7 +376,8 @@ const AgentBoard=(()=>{
     if(!board||!nav)return;
     const el=maker(doc),status=el("p","","agent-status"),body=el("div","","agent-body");
     status.setAttribute("role","status");status.setAttribute("aria-live","polite");
-    board.replaceChildren(status,body);
+    const chat=chatPanel(doc,{send:sendChat,onSent:()=>load()});
+    board.replaceChildren(status,chat.node,body);
     let shown=false,request=0;
     async function load() {
       const seq=++request,refocus=board.contains(doc.activeElement);
@@ -174,7 +387,7 @@ const AgentBoard=(()=>{
         const response=await fetch("/agent/state",{credentials:"same-origin",cache:"no-store",referrerPolicy:"no-referrer"});
         if(!response.ok)throw Error(String(response.status));
         const state=await response.json();
-        if(seq===request){render(body,state,{reload:load});status.textContent=Core.statusText(state);}
+        if(seq===request){render(body,state,{reload:load});chat.update(state);status.textContent=Core.statusText(state);}
       }catch{
         if(seq===request){message(body,FAILED,load);status.textContent=FAILED;}
       }finally{
@@ -194,6 +407,6 @@ const AgentBoard=(()=>{
     sync();
   }
   if(typeof document!=="undefined"&&typeof window!=="undefined")start(document);
-  return {render,message,start};
+  return {render,message,start,chatPanel,agentBubble};
 })();
 if(typeof module!=="undefined")module.exports=AgentBoard;

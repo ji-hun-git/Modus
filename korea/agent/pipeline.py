@@ -42,6 +42,7 @@ APPROVAL = {"approve": "approved", "edit": "edited", "reject": "rejected"}
 INSTRUCTION_FLAG = "instruction_line_present"
 # Fixed sentences of a chat reply that code writes (the card's title and body are the same sentence).
 PHOTO_UNREADABLE = "사진 파일을 읽지 못했습니다."
+NO_PHOTO_READER = "이 컴퓨터에서는 사진을 읽을 수 없습니다."
 FILED_NOTHING_NEW = "기록에 넣어 두었습니다. 새로 알릴 내용은 찾지 못했습니다."
 
 
@@ -520,6 +521,10 @@ class Pipeline:
         p = event.payload
         conv, device = str(p.get("conversation_id", "")), "glasses" if p.get("device") == "glasses" else "phone"
         meta = {"device": device, "kind": "text", "text_chars": len(str(p.get("text", "") or ""))}
+        if p.get("photo_reader") == "missing":  # the server has no OCR for this photo (korea/agent/photo.py)
+            d = Decision(event.event_id, "act", "chat_answer", gate="load", verified=True, card=_sentence(NO_PHOTO_READER))
+            return [self._reply(event, d, conv, device, _info(chat={**meta, "kind": "photo"}, load_error="no_photo_reader"),
+                                started)]
         if not p.get("path"):
             return [self._text_answer(event, conv, device, meta, started)]
         paths = self._paths(event)  # a path outside the persona directory is refused, not a load error

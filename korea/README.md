@@ -34,3 +34,5 @@ node --test korea/colorectal-case.test.cjs korea/myhealthway.test.cjs
 ```
 
 `.venv-agent`는 `python -m venv .venv-agent` 후 `pip install -r korea/requirements-agent.txt`로 만든다(POSIX는 `bin/python`).
+
+8046 서버의 대화 상자(내 건강 탭)는 에이전트 패키지가 필요하므로 `.venv-agent`의 파이썬으로 서버를 실행한다. 기본 답변기는 오프라인 템플릿이며, 모델은 `--agent-model openai:<모델>` 또는 `ollama:<이름>`을 줄 때만 쓴다. 사진은 로컬 tesserocr와 언어 데이터가 있을 때만 읽는다.

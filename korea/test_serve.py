@@ -1,11 +1,16 @@
 """Loopback server boundary: only the expected Host may read, and pages cannot be framed."""
 from functools import partial
+import base64
+from datetime import datetime, timedelta, timezone
 import hashlib
 import http.client
 import json
 from pathlib import Path
 import tempfile
+import importlib.util
 import threading
+import time
+from unittest import mock
 import unittest
 
 from .device_store import DeviceStore
@@ -14,13 +19,19 @@ from .public_tests import TestCatalog
 from .serve import Workspace, WorkspaceServer
 
 
+# Chat runs the agent pipeline, which needs the agent environment (.venv-agent); the plain service check lacks it.
+AGENT = importlib.util.find_spec("langchain_core") is not None
+needs_agent = unittest.skipUnless(AGENT, "chat needs the agent environment")
+
+
 class ServeBoundaryTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.agent_db = Path(self.tmp.name) / "agent" / "agent.sqlite3"
+        self.device = DeviceStore(Path(self.tmp.name) / "device.sqlite3")
+        self.device.sessions["test-token"] = ("owner", time.monotonic() + 600)
         handler = partial(Workspace, directory=Path(__file__).resolve().parent, catalog=Catalog(None, offline=True),
-                          test_catalog=TestCatalog(None, offline=True), device=DeviceStore(Path(self.tmp.name) / "device.sqlite3"),
-                          agent_db=self.agent_db)
+                          test_catalog=TestCatalog(None, offline=True), device=self.device, agent_db=self.agent_db)
         self.server = WorkspaceServer(("127.0.0.1", 0), handler)
         self.port = self.server.server_port
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -168,6 +179,105 @@ class ServeBoundaryTest(unittest.TestCase):
         response = self.get("/agent/state", "attacker.example:%d" % self.port)
         self.assertEqual(response.status, 403)
         self.assertNotIn("합성 장정결 안내문".encode("utf-8"), response.body)
+
+    PNG = base64.b64encode(bytes.fromhex("89504e470d0a1a0a0000000d49484452") + (64).to_bytes(4, "big") * 2 + bytes.fromhex("0802000000")).decode()
+
+    def post(self, path, body, token="test-token"):
+        data = json.dumps(body).encode()
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        host = "127.0.0.1:%d" % self.port
+        headers = {"Host": host, "Origin": "http://" + host, "Content-Type": "application/json", "Content-Length": str(len(data))}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        conn.request("POST", path, body=data, headers=headers)
+        response = conn.getresponse()
+        response.body = response.read()
+        conn.close()
+        return response
+
+    def ask(self, **over):
+        return self.post("/agent/chat", {"conversation_id": "c-1", "text": "내 알레르기 기록이 뭐였지?", "device": "phone", **over})
+
+    def stored(self):
+        from .agent.tree import open_tree
+        tree = open_tree(self.agent_db)
+        try:
+            return tree.decisions()
+        finally:
+            tree.close()
+
+    @needs_agent
+    def test_text_chat_is_answered_with_the_servers_own_clock(self):
+        self.assertEqual(self.ask(text="가" * 500).status, 200)  # the longest allowed text
+        response = self.ask(device="glasses")
+        self.assertEqual(response.status, 200)
+        reply = json.loads(response.body)
+        self.assertEqual(set(reply), {"event_id", "at", "decision", "reason_code", "card", "chat", "query"})
+        self.assertEqual((reply["decision"], reply["reason_code"]), ("act", "chat_answer"))
+        self.assertEqual(reply["chat"]["conversation_id"], "c-1")
+        self.assertEqual(reply["chat"]["device"], "glasses")
+        row = self.stored()[-1]
+        self.assertEqual(row["type"], "chat_message")
+        self.assertTrue(row["event_id"].startswith("chat-"))
+        stamp = datetime.fromisoformat(row["at"])
+        self.assertEqual(stamp.utcoffset(), timedelta(hours=9))
+        self.assertLess(abs(datetime.now(timezone.utc) - stamp), timedelta(seconds=30))
+
+    def test_a_client_cannot_set_the_event_time(self):
+        self.assertEqual(self.ask(at="2020-01-01T00:00:00+09:00").status, 400)
+        self.assertEqual(self.stored(), [])
+
+    def test_chat_needs_the_workspace_token_and_the_page_origin(self):
+        body = {"conversation_id": "c-1", "text": "안녕", "device": "phone"}
+        self.assertEqual(self.post("/agent/chat", body, token="").status, 401)
+        self.assertEqual(self.post("/agent/chat", body, token="wrong").status, 401)
+
+    def test_chat_rejects_malformed_bodies(self):
+        for over in ({"conversation_id": "a b"}, {"conversation_id": "x" * 41}, {"conversation_id": ""}, {"text": "가" * 501},
+                     {"text": ""}, {"device": "watch"}, {"text": 5}, {"png": 5}, {"extra": 1}):
+            self.assertEqual(self.ask(**over).status, 400, over)
+
+    def test_a_png_field_that_is_not_a_png_is_refused(self):
+        self.assertEqual(self.ask(png=base64.b64encode(b"GIF89a not a png at all, long enough").decode()).status, 400)
+        self.assertEqual(self.ask(png="not base64!").status, 400)
+        self.assertEqual(self.stored(), [])
+
+    def test_a_second_request_while_one_is_running_is_busy(self):
+        from . import review_agent
+        self.assertTrue(review_agent.SLOTS.acquire(blocking=False))
+        try:
+            self.assertEqual(self.ask().status, 429)
+        finally:
+            review_agent.SLOTS.release()
+
+    @needs_agent
+    def test_a_photo_with_no_reader_on_this_machine_says_so(self):
+        from .agent import photo
+        seen = []
+        with mock.patch.object(photo, "read_photo", lambda raw, frame_id: seen.append(frame_id) and None):
+            response = self.ask(text="", png=self.PNG, device="glasses")
+        self.assertEqual(response.status, 200)
+        reply = json.loads(response.body)
+        self.assertEqual((reply["decision"], reply["reason_code"], reply["card"]["title"]),
+                         ("act", "chat_answer", "이 컴퓨터에서는 사진을 읽을 수 없습니다."))
+        self.assertEqual(len(seen), 1)
+
+    @needs_agent
+    def test_a_read_photo_is_written_as_a_frame_and_answered_from_it(self):
+        from .agent import photo
+        from .agent.glasses import Frame
+        lines = (("합성 분식", .9), ("김밥 3,500", .9), ("원산지 쌀 국내산", .9))
+        with mock.patch.object(photo, "read_photo", lambda raw, frame_id: Frame(frame_id, "", {"engine": "tesseract"}, lines)):
+            response = self.ask(text="", png=self.PNG)
+        self.assertEqual(response.status, 200)
+        reply = json.loads(response.body)
+        self.assertEqual(reply["reason_code"], "query_answer")
+        self.assertIsNotNone(reply["query"])
+        [row] = self.stored()
+        frame = json.loads((self.agent_db.parent / "chat" / (row["event_id"] + ".json")).read_text(encoding="utf-8"))
+        self.assertEqual(frame["frame_id"], row["event_id"])
+        self.assertEqual(frame["lines"][1], {"text": "김밥 3,500", "conf": .9})
+        self.assertNotIn("png", json.dumps(reply))
 
 
 if __name__ == "__main__":

@@ -11,20 +11,33 @@ const AgentCore=(()=>{
     deadline_near:"기한이 다가옴",new_result:"새 결과",correction:"정정본",unverified_output:"근거 확인 실패로 보류",
     preference_changed:"알림 설정 바뀜",no_decision:"에이전트가 판단을 내지 않아 보류",
     agent_error:"모델 호출 오류로 보류",load_error:"원문을 읽지 못해 보류",
-    instruction_line_present:"문서에 지시문 같은 줄 있음(인용 불가)"};
+    instruction_line_present:"문서에 지시문 같은 줄 있음(인용 불가)",
+    visit_prep:"방문 준비 메모",query_answer:"사진 속 메뉴 답",chat_answer:"대화 답",digest:"저녁 묶음",agent_link:"기록 사이 연결 확인",
+    appointment_found:"문서에서 일정을 찾음",split_vote:"판단이 갈려 보류"};
   const relations={SUPERSEDES:"정정함",PRECEDES:"다음 단계",MATCHES_ALLERGY:"알레르기와 겹침",MENTIONS_MEDICATION:"복용약 언급",DUPLICATE_OF:"같은 기록",
     PART_OF:"검진 건에 포함"};
   const episodeKinds={colorectal:"대장암 검진 건"};
   const eventTypes={import_history:"과거 기록 가져오기",source_arrived:"새 기록 도착",device_changes:"워치·기기 변경분",
-    calendar_changed:"일정 변경",preference_changed:"설정 변경",approval:"발송 승인 응답",clock:"시각 확인"};
+    calendar_changed:"일정 변경",preference_changed:"설정 변경",approval:"발송 승인 응답",clock:"시각 확인",chat_message:"대화 메시지"};
   const gates={import:"처음 가져오기 관문",load:"원문 읽기 관문",dedupe:"중복 확인 관문",branch:"자료 종류 관문",
     preference:"알림 설정 관문",allergy:"알레르기 관문",episode:"검진 진행 관문",quiet_hours:"조용한 시간 관문",
-    clock:"기한 확인 관문",notified:"이미 알림 관문",agent:"에이전트",verifier:"출력 검증",approval:"발송 승인"};
+    clock:"기한 확인 관문",notified:"이미 알림 관문",agent:"에이전트",verifier:"출력 검증",approval:"발송 승인",
+    chat:"대화 답 관문",query:"사진 속 메뉴 관문"};
+  // The visit-prep note's sections, the notification tier, an appointment proposal's state and the state of a menu or
+  // label item. The item labels are the ones the phone text uses (korea/agent/glasses.py STATE_LABEL).
+  const SECTIONS=[["schedule","일정"],["bring","챙길 것"],["ask_doctor","의사에게 물을 것"],["check","확인할 기록"]];
+  const tiers={interrupt:"바로",digest:"저녁 묶음"};
+  const proposalStates={pending:"승인 대기",approved:"기록에 들어감",rejected:"거절됨"};
+  const itemStates={record_match:"기록과 겹침",may_contain:"혼입 표시",label_interaction:"약 설명서",instruction_window:"안내문 기간",
+    agent_guess:"추정",instruction_suggests:"안내문 문장",unreadable:"읽지 못함",no_overlap_printed:"표시에서 겹침 못 찾음"};
+  const MODEL_ITEM="에이전트 추정",MODEL_SENTENCE="에이전트 문장";
+  const BARCODE_NOTE="바코드 조회 응답의 원재료 줄에는 알레르기 표시란과 혼입 문구가 없습니다.";
   const STRUCTURAL=new Set(["HAS","ASSERTS"]);
   // Codes come from stored records: look up own keys only, and show anything unknown as written.
   const text=value=>value===undefined||value===null?"":String(value);
   const named=(table,code)=>Object.hasOwn(table,text(code))?table[text(code)]:text(code);
   const list=value=>Array.isArray(value)?value:[];
+  const object=value=>value&&typeof value==="object"&&!Array.isArray(value)?value:{};
 
   const reasonLabel=code=>named(reasons,code);
   const branchLabel=branch=>named(branchNames,branch);
@@ -32,6 +45,9 @@ const AgentCore=(()=>{
   const eventTypeLabel=type=>named(eventTypes,type);
   const approvalLabel=state=>named(approvals,state);
   const decisionKind=kind=>Object.hasOwn(kinds,text(kind))?{...kinds[text(kind)]}:{label:text(kind),tone:"unknown"};
+  const tierLabel=tier=>Object.hasOwn(tiers,text(tier))?tiers[text(tier)]:"";
+  const proposalLabel=state=>named(proposalStates,state);
+  const itemStateLabel=state=>named(itemStates,state);
   const gateLabel=gate=>!text(gate)?"":Object.hasOwn(gates,text(gate))?gates[text(gate)]:"규칙 관문 "+text(gate);
 
   // Event times are recorded in KST; the clock is shown as written and any other offset stays visible.
@@ -115,6 +131,65 @@ const AgentCore=(()=>{
     return {event,steps,unverified:0};
   }
 
+  const quotes=cites=>list(cites).filter(c=>c&&typeof c==="object").map(c=>({sourceId:text(c.source_id),quote:text(c.quote)}));
+
+  // A visit-prep note as four sections in the printed order; an item the model wrote carries the 에이전트 문장 tag.
+  function noteSections(note) {
+    const items=list(note).filter(n=>n&&typeof n==="object");
+    return SECTIONS.map(([section,label])=>({section,label,items:items.filter(n=>n.section===section).map(n=>({
+      text:text(n.text),tag:n.origin==="model"?MODEL_SENTENCE:"",citations:quotes(n.citations)}))}));
+  }
+
+  // An appointment the agent found: when and what, who decides it, how it will be told, and where the sentence is.
+  function proposalView(proposal,tier) {
+    const p=object(proposal);
+    if(!Object.keys(p).length)return null;
+    return {title:text(p.title),when:[text(p.day),text(p.time)].filter(Boolean).join(" "),status:text(p.status),
+      statusLabel:proposalLabel(p.status),tier:text(tier),tierLabel:tierLabel(tier),citations:quotes([p.citation])};
+  }
+
+  // The items of a photo answer, each with its state label; the model's own estimates carry the 에이전트 추정 tag.
+  function queryView(query) {
+    const q=object(query);
+    if(!Object.keys(q).length)return null;
+    return {place:text(q.place),hud:list(q.hud).map(text),barcodeNote:q.barcode_note===true?BARCODE_NOTE:"",
+      excluded:Number(q.excluded_instruction_lines)||0,unreadable:Number(q.unreadable_lines)||0,
+      items:list(q.items).filter(i=>i&&typeof i==="object").map(i=>({name:text(i.name),state:text(i.state),stateLabel:itemStateLabel(i.state),
+        basis:text(i.basis),nextStep:text(i.next_step),tag:i.origin==="model"?MODEL_ITEM:"",citations:quotes(i.citations)}))};
+  }
+
+  // What one chat reply shows: the card, the glasses lines (only when the reply went to glasses), the menu items or
+  // the cited sentences. A held reply shows only that it was held, never its text.
+  function replyView(decision) {
+    const d=object(decision),chat=object(d.chat),shown=!refused(d)&&d.decision!=="hold";
+    const card=shown&&d.card&&typeof d.card==="object"?{title:text(d.card.title),body:text(d.card.body),nextStep:text(d.card.next_step)}:null;
+    const glasses=text(chat.device)==="glasses";
+    return {device:glasses?"glasses":"phone",hud:glasses&&shown?list(chat.hud).map(text):[],card,query:shown?queryView(d.query):null,
+      held:!shown,reasonLabel:reasonLabel(d.reason_code),
+      answer:shown?list(chat.answer).filter(a=>a&&typeof a==="object").map(a=>({text:text(a.text),tag:a.origin==="model"?MODEL_SENTENCE:"",
+        citations:quotes(a.citations)})):[]};
+  }
+
+  // Chat turns grouped by conversation, newest conversation first. The decision log keeps no question text (only the
+  // reply), so the person's own words come from `sent` (event id -> {text,photo}) kept by this browser tab; after a
+  // reload a past turn shows the reply alone.
+  function conversations(state,sent) {
+    const known=object(sent),byId=new Map();
+    for(const r of list(state?.decisions)){
+      if(!r||typeof r!=="object"||r.type!=="chat_message"||!r.decision||typeof r.decision!=="object"||!r.decision.chat)continue;
+      const id=text(r.decision.chat.conversation_id);
+      if(!id)continue;
+      if(!byId.has(id))byId.set(id,{id,turns:[]});
+      const own=Object.hasOwn(known,text(r.event_id))?object(known[r.event_id]):null;
+      byId.get(id).turns.push({eventId:text(r.event_id),at:when(r.at),person:own?{text:text(own.text),photo:own.photo===true}:null,
+        reply:replyView(r.decision)});
+    }
+    return [...byId.values()].map(c=>{
+      const last=c.turns[c.turns.length-1];
+      return {...c,last:last.at.text,title:last.reply.card?.title||c.id};
+    }).reverse();
+  }
+
   function logEntries(state) {
     const rows=list(state?.decisions).filter(r=>r&&typeof r==="object");
     const subject=r=>text(r.decision?.event_id)||text(r.event_id);
@@ -125,7 +200,8 @@ const AgentCore=(()=>{
       const draft=shown&&(text(d.kakao_draft)||text(d.approval))?{text:text(d.kakao_draft),approval:text(d.approval),approvalLabel:approvalLabel(d.approval)}:null;
       return {index:i,eventId:text(r.event_id),at:when(r.at),type:text(r.type),typeLabel:eventTypeLabel(r.type),
         kind:text(d.decision),kindLabel:kind.label,tone:kind.tone,reasonCode:text(d.reason_code),reasonLabel:reasonLabel(d.reason_code),
-        gate:text(d.gate),gateLabel:gateLabel(d.gate),target:subject(r)!==text(r.event_id)?subject(r):"",card,draft,
+        gate:text(d.gate),gateLabel:gateLabel(d.gate),tier:text(d.tier),tierLabel:tierLabel(d.tier),
+        note:shown&&list(d.note).length?noteSections(d.note):null,proposal:shown?proposalView(d.proposal,d.tier):null,target:subject(r)!==text(r.event_id)?subject(r):"",card,draft,
         verified:d.verified===true,compact:kind.tone==="silent",updatedLater:lastIndex.get(subject(r))>i,path:evidencePath(r,state?.tree)};
     }).reverse();
   }
@@ -154,7 +230,8 @@ const AgentCore=(()=>{
     return "에이전트 기록을 읽었습니다. 원문 "+sources+"건, 판단 "+decided+"건.";
   }
 
-  return {BRANCHES,decisionKind,approvalLabel,reasonLabel,branchLabel,relationLabel,eventTypeLabel,gateLabel,when,
+  return {BRANCHES,SECTIONS,decisionKind,approvalLabel,tierLabel,proposalLabel,itemStateLabel,noteSections,proposalView,queryView,
+    replyView,conversations,reasonLabel,branchLabel,relationLabel,eventTypeLabel,gateLabel,when,
     byBranch,treeRows,links,refused,evidencePath,logEntries,tally,statusText};
 })();
 if(typeof module!=="undefined")module.exports=AgentCore;

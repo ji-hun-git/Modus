@@ -747,3 +747,44 @@ def test_one_bad_guess_never_voids_the_others(tmp_path):
     assert {i.name: i.state for i in d.query.items}["김밥"] == "agent_guess" and d.verified
     assert [i.name for i in d.query.items if i.state == "agent_guess"] == ["김밥"]
     assert trace(tmp_path, "q1")["guesses"] == {"kept": 1, "dropped": 2}
+
+
+def test_read_photo_groups_recognized_words_into_lines_with_mean_confidence(monkeypatch):
+    from korea import report_ocr
+    from korea.agent import photo
+    words = [dict(s="3,500", x=300, y=20, w=50, h=20, confidence=70), dict(s="김밥", x=10, y=22, w=40, h=20, confidence=90),
+             dict(s="", x=100, y=21, w=5, h=20, confidence=0),
+             dict(s="콘치즈", x=10, y=60, w=60, h=20, confidence=80), dict(s="5,000", x=300, y=58, w=50, h=20, confidence=60)]
+    monkeypatch.setattr(report_ocr, "recognize", lambda raw: {"words": words})
+    frame = photo.read_photo(b"png-bytes", "chat-1")
+    assert frame.frame_id == "chat-1"
+    assert frame.lines == (("김밥 3,500", pytest.approx(0.8)), ("콘치즈 5,000", pytest.approx(0.7)))
+    import hashlib
+    assert frame.ocr == {"engine": "tesseract", "lang": "kor+eng", "image_sha256": hashlib.sha256(b"png-bytes").hexdigest()}
+
+
+def test_read_photo_is_none_without_tesserocr_or_tessdata(monkeypatch, tmp_path):
+    from korea import report_ocr
+    from korea.agent import photo
+
+    def no_module(raw):
+        raise ImportError("tesserocr")
+
+    monkeypatch.setattr(report_ocr, "recognize", no_module)
+    assert photo.read_photo(b"x", "f") is None
+
+    def no_data(raw):
+        raise RuntimeError("tessdata")
+
+    monkeypatch.setattr(report_ocr, "recognize", no_data)
+    monkeypatch.setattr(report_ocr, "DATA", tmp_path / "missing")
+    assert photo.read_photo(b"x", "f") is None
+
+
+def test_chat_answer_says_when_the_server_has_no_photo_reader(tmp_path):
+    from korea.agent.pipeline import NO_PHOTO_READER
+    pipe = persona_pipeline(tmp_path)
+    (d,) = pipe.process(Event("chat-nr", "2026-12-11T09:00:00+09:00", "chat_message",
+                              {"conversation_id": "c1", "text": "", "device": "glasses", "photo_reader": "missing"}))
+    assert (d.decision, d.reason_code, d.card.title) == ("act", "chat_answer", NO_PHOTO_READER)
+    assert len(d.chat.hud) == 2 and d.chat.hud[1] == "휴대폰에서 자세히"

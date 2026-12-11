@@ -1,4 +1,5 @@
 const test=require("node:test"),assert=require("node:assert/strict");
+const fs=require("node:fs"),path=require("node:path");
 const Board=require("./agent-ui.js");
 
 // A small stand-in for the DOM: elements keep text as plain strings and never parse markup.
@@ -79,7 +80,7 @@ test("one polite status line outlives each redraw and announces loading, the res
     replies.shift()({ok:true,json:async()=>state});await settle();
     assert.equal(status.textContent,"에이전트 기록을 읽었습니다. 원문 1건, 판단 2건.");
     assert.equal(byClass(board,"agent-branch").length,9);
-    const [again]=all(board,n=>n.tagName==="BUTTON");
+    const [again]=all(byClass(board,"agent-head")[0],n=>n.tagName==="BUTTON");
     again.listeners.click();
     replies.shift()({ok:false,status:503,json:async()=>({error:"agent_state_unavailable"})});await settle();
     assert.equal(all(board,n=>n.getAttribute("role")==="status")[0],status);
@@ -137,4 +138,138 @@ test("the header shows decisions as run.json counts them, pending drafts and app
     r("e06","source_arrived","e06","act","pending"),r("e07","approval","e06","act","approved"),r("e09","source_arrived","e09","act","pending"),
     r("e10","source_arrived","e10","silent","")]});
   assert.equal(flat(byClass(board,"agent-tally")[0]),"판단 4건 · 말함 3 · 침묵 1 · 보류 0 · 확인 요청 0 · 승인 대기 1 · 승인 1 · 거절 1");
+});
+
+// ---- chat, visit-prep note and appointment asks -----------------------------------------------------------------
+const cite=(quote="합성 안내문 문장")=>({source_id:"photo:chat-1",quote});
+const chatRow=(id,conv,device,decision)=>({event_id:id,at:"2026-12-11T09:00:00+09:00",type:"chat_message",
+  decision:{event_id:id,gate:"query",citations:[],kakao_draft:"",verified:true,approval:"",trace_id:"",tier:"",...decision,
+    chat:{conversation_id:conv,device,hud:device==="glasses"?["⏳ 흑미 주먹밥 안내문 기간","? 김밥 추정","휴대폰에 메뉴 2개 정리"]:[],answer:[]}}});
+const menu={place:"합성 분식",place_type:"restaurant",hud:["⏳ 흑미 주먹밥 안내문 기간","? 김밥 추정","휴대폰에 메뉴 2개 정리"],
+  excluded_instruction_lines:1,unreadable_lines:2,barcode_note:true,items:[
+    {name:"흑미 주먹밥",line:2,state:"instruction_window",citations:[cite("흑미 주먹밥 2,500")],basis:"<b>굵게</b> 안내문 기간 안",next_step:"약사에게 물어보기",origin:"code"},
+    {name:"김밥",line:1,state:"agent_guess",citations:[],basis:"추정",next_step:"",origin:"model"}]};
+const menuCard={title:"사진 속 메뉴: 합성 분식",body:"본문",next_step:"약사에게 물어보기"};
+
+test("a glasses menu answer draws exactly its three lines in .agent-hud and one list item per menu item",()=>{
+  const panel=Board.chatPanel(doc,{send:async()=>{}});
+  panel.update({decisions:[chatRow("chat-aa","c-1","glasses",{decision:"act",reason_code:"query_answer",card:menuCard,query:menu})]});
+  const [hud]=byClass(panel.node,"agent-hud");
+  assert.deepEqual(hud.children.map(c=>c.textContent),menu.hud);
+  const items=all(byClass(panel.node,"agent-phone")[0],n=>n.tagName==="LI");
+  assert.equal(items.length,2);
+  assert.match(flat(items[0]),/^안내문 기간 흑미 주먹밥 <b>굵게<\/b> 안내문 기간 안 약사에게 물어보기/);
+  assert.match(flat(items[1]),/추정 김밥.*에이전트 추정/);
+  assert.equal(flat(items[0]).includes("에이전트 추정"),false);
+  assert.equal(flat(items[0]).includes("<b>굵게</b> 안내문 기간 안"),true);
+  assert.equal(all(panel.node,n=>n.tagName==="B").length,0);
+  assert.match(flat(panel.node),/바코드 조회 응답의 원재료 줄에는 알레르기 표시란과 혼입 문구가 없습니다\./);
+  assert.match(flat(panel.node),/지시문으로 보이는 줄 1개 제외/);
+  assert.match(flat(panel.node),/읽을 수 없는 줄 2개/);
+  assert.match(flat(panel.node),/사진 속 메뉴: 합성 분식.*다음 단계.*약사에게 물어보기/);
+});
+
+test("a phone reply has no glasses box, even if the row carries lines",()=>{
+  const row=chatRow("chat-bb","c-2","phone",{decision:"act",reason_code:"query_answer",card:menuCard,query:menu});
+  row.decision.chat.hud=menu.hud;
+  const panel=Board.chatPanel(doc,{send:async()=>{}});
+  panel.update({decisions:[row]});
+  assert.equal(byClass(panel.node,"agent-hud").length,0);
+  assert.equal(all(byClass(panel.node,"agent-phone")[0],n=>n.tagName==="LI").length,2);
+});
+
+test("a text answer shows each cited sentence, tags the agent's own and shows a held reply without its text",()=>{
+  const row=chatRow("chat-cc","c-3","phone",{decision:"act",reason_code:"chat_answer",gate:"chat",card:{title:"기록에서 찾은 내용",body:"b",next_step:""}});
+  row.decision.chat.answer=[{text:"코드가 쓴 문장",origin:"code",citations:[cite("원문 한 줄")]},{text:"모델이 쓴 문장",origin:"model",citations:[]}];
+  const held=chatRow("chat-dd","c-3","glasses",{decision:"hold",reason_code:"unverified_output",gate:"verifier",verified:false,
+    card:{title:"지어낸 제목",body:"지어낸 본문",next_step:""}});
+  const panel=Board.chatPanel(doc,{send:async()=>{}});
+  panel.update({decisions:[row,held]});
+  const answer=all(byClass(panel.node,"agent-answer")[0],n=>n.tagName==="LI");
+  assert.equal(answer.length,2);
+  assert.match(flat(answer[1]),/모델이 쓴 문장.*에이전트 문장/);
+  assert.equal(flat(answer[0]).includes("에이전트 문장"),false);
+  assert.match(flat(byClass(panel.node,"agent-held")[0]),/보류/);
+  assert.doesNotMatch(flat(panel.node),/지어낸/);
+  assert.equal(byClass(panel.node,"agent-hud").length,0);
+});
+
+const noteRow=(extra={})=>({event_id:"e20",at:"2026-12-11T08:00:00+09:00",type:"clock",decision:{event_id:"e20",decision:"act",reason_code:"visit_prep",
+  gate:"agent",citations:[],card:{title:"내일 진료 준비",body:"본문",next_step:"챙기기"},kakao_draft:"",verified:true,approval:"",trace_id:"",tier:"interrupt",
+  note:[{section:"schedule",citations:[cite("12월 12일 10:00 진료")],text:"12월 12일 10:00 진료",origin:"model"},
+    {section:"bring",citations:[],text:"검진 결과지",origin:"code"},
+    {section:"ask_doctor",citations:[],text:"이 약을 계속 먹어야 하나요?",origin:"model"},
+    {section:"check",citations:[cite("처방 기록")],text:"<i>처방 기록</i>",origin:"code"}],...extra}});
+
+test("a visit-prep entry renders its four sections, tags the agent's sentences and shows the tier",()=>{
+  const board=doc.createElement("section");
+  Board.render(board,{...state,decisions:[noteRow()]});
+  const [note]=byClass(board,"agent-note");
+  assert.deepEqual(all(note,n=>n.tagName==="H4").map(flat),["일정","챙길 것","의사에게 물을 것","확인할 기록"]);
+  const tags=byClass(note,"agent-tag").map(flat);
+  assert.deepEqual(tags,["에이전트 문장","에이전트 문장"]);
+  assert.equal(flat(note).includes("<i>처방 기록</i>"),true);
+  assert.equal(flat(byClass(board,"agent-tier")[0]),"바로");
+});
+
+test("a note with no item in a section still prints that heading and says there is none",()=>{
+  const board=doc.createElement("section");
+  Board.render(board,{...state,decisions:[noteRow({note:[{section:"bring",citations:[],text:"검진 결과지",origin:"code"}]})]});
+  const [note]=byClass(board,"agent-note");
+  assert.equal(all(note,n=>n.tagName==="H4").length,4);
+  assert.equal(byClass(note,"agent-none").length,3);
+});
+
+test("an appointment ask shows 확인 요청, its tier and each proposal status",()=>{
+  const ask=(status,tier)=>({event_id:"e30-"+status,at:"2026-12-11T09:00:00+09:00",type:"source_arrived",decision:{event_id:"e30-"+status,
+    decision:"ask",reason_code:"appointment_found",gate:"agent",citations:[],card:null,kakao_draft:"",verified:true,approval:"",trace_id:"",tier,
+    proposal:{day:"2026-12-18",time:"10:30",title:"합성 내과 외래",citation:cite("12월 18일 10:30 내과 외래"),status}}});
+  const board=doc.createElement("section");
+  Board.render(board,{...state,decisions:[ask("pending","digest"),ask("approved","digest"),ask("rejected","interrupt")]});
+  const blocks=byClass(board,"agent-proposal");
+  assert.equal(blocks.length,3);
+  const text=blocks.map(flat);
+  assert.match(text[2],/^확인 요청.*2026-12-18 10:30 · 합성 내과 외래.*저녁 묶음.*승인 대기.*12월 18일 10:30 내과 외래/);
+  assert.match(text[1],/기록에 들어감/);
+  assert.match(text[0],/바로.*거절됨/);
+  assert.match(flat(byClass(board,"agent-verdict")[0]),/확인 요청/);
+});
+
+test("sending posts only the conversation, text, device and png, never a time, and shows both bubbles",async()=>{
+  const sentBodies=[];
+  const panel=Board.chatPanel(doc,{toPng:async file=>{assert.equal(file.name,"menu.jpg");return "UE5H";},send:async body=>{
+    sentBodies.push(body);
+    return {event_id:"chat-ee",at:"2026-12-11T09:05:00+09:00",decision:"act",reason_code:"query_answer",card:menuCard,query:menu,
+      chat:{conversation_id:body.conversation_id,device:body.device,hud:menu.hud,answer:[]}};
+  }});
+  const [form]=all(panel.node,n=>n.tagName==="FORM"),[text]=all(panel.node,n=>n.tagName==="TEXTAREA");
+  const [pick]=all(panel.node,n=>n.tagName==="INPUT"),glasses=all(panel.node,n=>n.tagName==="BUTTON"&&n.dataset.device==="glasses")[0];
+  glasses.listeners.click();
+  assert.equal(glasses.getAttribute("aria-pressed"),"true");
+  text.value="  여기서 뭐가 괜찮아?  ";
+  pick.files=[{name:"menu.jpg"}];pick.listeners.change();
+  await form.listeners.submit({preventDefault(){}});
+  assert.equal(sentBodies.length,1);
+  assert.deepEqual(Object.keys(sentBodies[0]).sort(),["conversation_id","device","png","text"]);
+  assert.match(sentBodies[0].conversation_id,/^[A-Za-z0-9-]{1,40}$/);
+  assert.equal(sentBodies[0].text,"여기서 뭐가 괜찮아?");
+  assert.equal(sentBodies[0].device,"glasses");
+  const bubbles=byClass(panel.node,"agent-bubble");
+  assert.match(flat(bubbles[0]),/여기서 뭐가 괜찮아\?.*사진 1장/);
+  assert.equal(byClass(bubbles[1],"agent-hud").length,1);
+  assert.equal(text.value,"");
+});
+
+test("a failed send says why and keeps the draft",async()=>{
+  const panel=Board.chatPanel(doc,{send:async()=>{throw Object.assign(Error("429"),{userMessage:"에이전트가 다른 요청을 처리 중입니다."});}});
+  const [form]=all(panel.node,n=>n.tagName==="FORM"),[text]=all(panel.node,n=>n.tagName==="TEXTAREA");
+  text.value="질문";
+  await form.listeners.submit({preventDefault(){}});
+  assert.match(flat(byClass(panel.node,"agent-chat-error")[0]),/다른 요청을 처리 중/);
+  assert.equal(text.value,"질문");
+});
+
+test("the workspace may send chat messages to the local agent and the chat code builds no markup",()=>{
+  const device=fs.readFileSync(path.join(__dirname,"device.js"),"utf8");
+  assert.match(device,/report-ocr\|agent\\\/chat\|review-proposal/);
 });
