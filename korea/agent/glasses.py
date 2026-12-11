@@ -185,9 +185,9 @@ def barcode_lines(sources: tuple[Source, ...] | list[Source]) -> list[Citation]:
 
 
 def uses_barcode(kind: str, items: list[QueryItem], extra: list[Citation]) -> bool:
-    """Whether a C002 line was joined to an item that reached a finding: a package item left `unreadable` or at
-    `no_overlap_printed` says nothing from it."""
-    return bool(extra) and kind == "package" and any(i.state not in ("unreadable", "no_overlap_printed") for i in items)
+    """Whether a C002 line joined the printed lines of a package item that was read: any state but `unreadable`, so a
+    `no_overlap_printed` answer carries the caveat too."""
+    return bool(extra) and kind == "package" and any(i.state != "unreadable" for i in items)
 
 
 def code_states(f: Frame, kind: str, src: Source, tree: Tree, at: datetime,

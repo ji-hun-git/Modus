@@ -495,14 +495,15 @@ def test_where_label_is_not_the_agents_wording_but_model_prose_is_still_checked(
     assert "glasses_banned:안전" in answer_problems(bad, pipe.tree)
 
 
-def test_barcode_note_survives_the_stored_json_and_is_only_for_findings(tmp_path):
+def test_barcode_note_survives_the_stored_json_and_shows_unless_unreadable(tmp_path):
     (d,) = run_events(persona_pipeline(tmp_path), ["e00", "e26"])["e26"]
     assert d.query.barcode_note is True
     assert decision_from_dict(json.loads(json.dumps(dataclasses.asdict(d)))).query.barcode_note is True
-    # no recorded allergy: the item stays at no_overlap_printed (no cross-contact hit) -> no note
+    # nothing recorded: the item stays at no_overlap_printed, and the note still says what the response lacks
     (Path(tmp_path) / "none").mkdir()
     (d,) = run_events(persona_pipeline(Path(tmp_path) / "none"), ["e26"])["e26"]
-    assert d.query.items[0].state != "may_contain" and d.query.barcode_note is False and "혼입 문구가 없습니다" not in d.card.body
+    assert d.query.items[0].state == "no_overlap_printed" and d.query.barcode_note is True
+    assert "알레르기 표시란과 혼입 문구가 없습니다" in d.card.body
 
 
 def test_resending_the_same_photo_adds_no_response_sources(tmp_path):
