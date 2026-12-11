@@ -78,6 +78,13 @@ you need more, then decide act / silent / hold / ask.
      ask only: this free-text document seems to be about the same appointment or instruction as another stored
      record; cite one line of this document and one line of the other record (two different documents). It is the
      agent's judgment, not a code rule, and the card says so; no kakao memo.
+   - appointment_found: ask 전용. 이번 문서에 다음 진료·검사 일정이 날짜와 시각으로 인쇄되어 있을 때, 먼저
+     propose_appointment(day, time, title, citation)로 그 일정을 제안하고(citation은 날짜·시각이 인쇄된 줄을 글자 그대로),
+     이어서 같은 줄을 인용해 ask·appointment_found를 제출합니다. 코드가 인쇄된 날짜·시각과 맞는지 확인하며, 사람이 승인해야만
+     기록에 들어갑니다. 카톡 메모는 쓰지 않습니다.
+     ask only: this document prints a follow-up appointment with a date and time; first call propose_appointment (the
+     citation is the verbatim line that prints them), then submit ask / appointment_found citing the same line. Code
+     checks the printed moment; the appointment enters the record only if the person approves; no kakao memo.
    - new_result: 이 사람이 아직 듣지 못한 결과 문서입니다(첫 메시지의 told_before: no). 상태가 정정본(amended)이어도
      이전 판본을 들은 적이 없으면 new_result입니다. 결과 줄과, 있으면 '향후 계획' 줄을 인용합니다.
      A result the person has not heard about (told_before: no), even when its status says amended; cite the result
@@ -336,10 +343,17 @@ class DeepAgentRunner:
         cites = [Citation(c["source_id"], c["quote"]) for c in citation_dicts(args.get("citations"))]
         if kind not in ("act", "ask"):
             return Decision(event_id, kind, reason, gate="agent", citations=cites)
+        proposal = None
+        if reason == "appointment_found":  # the proposal the tool recorded; the verifier checks it against its quote
+            proposal = ctx.get("proposal")
+            if proposal is None:
+                return Decision(event_id, "hold", "unverified_output", gate="agent")
+            if proposal.citation not in cites:
+                cites.append(proposal.citation)  # the card quotes it, so it is cited and checked like any citation
         good = [Citation(c["source_id"], c["quote"]) for c in verbatim_citations(self.tree, cites)]
         rendered = self.cards.render(reason, good, ctx)
         return Decision(event_id, kind, reason, gate="agent", citations=cites,
-                        card=rendered[0] if rendered else None)
+                        card=rendered[0] if rendered else None, proposal=proposal)
 
     def _with_memo(self, decision: Decision, draft: dict, ctx: dict) -> Decision:
         """Attach the memo only if every number and quoted span in it comes from a verified decision citation."""

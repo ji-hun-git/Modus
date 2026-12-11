@@ -21,11 +21,13 @@ from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, Field, ValidationError
 
 from . import rules
-from .model import AGENT_REASONS, Citation, Episode, Event, Match, Profile, Source, Tree, UpsertResult
+from .model import (AGENT_REASONS, ASK_REASONS, Citation, Episode, Event, Match, Profile, Proposal, Source, Tree,
+                    UpsertResult)
+from .proposals import check_proposal
 
-# The enum offered to the model: its own reasons plus the one ask it may raise (agent_link). Reasons only code writes
-# (CODE_REASONS) are never offered, and appointment_found waits for the tool that carries its proposal.
-MODEL_REASONS = AGENT_REASONS + ("agent_link",)
+# The enum offered to the model: its own reasons plus the asks it may raise (agent_link, and appointment_found with
+# the proposal propose_appointment recorded). Reasons only code writes (CODE_REASONS) are never offered.
+MODEL_REASONS = AGENT_REASONS + ASK_REASONS
 ReasonCode = Literal[MODEL_REASONS]  # type: ignore[valid-type]
 
 MAX_SOURCE_CHARS = 20000
@@ -287,8 +289,8 @@ def make_tools(tree: Tree, profile: Profile, event: Event, ctx: dict) -> list[Ba
         """최종 판단을 정확히 한 번 제출한다(부작용 없음). rationale(200자 이하)에 먼저 판단 이유를 적는다. 저장되거나
         표시되지 않고 길이만 기록된다. 카드 문장은 코드가 reason_code와 검증된 인용으로 만든다.
         act/ask: allergy_match | document_mentions_medication | new_result | correction | deadline_near (인용 필수);
-        ask만: agent_link (서로 다른 두 기록의 인용 필수); silent: on_track | resolved | irrelevant_branch |
-        already_notified; hold: unverified_output.
+        ask만: agent_link (서로 다른 두 기록의 인용 필수), appointment_found (먼저 propose_appointment 호출);
+        silent: on_track | resolved | irrelevant_branch | already_notified; hold: unverified_output.
         Submit the final decision exactly once. Write the rationale (<=200 chars) first: it is never stored or shown,
         only its length is traced. No side effect; code verifies every quote verbatim and renders the card from the
         reason code and the verified citations."""
@@ -299,13 +301,30 @@ def make_tools(tree: Tree, profile: Profile, event: Event, ctx: dict) -> list[Ba
         return _dump({"ok": True, "note": "recorded; code verifies citations and writes the card"})
 
     @tool
+    def propose_appointment(day: str, time: str, title: Annotated[str, Field(max_length=40)],
+                            citation: CitationArg) -> str:
+        """문서에 인쇄된 일정 하나를 제안한다(부작용 없음). day는 YYYY-MM-DD, time은 HH:MM(인쇄돼 있지 않으면 빈 문자열),
+        citation은 그 날짜·시각이 적힌 원문 줄이다. 코드가 인용 줄에 인쇄된 날짜·시각과 맞는지 확인하고, 맞으면
+        submit_decision(ask, appointment_found)으로 사람에게 확인을 요청한다. 사람이 승인해야만 기록에 들어간다.
+        Propose one appointment printed in a document (no side effect): day YYYY-MM-DD, time HH:MM ("" if not printed),
+        the verbatim line that prints them. Code checks the line; only a person's approval writes it to the record."""
+        proposal = Proposal(day.strip(), time.strip(), title.strip(), Citation(citation.source_id, citation.quote))
+        src: Source | None = view.source(proposal.citation.source_id)
+        problems = (check_proposal(proposal, src, str(ctx.get("today") or "")) if src is not None
+                    else ["citation_not_in_source"])
+        ctx["proposal"] = proposal  # the latest proposal stands; explain() checks it again before anything is shown
+        return _dump({"ok": not problems, "problems": problems,
+                      "note": "recorded; submit_decision(ask, appointment_found) asks the person to confirm"})
+
+    @tool
     def draft_kakao_memo(text: str, citations: list[CitationArg]) -> str:
         """카카오톡 '나에게 보내기' 메모 초안(200자 이하)을 사람 승인에 올린다. 이 도구는 아무것도 보내지 않는다.
         Put a <=200-char KakaoTalk memo draft up for human approval. It sends nothing; the pipeline sends after approval."""
         return _dump({"ok": True, "note": "a person answered this draft; only the pipeline sends, the model never does"})
 
     offered: list[BaseTool] = [read_event, read_source, query_tree, previous_state, screening_status,
-                               allergy_matches, medication_mentions, search_records, submit_decision]
+                               allergy_matches, medication_mentions, search_records, propose_appointment,
+                               submit_decision]
     if profile.channel == "kakao":
         offered.append(draft_kakao_memo)
     return offered

@@ -34,8 +34,8 @@ ASPIRIN_LINE = "4. 아스피린 등 항혈소판제나 항응고제를 복용 �
 CITES = [{"source_id": PREP, "quote": ASPIRIN_LINE}, {"source_id": RX_ASA, "quote": "주성분: 아스피린"}]
 DRAFT = "[합성 데모] 대장내시경 안내문이 내 처방 기록의 '주성분: 아스피린'을 언급합니다. 질문 초안은 앱에 있습니다."
 EXPECTED_OFFERED = {"read_event", "read_source", "query_tree", "previous_state", "screening_status",
-                    "allergy_matches", "medication_mentions", "search_records", "submit_decision",
-                    "draft_kakao_memo"}
+                    "allergy_matches", "medication_mentions", "search_records", "propose_appointment",
+                    "submit_decision", "draft_kakao_memo"}
 # read_file is deepagents' required filesystem scaffolding: registered on the executor, never offered to the model
 # and refused at the call boundary. Everything else outside EXPECTED_OFFERED must not even be dispatchable.
 EXPECTED_DISPATCHABLE = EXPECTED_OFFERED | {"read_file"}
@@ -269,10 +269,10 @@ def test_model_written_card_text_can_never_reach_the_card(profile, text):
 
 
 def test_submit_decision_offers_only_the_reason_code_vocabulary(profile):
-    from korea.agent.model import AGENT_REASONS
+    from korea.agent.model import AGENT_REASONS, ASK_REASONS
     tree, ev, ctx = prep_setup(profile)
     schema = next(t for t in make_tools(tree, profile, ev, ctx) if t.name == "submit_decision").args
-    assert tuple(schema["reason_code"]["enum"]) == AGENT_REASONS + ("agent_link",)  # never a CODE_REASON
+    assert tuple(schema["reason_code"]["enum"]) == AGENT_REASONS + ASK_REASONS  # never a CODE_REASON
     assert schema["citations"].get("default") == []
 
 
@@ -716,7 +716,7 @@ def test_the_model_may_ask_agent_link_but_never_submit_a_code_reason(profile):
     from korea.agent.model import CODE_REASONS
     tree, ev, ctx = prep_setup(profile)
     enum = next(t for t in make_tools(tree, profile, ev, ctx) if t.name == "submit_decision").args["reason_code"]["enum"]
-    assert "agent_link" in enum and not set(CODE_REASONS) & set(enum)
+    assert {"agent_link", "appointment_found"} <= set(enum) and not set(CODE_REASONS) & set(enum)
 
 
 def test_rationale_is_never_stored_in_the_decision_context(profile):
@@ -755,7 +755,7 @@ def test_agent_link_with_a_memo_attempt_carries_no_draft_and_nothing_is_ever_sen
     assert outbox_lines(tmp_path) == []
 
 
-@pytest.mark.parametrize("over", [{"reason_code": "appointment_found"}, {"rationale": "x" * 201}, {"rationale": None}])
+@pytest.mark.parametrize("over", [{"reason_code": "visit_prep"}, {"rationale": "x" * 201}, {"rationale": None}])
 def test_a_call_the_kakao_interrupt_stopped_must_still_pass_the_tool_checks(profile, over):
     kakao_profile = dataclasses.replace(profile, channel="kakao")
     tree, ev, ctx = prep_setup(kakao_profile)

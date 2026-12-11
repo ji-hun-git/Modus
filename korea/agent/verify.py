@@ -17,6 +17,7 @@ import json
 import re
 
 from korea.agent.model import RULE_BACKED_REASONS, Citation, Decision, Tree
+from korea.agent.proposals import check_proposal
 from korea.agent.rules import VERSIONED, rule_backs
 from korea.agent.sources._common import instruction_lines
 
@@ -156,6 +157,19 @@ def _two_sources(cites: list[Citation], subject_id: str | None) -> bool:
     return _same_document(subject_id) in ids and len(ids) >= 2
 
 
+def _proposal_problems(decision: Decision, tree: Tree, today: str | None, subject_id: str | None) -> list[str]:
+    """An appointment proposal must be pending, cited, from the source the event brought, and match the moment its
+    quote prints; its title is the agent's own words, held to the length and wording rules of a one-line item."""
+    p = decision.proposal
+    if p is None or p.status != "pending":
+        return ["proposal_missing"]
+    out = [] if p.citation in decision.citations else ["proposal_not_cited"]
+    source = tree.source(subject_id or p.citation.source_id)
+    out += check_proposal(p, source, today or "") if source is not None else ["citation_not_in_source"]
+    out += [f"proposal_title:{problem}" for problem in item_problems(p.title, [p.citation.quote], max_chars=40)]
+    return out
+
+
 def explain(decision: Decision, tree: Tree, *, today: str | None = None, lead_days: int = 0,
             subject_id: str | None = None) -> list[str]:
     """Failure reasons for the decision (deduplicated); an empty list means it passes. `today` and `lead_days` date
@@ -170,6 +184,8 @@ def explain(decision: Decision, tree: Tree, *, today: str | None = None, lead_da
         reasons.append("reason_unsupported")
     if speaks and decision.reason_code == "agent_link" and not _two_sources(list(decision.citations), subject_id):
         reasons.append("agent_link_needs_two_sources")
+    if speaks and decision.reason_code == "appointment_found":
+        reasons += _proposal_problems(decision, tree, today, subject_id)
     if speaks and decision.card is None:
         reasons.append("missing_card")
     quotes: list[str] = []
@@ -212,7 +228,7 @@ def verify(decision: Decision, tree: Tree, *, today: str | None = None, lead_day
     and only the citations that are verbatim and citable, so nothing unchecked is recorded or shown."""
     if explain(decision, tree, today=today, lead_days=lead_days, subject_id=subject_id):
         return dataclasses.replace(decision, decision="hold", reason_code="unverified_output", gate="verifier",
-                                   verified=False, kakao_draft="", card=None,
+                                   verified=False, kakao_draft="", card=None, proposal=None,
                                    citations=checked_citations(decision, tree))
     return dataclasses.replace(decision, verified=decision.decision in ("act", "ask"))
 

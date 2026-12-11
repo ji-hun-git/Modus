@@ -152,5 +152,5 @@ def pre_gate(event: Event, upsert: UpsertResult | None, source: Source | None, p
 def post_gate(decision: Decision, tree: Tree) -> Decision:
     if decision.verified and decision.decision in ("act", "ask") and tree.was_notified(fingerprint(decision)):
         return dataclasses.replace(decision, decision="silent", reason_code="already_notified",
-                                   gate="notified", kakao_draft="", approval="", verified=False)
+                                   gate="notified", kakao_draft="", approval="", verified=False, proposal=None)
     return decision

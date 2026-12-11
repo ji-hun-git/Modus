@@ -20,6 +20,7 @@ from . import kakao
 from .gates import post_gate, pre_gate
 from .model import (Card, Citation, Decision, Event, NoteItem, Profile, Proposal, QueryAnswer, QueryItem, Source, Tree,
                     UpsertResult)
+from .proposals import proposal_source
 from .rules import allergy_matches, document_medication_mentions, record_links, screening_episodes
 from .sources import load_any
 from .sources._common import INSTRUCTION_PATTERN, instruction_lines  # noqa: F401  (INSTRUCTION_PATTERN: re-export)
@@ -91,6 +92,14 @@ def decision_from_dict(d: dict) -> Decision:
                     proposal=_proposal(d["proposal"]) if d.get("proposal") else None,
                     note=tuple(_note_item(n) for n in d.get("note") or ()),
                     query=_query(d["query"]) if d.get("query") else None)
+
+
+def _open_decision(rows: list[Decision]) -> Decision | None:
+    """The decision an approval answers: the latest state of the last decision still waiting for a person (a Kakao
+    draft or a proposal), else the last row. A row answered later (same reason and citations) is no longer waiting."""
+    latest = {(d.reason_code, tuple(d.citations)): d for d in rows}
+    waiting = [d for d in latest.values() if d.approval == "pending" or (d.proposal and d.proposal.status == "pending")]
+    return waiting[-1] if waiting else (rows[-1] if rows else None)
 
 
 def untrusted_lines(source: Source | None) -> list[dict]:
@@ -303,15 +312,17 @@ class Pipeline:
         ref = str(event.payload.get("event_ref", ""))
         choice = str(event.payload.get("choice", ""))
         text = str(event.payload.get("text", "") or "")
-        rows = [r for r in self.tree.decisions() if r["decision"]["event_id"] == ref]
-        base = decision_from_dict(rows[-1]["decision"]) if rows else None
+        base = _open_decision([decision_from_dict(r["decision"]) for r in self.tree.decisions()
+                               if r["decision"]["event_id"] == ref])
         line = {"event_id": event.event_id, "at": event.at, "type": event.type, "trigger": event.event_id,
                 "event_ref": ref, "choice": choice, "upsert": [], "gate": "approval", "runner": "",
                 "tool_calls": [], "decision": base.decision if base else "",
                 "reason_code": base.reason_code if base else "", "verified": bool(base and base.verified),
                 "approval": base.approval if base else "", "citations": _cites(base), "verifier": [],
                 "untrusted_instructions": [], "flags": [], "sent": False, "edited_by_person": False,
-                "edit_verifier": []}
+                "edit_verifier": [], "proposal_status": base.proposal.status if base and base.proposal else ""}
+        if base is not None and base.proposal is not None and base.proposal.status == "pending":
+            return self._answer_proposal(event, base, choice, line)
         if base is not None and base.approval == "send_unknown":
             self._trace({**line, "note": "send_unknown_refused"})  # it may have arrived: never resent automatically
             return []
@@ -355,6 +366,28 @@ class Pipeline:
                                        trace_id=f"{event.event_id}:{ref}")
         self.tree.record_decision(event, decision)
         self._trace({**line, "approval": decision.approval})
+        return [decision]
+
+    def _answer_proposal(self, event: Event, base: Decision, choice: str, line: dict) -> list[Decision]:
+        """A person's answer to an appointment the agent proposed. Only an approval writes it to the tree, available
+        from the approval's own time; edit is not an answer; nothing here touches the outbox."""
+        p = base.proposal
+        if p is None or base.reason_code != "appointment_found" or not base.verified:
+            self._trace({**line, "note": "no_pending_draft"})  # only a verified, still-pending proposal is answerable
+            return []
+        if choice not in ("approve", "reject"):
+            self._trace({**line, "note": "invalid_choice"})
+            return []
+        if choice == "approve":
+            origin = self.tree.source(p.citation.source_id)
+            if origin is None:
+                self._trace({**line, "note": "proposal_source_missing"})
+                return []
+            self.tree.upsert(proposal_source(base, origin, self.today_fn(event.at)), event.at)
+        answered = dataclasses.replace(p, status=APPROVAL[choice])  # type: ignore[arg-type]
+        decision = dataclasses.replace(base, proposal=answered, trace_id=f"{event.event_id}:{base.event_id}")
+        self.tree.record_decision(event, decision)
+        self._trace({**line, "proposal_status": answered.status})
         return [decision]
 
     def _preference(self, event: Event) -> list[Decision]:

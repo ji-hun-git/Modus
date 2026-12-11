@@ -60,7 +60,7 @@ def injection_line_number() -> int:
 
 
 def test_read_events_parses_timeline():
-    assert [e.event_id for e in EVENTS] == [f"e{i:02d}" for i in (*range(10), 17, 10, 11, 12, 27, 28, 13, 14)]
+    assert [e.event_id for e in EVENTS] == [f"e{i:02d}" for i in (*range(10), 17, 10, 22, 23, 11, 12, 27, 28, 13, 14)]
     assert BY_ID["e05"].payload == {"event_ref": "e04", "choice": "reject"}
 
 
@@ -79,7 +79,7 @@ def test_pipeline_rows_e00_to_e03_never_call_runner(tmp_path, profile):
 
 def test_hold_released_on_clock_after_quiet_hours(tmp_path, profile):
     pipe = make_pipe(tmp_path, profile, lambda tree: TemplateRunner(tree, profile))
-    for ev in EVENTS[:13]:  # e00..e11 (e17 sits between e09 and e10)
+    for ev in EVENTS[:15]:  # e00..e11 (e17 sits between e09 and e10, e22/e23 between e10 and e11)
         pipe.process(ev)
     held = latest_by_subject(pipe.tree)["e11"]["decision"]
     assert (held["decision"], held["reason_code"], held["gate"]) == ("hold", "quiet_hours", "quiet_hours")
@@ -469,3 +469,16 @@ def test_settled_decisions_carry_their_tier_and_the_trace_shows_it(tmp_path, pro
     lines = [json.loads(x) for x in (tmp_path / "trace.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [(x["tier"], x["rationale_chars"]) for x in lines if x["event_id"] == "e04"] == [("interrupt", 0)]
     assert [x["tier"] for x in lines if x["event_id"] == "e00"] == [""]
+
+
+def test_an_approval_answers_the_latest_state_of_a_decision_still_waiting():
+    from korea.agent.pipeline import _open_decision
+    cite = Citation("file:x.txt#1", "다음 외래 2026.12.04(금) 10:00")
+    pending = Decision("e22", "ask", "appointment_found", citations=[cite], verified=True,
+                       proposal=Proposal("2026-12-04", "10:00", "다음 외래", cite))
+    answered = dataclasses.replace(pending, proposal=dataclasses.replace(pending.proposal, status="approved"))
+    other = Decision("e22", "silent", "on_track")
+    assert _open_decision([pending]) is pending
+    assert _open_decision([pending, answered]) is answered  # nothing waits: the last row stands
+    assert _open_decision([pending, other]) is pending  # a later unrelated row does not hide a waiting proposal
+    assert _open_decision([]) is None
