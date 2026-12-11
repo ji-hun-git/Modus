@@ -45,26 +45,28 @@ NON_INGREDIENT_LABELS = ("제조원", "제조사", "제조업소", "제조일", 
                          "수입원", "수입판매원", "수입자", "수입업소", "업소명", "소재지", "주소", "보관", "유통기한", "소비기한",
                          "품질유지기한", "반품", "교환", "고객", "소비자상담", "상담", "문의", "전화", "내용량", "중량", "용량",
                          "식품유형", "품목보고번호", "영양")
-# A word that says the thing before it is absent: an allergen word with one of these in its list item is neither
-# declared nor may-contain (우유 무첨가, 땅콩 없음, 밀 프리).
+# R122: a word that says the allergen word right before it is absent (우유 무첨가, 땅콩 없음, 밀 프리, 우유불포함). It
+# cancels only that word, and only when it follows it directly: optional spaces, the absence word, then a boundary (the
+# end of the item, whitespace, or one of , . ) ] } / · ; : and the full-width ， 、 ） ：). An absence word before an
+# allergen word (무첨가 우유) or inside a longer word (프리미엄, 프리믹스, 프리터) cancels nothing. Plain grammar, no K source.
 ABSENCE_WORDS = ("무첨가", "없음", "프리", "불포함", "미포함", "무함유", "미함유", "미사용", "不使用")
+_ABSENT_AFTER = re.compile(r"\s*(?:" + "|".join(map(re.escape, ABSENCE_WORDS)) + r")(?=$|[\s,.)\]}/·;:，、）：])")
 
 
 def read_text_of(line: str) -> str:
-    """The line as read for allergen words, same length as the printed line: "" when its label is a non-ingredient field
-    (NON_INGREDIENT_LABELS), else the line with every list item that holds an absence word blanked. Both the notification
-    path (labels.parse_food) and the photo path (glasses.read_lines) read a label line through this."""
+    """The line as read for allergen words: "" when its label is a non-ingredient field (NON_INGREDIENT_LABELS), else the
+    printed line, same length, with every allergen word that an absence word directly follows blanked together with that
+    absence word (R122: 땅콩버터(우유 무첨가) still holds 땅콩). Both the notification path (labels.parse_food) and the photo
+    path (glasses.read_lines) read a label line through this."""
+    from korea.agent.sources._common import allergen_spans    # here: sources/labels.py imports this module (no cycle)
     head = re.split(r"[:：]", line, maxsplit=1)
     if len(head) == 2 and re.sub(r"\s+", "", head[0]).startswith(NON_INGREDIENT_LABELS):
         return ""
-    out, level, begin = list(line), 0, 0
-    for i, ch in enumerate([*line, ","]):
-        if i < len(line):
-            level += (ch in "(（") - (ch in ")）")
-        if i == len(line) or (ch in ",，、·/" and level <= 0):
-            if any(w in line[begin:i] for w in ABSENCE_WORDS):
-                out[begin:i] = " " * (i - begin)
-            begin = i + 1
+    out = list(line)
+    for start, end in allergen_spans(line):
+        absent = _ABSENT_AFTER.match(line, end)
+        if absent:
+            out[start:absent.end()] = " " * (absent.end() - start)
     return "".join(out)
 
 
@@ -106,15 +108,26 @@ def split_cross_contact(line: str) -> tuple[list[tuple[int, int]], list[tuple[in
 
 def split_list(text: str, seps: str = ",，、·/") -> list[str]:
     """The items of a printed list: split on , ， 、 · / outside parentheses (조개류(굴, 전복) stays one item)."""
-    out, level, cur = [], 0, ""
-    for ch in text:
-        level += (ch in "(（") - (ch in ")）")
-        if ch in seps and level <= 0:
-            out.append(cur)
-            cur = ""
-        else:
-            cur += ch
-    return [w.strip() for w in [*out, cur] if w.strip()]
+    return [text[a:b] for a, b in split_spans(text, 0, len(text), seps)]
+
+
+def split_spans(text: str, start: int, end: int, seps: str = ",，、·/") -> list[tuple[int, int]]:
+    """(start, end) in `text` of each item of the list text[start:end], split as split_list splits it, spaces stripped,
+    empty items left out."""
+    cuts, level = [start], 0
+    for i in range(start, end):
+        level += (text[i] in "(（") - (text[i] in ")）")
+        if text[i] in seps and level <= 0:
+            cuts += [i, i + 1]
+    out = []
+    for a, b in zip(cuts[::2], [*cuts[1::2], end]):
+        while a < b and text[a].isspace():
+            a += 1
+        while b > a and text[b - 1].isspace():
+            b -= 1
+        if a < b:
+            out.append((a, b))
+    return out
 
 
 # Glasses-only words the agent never says (project rule in the plan's global constraints; no K source).

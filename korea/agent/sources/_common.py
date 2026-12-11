@@ -80,6 +80,7 @@ ANYWHERE_SINGLE = ("닭", "콩")
 ALLERGEN_TABLE: dict[str, tuple[str, ...]] = {**{w: (i,) for w, i in ALLERGENS.items()}, **ALLERGEN_SYNONYMS}
 _WORDS_LONGEST_FIRST = sorted(ALLERGEN_TABLE, key=len, reverse=True)
 _SPLIT = re.compile(r"[\s,，、·/():—]+")
+_TOKEN = re.compile(r"[^\s,，、·/():—]+")       # a token: what _SPLIT leaves
 
 
 def _daeha_is_a_verb(text: str, start: int, end: int) -> bool:
@@ -92,6 +93,16 @@ def token_allergens(token: str) -> list[tuple[str, tuple[str, ...]]]:
     first. Words of 2+ syllables (and 닭, 콩) are read anywhere in the token (땅콩버터빵, 킹크랩, 찜닭); other one-syllable
     words only at its start. Overlaps go to the longest word, so 밀크티 holds 밀크 (milk), not 밀 (wheat), and 땅콩 is
     not also 콩."""
+    return [(word, ALLERGEN_TABLE[word]) for _, _, word in _token_spans(token)]
+
+
+def allergen_spans(text: str) -> list[tuple[int, int]]:
+    """(start, end) in `text` of every allergen word its tokens hold, read as token_allergens reads them."""
+    return [(m.start() + a, m.start() + b) for m in _TOKEN.finditer(text) for a, b, _ in _token_spans(m.group())]
+
+
+def _token_spans(token: str) -> list[tuple[int, int, str]]:
+    """(start, end, table word) of each allergen word in a token, in reading order; see token_allergens."""
     text = token
     long_words = [(m.start(), m.end()) for w in _WORDS_LONGEST_FIRST if len(w) >= 2 for m in re.finditer(re.escape(w), token)]
     for mask in MASKED:
@@ -111,7 +122,7 @@ def token_allergens(token: str) -> list[tuple[str, tuple[str, ...]]]:
     for start, end, word in sorted(spans, key=lambda x: (x[0] - x[1], x[0])):   # longest first, then leftmost
         if all(end <= a or b <= start for a, b, _ in taken):
             taken.append((start, end, word))
-    return [(word, ALLERGEN_TABLE[word]) for _, _, word in sorted(taken)]
+    return sorted(taken)
 
 
 def allergen_ids(text: str) -> tuple[str, ...]:

@@ -626,3 +626,44 @@ def test_a_non_ingredient_field_is_not_read_for_allergen_words(tmp_path):
     assert both_paths(tmp_path, lines, ["밀"])[2] == "no_overlap_printed"
     lines = ["제품명: 합성 시험 과자", "원재료명: 설탕, 정제소금", "알레르기 유발물질: 대두 함유", "밀 프리"]
     assert both_paths(tmp_path, lines, ["밀"])[:2] == ({}, {})
+
+
+# ---- fix round 4: R122 (an absence word cancels only the allergen word it directly follows) ---------------------------
+FRAME_NO_WHEAT = [*FRAME[:2], "알레르기 유발물질: 대두 함유"]     # round 3's frame, for rows with 밀 recorded
+
+
+@pytest.mark.parametrize("placement", ["원재료명 item", "line 4"])
+@pytest.mark.parametrize("item, recorded, expected", [
+    # no match: the allergen word, optional spaces, an absence word, then a boundary
+    ("우유 무첨가", "우유", {}), ("우유불포함", "우유", {}), ("밀 프리", "밀", {}), ("땅콩 없음", "땅콩", {}),
+    ("계란 不使用", "계란", {}), ("땅콩버터(우유 무첨가)", "우유", {}),
+    # declared: an absence word before the allergen word, or inside a longer word, cancels nothing
+    ("프리미엄 우유", "우유", {"우유": K}), ("우유프리미엄푸딩", "우유", {"우유": K}), ("무첨가 우유", "우유", {"우유": K}),
+    ("밀가루프리믹스", "밀", {"밀": K}), ("땅콩프리터", "땅콩", {"땅콩": K}), ("땅콩버터(우유 무첨가)", "땅콩", {"땅콩": K}),
+    ("우유 무첨가 땅콩버터", "땅콩", {"땅콩": K}), ("땅콩크림(우유불포함)", "땅콩", {"땅콩": K}),
+    ("프리지아 새우", "새우", {"새우": K})])
+def test_an_absence_word_cancels_only_the_allergen_word_it_directly_follows(tmp_path, item, recorded, expected, placement):
+    frame = FRAME_NO_WHEAT if recorded == "밀" else FRAME
+    lines = [frame[0], f"원재료명: 설탕, 정제소금, {item}", frame[2]] if placement == "원재료명 item" else [*frame, item]
+    notified, photo, state = both_paths(tmp_path, lines, [recorded])
+    assert notified == photo == expected
+    assert state == ("record_match" if expected else "no_overlap_printed")
+
+
+def test_the_one_reading_helper_blanks_the_cancelled_word_with_its_absence_word_only():
+    from korea.agent.lexicon import read_text_of
+    line = "원재료명: 땅콩버터(우유 무첨가), 무첨가 우유, 우유프리미엄, 밀가루프리믹스, 우유불포함"
+    assert read_text_of(line) == "원재료명: 땅콩버터(      ), 무첨가 우유, 우유프리미엄, 밀가루프리믹스,      "
+    assert read_text_of("우유 무첨가빵, 땅콩 없음표시") == "우유 무첨가빵, 땅콩 없음표시"     # no boundary after the absence word
+    # the boundaries of the ruling, the item separators ，、 and the full-width ） and ： the code reads as ) and : elsewhere
+    assert [read_text_of(f"땅콩 프리{b}x") for b in ",.)]}/·;: ，、）："] == [f"     {b}x" for b in ",.)]}/·;: ，、）："]
+
+
+def test_a_partly_cancelled_item_keeps_its_printed_text_and_is_coded_by_what_stays(tmp_path):
+    path = tmp_path / "partly.txt"
+    path.write_text("[합성 식품 표시 예시]\n제품명: 합성 과자\n원재료명: 설탕, 땅콩버터(우유 무첨가), 우유 무첨가 땅콩크림, 우유 무첨가\n"
+                    "알레르기 유발물질: 대두, 땅콩크림(우유불포함) 함유\n", encoding="utf-8")
+    [label] = load_any(path)
+    facts = [(f.value, f.code) for f in label.facts if f.key == "food.allergen"]
+    assert facts == [("대두", "ALLERGEN:soy"), ("땅콩크림(우유불포함)", "ALLERGEN:peanut"),
+                     ("땅콩버터(우유 무첨가)", "ALLERGEN:peanut"), ("땅콩크림", "ALLERGEN:peanut")]

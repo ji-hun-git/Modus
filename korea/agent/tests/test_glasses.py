@@ -740,3 +740,10 @@ def test_daeha_is_skipped_before_seyo_only(tmp_path):
     assert photo_items(note_tree(tmp_path, "새우"), ["합성 메뉴", "대하세트 30,000"])[0].state == "record_match"
     assert photo_items(note_tree(tmp_path, "새우"), ["합성 메뉴", "대하세요 30,000"])[0].state != "record_match"
     assert photo_items(note_tree(tmp_path, "새우"), ["합성 메뉴", "기대하세요 30,000"])[0].state != "record_match"
+
+
+# ---- fix round 4: R122 on a menu line -----------------------------------------------------------------------------------
+@pytest.mark.parametrize("menu, matches", [("프리지아 새우 12,000", True), ("볶음밥(새우 없음) 9,000", False)])
+def test_an_absence_word_cancels_only_the_allergen_word_it_directly_follows_on_a_menu(tmp_path, menu, matches):
+    [item] = photo_items(note_tree(tmp_path, "새우"), ["합성 메뉴", menu])
+    assert (item.state == "record_match") is matches, item.basis
