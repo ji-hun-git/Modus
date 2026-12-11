@@ -497,6 +497,7 @@ class ServeBoundaryTest(unittest.TestCase):
             tree.close()
         return chat_id
 
+    @needs_agent
     def test_a_chat_photo_proposal_is_answered_by_its_owner_and_leaves_no_trace_for_another_workspace(self):
         self.write_chat_proposal("owner")
         other = self.other_workspace()
@@ -515,6 +516,7 @@ class ServeBoundaryTest(unittest.TestCase):
         self.assertEqual([r["decision"]["chat"]["conversation_id"] for r in rows], ["c-1", "c-1"])
         self.assertEqual([r["decision"]["proposal"]["status"] for r in rows], ["pending", "approved"])
 
+    @needs_agent
     def test_a_chat_photo_proposal_that_went_stale_is_superseded_for_its_owner_only(self):
         from .agent.tree import open_tree
         self.write_chat_proposal("owner")
